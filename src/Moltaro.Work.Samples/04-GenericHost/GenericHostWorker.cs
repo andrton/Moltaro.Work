@@ -10,8 +10,8 @@ using Npgsql;
 namespace Moltaro.Work.Samples.GenericHost;
 
 // Receiving work in a .NET generic host: the signal host of the process, the store and the client, and a worker with
-// its handler are registered in a few lines. After the start the application enqueues an item, and its handler stops
-// the application, which stops the worker with it.
+// its handler are registered in a few lines, and the schema is applied before the start. After the start the
+// application enqueues an item, and its handler stops the application, which stops the worker with it.
 internal static class GenericHostWorker
 {
     public static async Task RunAsync(string connectionString, CancellationToken cancellationToken)
@@ -33,8 +33,7 @@ internal static class GenericHostWorker
                 options.Token = RandomNumberGenerator.GetHexString(32);
             });
 
-            // The application's data source, which the container creates and disposes, and the store over it. The
-            // schema is in place: 02 applied it where it was missing.
+            // The application's data source, which the container creates and disposes, and the store over it.
             builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
             builder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
 
@@ -42,6 +41,11 @@ internal static class GenericHostWorker
             builder.Services.AddWorkWorker<PriceListHandler>(priceLists, options => options.Lanes = 2);
 
             using IHost app = builder.Build();
+
+            // The schema of Moltaro.Work, applied where it is missing through the container's store, before the start
+            // runs the worker.
+            await app.Services.GetRequiredService<IWorkStore>().ApplySchemaAsync(cancellationToken);
+
             await app.StartAsync(cancellationToken);
 
             Console.WriteLine("The application started, and its worker of price-lists with it.");

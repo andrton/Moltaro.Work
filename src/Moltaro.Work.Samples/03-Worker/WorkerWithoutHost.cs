@@ -63,7 +63,7 @@ internal static class WorkerWithoutHost
         CancellationToken cancellationToken)
     {
         // The signals of the process: the in-process side of a host, which needs no socket, so the host is not
-        // started. Commits set the queue's signal in it, and the worker waits for that signal.
+        // started. The wake after a commit sets the queue's signal in it, and the worker waits for that signal.
         var signalOptions = new SignalHostOptions
         {
             ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0),

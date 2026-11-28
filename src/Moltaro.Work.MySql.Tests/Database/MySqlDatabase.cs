@@ -9,7 +9,7 @@ namespace Moltaro.Work.MySql.Tests.Database;
 
 // The database of one test run: created empty on the server that MOLTARO_WORK_MYSQL names, given the schema script,
 // shared by every test of the run and dropped at its end. Without the variable every test fails, because a provider is
-// never tested without its database.
+// never tested without its database. A case of the area Schema gets an empty database of its own.
 public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
 {
     private const string VariableName = "MOLTARO_WORK_MYSQL";
@@ -27,35 +27,16 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-        string? serverConnectionString = Environment.GetEnvironmentVariable(VariableName);
-
-        if (string.IsNullOrEmpty(serverConnectionString))
-        {
-            throw new InvalidOperationException(
-                $"Set {VariableName} to the connection string of a MySQL 8.4 or later on which the tests may create a database.");
-        }
-
-        await using (var server = new MySqlConnection(serverConnectionString))
-        {
-            await server.OpenAsync(cancellationToken);
-
-            await using var create = new MySqlCommand($"CREATE DATABASE `{_name}`", server);
-            await create.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        _serverConnectionString = serverConnectionString;
-
-        var builder = new MySqlConnectionStringBuilder(serverConnectionString) { Database = _name };
-        _dataSource = new MySqlDataSource(builder.ConnectionString);
+        await CreateAsync(cancellationToken);
 
         // MySQL commits every CREATE TABLE at once, so a transaction would not keep a failure from leaving half of the
         // schema behind; the database is dropped at the end of the run either way.
-        await using MySqlConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+        await using MySqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
         await using var apply = new MySqlCommand(MySqlWorkStore.SchemaScript, connection);
         await apply.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    public async ValueTask DisposeAsync()
+    public override async ValueTask DisposeAsync()
     {
         if (_dataSource is not null)
         {
@@ -72,6 +53,14 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
 
         await using var drop = new MySqlCommand($"DROP DATABASE `{_name}`", server);
         await drop.ExecuteNonQueryAsync();
+    }
+
+    public override async Task<ConformanceDatabase> CreateEmptyDatabaseAsync(CancellationToken cancellationToken)
+    {
+        var empty = new MySqlDatabase();
+        await empty.CreateAsync(cancellationToken);
+
+        return empty;
     }
 
     public override IWorkStore CreateStore()
@@ -105,5 +94,30 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
         command.Parameters.AddWithValue("@queue", queue.Name);
 
         await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    // Creates the database empty, without the schema, and the data source over it.
+    private async Task CreateAsync(CancellationToken cancellationToken)
+    {
+        string? serverConnectionString = Environment.GetEnvironmentVariable(VariableName);
+
+        if (string.IsNullOrEmpty(serverConnectionString))
+        {
+            throw new InvalidOperationException(
+                $"Set {VariableName} to the connection string of a MySQL 8.4 or later on which the tests may create a database.");
+        }
+
+        await using (var server = new MySqlConnection(serverConnectionString))
+        {
+            await server.OpenAsync(cancellationToken);
+
+            await using var create = new MySqlCommand($"CREATE DATABASE `{_name}`", server);
+            await create.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        _serverConnectionString = serverConnectionString;
+
+        var builder = new MySqlConnectionStringBuilder(serverConnectionString) { Database = _name };
+        _dataSource = new MySqlDataSource(builder.ConnectionString);
     }
 }

@@ -1,0 +1,80 @@
+using System.Data.Common;
+
+namespace Moltaro.Work.TestSupport.Conformance;
+
+// The store applies its own schema where it is missing (decision D11 of the concept): it creates the version the store
+// needs, changes nothing where that version is in place, refuses another version, and two calls at once both end with
+// the schema in place. Each case runs on an empty database of its own, because the run's database has the schema.
+public abstract class SchemaConformance
+{
+    private readonly ConformanceDatabase _database;
+
+    protected SchemaConformance(ConformanceDatabase database)
+    {
+        _database = database;
+    }
+
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task Where_the_schema_is_missing_it_is_created_and_the_check_of_the_database_then_passes()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        await using ConformanceDatabase empty = await _database.CreateEmptyDatabaseAsync(cancellationToken);
+        IWorkStore store = empty.CreateStore();
+
+        await store.ApplySchemaAsync(cancellationToken);
+
+        await store.CheckDatabaseAsync(cancellationToken);
+    }
+
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task A_second_call_changes_nothing()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        await using ConformanceDatabase empty = await _database.CreateEmptyDatabaseAsync(cancellationToken);
+        IWorkStore store = empty.CreateStore();
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        await store.ApplySchemaAsync(cancellationToken);
+        WorkEnqueueResult first = await empty.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+
+        await store.ApplySchemaAsync(cancellationToken);
+
+        // The item of the first enqueue is still there, so a second enqueue of its key coalesces into it.
+        WorkEnqueueResult second = await empty.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        Assert.Equal(WorkEnqueueStatusEnum.Coalesced, second.Status);
+        Assert.Equal(first.ItemId, second.ItemId);
+    }
+
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task Another_version_of_the_schema_is_refused()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        await using ConformanceDatabase empty = await _database.CreateEmptyDatabaseAsync(cancellationToken);
+        IWorkStore store = empty.CreateStore();
+        await store.ApplySchemaAsync(cancellationToken);
+
+        // The version that a later build of the library would leave behind.
+        await using (DbConnection connection = await empty.OpenConnectionAsync(cancellationToken))
+        await using (DbCommand later = connection.CreateCommand())
+        {
+            later.CommandText = "UPDATE moltaro_work_schema SET version = version + 1";
+            await later.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        Task apply = store.ApplySchemaAsync(cancellationToken);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => apply);
+    }
+
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task Two_calls_at_once_both_end_with_the_schema_in_place()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        await using ConformanceDatabase empty = await _database.CreateEmptyDatabaseAsync(cancellationToken);
+        IWorkStore first = empty.CreateStore();
+        IWorkStore second = empty.CreateStore();
+
+        await Task.WhenAll(first.ApplySchemaAsync(cancellationToken), second.ApplySchemaAsync(cancellationToken));
+
+        await first.CheckDatabaseAsync(cancellationToken);
+    }
+}

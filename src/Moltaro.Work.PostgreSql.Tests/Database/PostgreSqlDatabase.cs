@@ -9,7 +9,7 @@ namespace Moltaro.Work.PostgreSql.Tests.Database;
 
 // The database of one test run: created empty on the server that MOLTARO_WORK_POSTGRESQL names, given the schema
 // script, shared by every test of the run and dropped at its end. Without the variable every test fails, because a
-// provider is never tested without its database.
+// provider is never tested without its database. A case of the area Schema gets an empty database of its own.
 public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
 {
     private const string VariableName = "MOLTARO_WORK_POSTGRESQL";
@@ -27,38 +27,17 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-        string? serverConnectionString = Environment.GetEnvironmentVariable(VariableName);
-
-        if (string.IsNullOrEmpty(serverConnectionString))
-        {
-            throw new InvalidOperationException(
-                $"Set {VariableName} to the connection string of a PostgreSQL 15 or later on which the tests may create a database.");
-        }
-
-        await using (var server = new NpgsqlConnection(serverConnectionString))
-        {
-            await server.OpenAsync(cancellationToken);
-
-            await using var create = new NpgsqlCommand(
-                $"CREATE DATABASE \"{_name}\" TEMPLATE template0 ENCODING 'UTF8'",
-                server);
-            await create.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        _serverConnectionString = serverConnectionString;
-
-        var builder = new NpgsqlConnectionStringBuilder(serverConnectionString) { Database = _name };
-        _dataSource = NpgsqlDataSource.Create(builder);
+        await CreateAsync(cancellationToken);
 
         // The script runs in one transaction, so that a failure leaves no half of the schema behind.
-        await using NpgsqlConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+        await using NpgsqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
         await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using var apply = new NpgsqlCommand(PostgreSqlWorkStore.SchemaScript, connection, transaction);
         await apply.ExecuteNonQueryAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
 
-    public async ValueTask DisposeAsync()
+    public override async ValueTask DisposeAsync()
     {
         if (_dataSource is not null)
         {
@@ -75,6 +54,14 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
 
         await using var drop = new NpgsqlCommand($"DROP DATABASE \"{_name}\" WITH (FORCE)", server);
         await drop.ExecuteNonQueryAsync();
+    }
+
+    public override async Task<ConformanceDatabase> CreateEmptyDatabaseAsync(CancellationToken cancellationToken)
+    {
+        var empty = new PostgreSqlDatabase();
+        await empty.CreateAsync(cancellationToken);
+
+        return empty;
     }
 
     public override IWorkStore CreateStore()
@@ -106,5 +93,32 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
         command.Parameters.AddWithValue("queue", queue.Name);
 
         await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    // Creates the database empty, without the schema, and the data source over it.
+    private async Task CreateAsync(CancellationToken cancellationToken)
+    {
+        string? serverConnectionString = Environment.GetEnvironmentVariable(VariableName);
+
+        if (string.IsNullOrEmpty(serverConnectionString))
+        {
+            throw new InvalidOperationException(
+                $"Set {VariableName} to the connection string of a PostgreSQL 15 or later on which the tests may create a database.");
+        }
+
+        await using (var server = new NpgsqlConnection(serverConnectionString))
+        {
+            await server.OpenAsync(cancellationToken);
+
+            await using var create = new NpgsqlCommand(
+                $"CREATE DATABASE \"{_name}\" TEMPLATE template0 ENCODING 'UTF8'",
+                server);
+            await create.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        _serverConnectionString = serverConnectionString;
+
+        var builder = new NpgsqlConnectionStringBuilder(serverConnectionString) { Database = _name };
+        _dataSource = NpgsqlDataSource.Create(builder);
     }
 }
