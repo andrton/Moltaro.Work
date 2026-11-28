@@ -6,9 +6,9 @@ using Npgsql;
 
 namespace Moltaro.Work.Samples.Enqueue;
 
-// Sending work: the store applies the schema of Moltaro.Work where it is missing; then a business write and a coalescing
-// enqueue in one transaction of the application, which the application commits before it wakes the workers of the
-// queue. The item exists if and only if the invoice line does.
+// Sending work: the store applies the schema of Moltaro.Work where it is missing; then a business write and a
+// coalescing enqueue in one transaction of the application, which the application commits before it wakes the workers
+// of the queue. The item exists if and only if the invoice line does.
 internal static class EnqueueInTransaction
 {
     public static async Task RunAsync(string connectionString, CancellationToken cancellationToken)

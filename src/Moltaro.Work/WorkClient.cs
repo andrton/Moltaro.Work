@@ -10,8 +10,8 @@ namespace Moltaro.Work;
 /// <remarks>
 /// <para>
 /// One client serves the whole application: it holds the provider's store and the <see cref="ISignals"/> through
-/// which <see cref="WorkTransaction.WakeAsync"/> wakes the workers after a commit. It owns neither of them; whoever created them disposes them. The workers of the
-/// application are created over the same client.
+/// which <see cref="WorkTransaction.WakeAsync"/> wakes the workers after a commit. It owns neither of them; whoever
+/// created them disposes them. The workers of the application are created over the same client.
 /// </para>
 /// <para>
 /// Every member may be called from any thread at any time. An argument error is thrown by the call, before anything

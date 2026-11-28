@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Globalization;
 
 namespace Moltaro.Work.TestSupport.Conformance;
 
@@ -52,17 +53,28 @@ public abstract class SchemaConformance
         IWorkStore store = empty.CreateStore();
         await store.ApplySchemaAsync(cancellationToken);
 
-        // The version that a later build of the library would leave behind.
+        // The version the store needs, which it has just applied, and the one a later build of the library would leave
+        // behind.
+        int needed;
+
         await using (DbConnection connection = await empty.OpenConnectionAsync(cancellationToken))
-        await using (DbCommand later = connection.CreateCommand())
         {
+            await using (DbCommand read = connection.CreateCommand())
+            {
+                read.CommandText = "SELECT version FROM moltaro_work_schema";
+                needed = Convert.ToInt32(await read.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture);
+            }
+
+            await using DbCommand later = connection.CreateCommand();
             later.CommandText = "UPDATE moltaro_work_schema SET version = version + 1";
             await later.ExecuteNonQueryAsync(cancellationToken);
         }
 
         Task apply = store.ApplySchemaAsync(cancellationToken);
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => apply);
+        InvalidOperationException refused = await Assert.ThrowsAsync<InvalidOperationException>(() => apply);
+        Assert.Contains(needed.ToString(CultureInfo.InvariantCulture), refused.Message, StringComparison.Ordinal);
+        Assert.Contains((needed + 1).ToString(CultureInfo.InvariantCulture), refused.Message, StringComparison.Ordinal);
     }
 
     [Fact(Skip = SkipReason.NotImplemented)]

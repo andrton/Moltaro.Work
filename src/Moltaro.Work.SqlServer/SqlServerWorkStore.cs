@@ -97,8 +97,8 @@ public sealed class SqlServerWorkStore : IWorkStore
     /// <remarks>
     /// <see cref="ApplySchemaAsync"/> applies it where it is missing; an application with a migration tool of its own
     /// applies it once with that tool instead, before a worker runs. It is one batch, without <c>GO</c>, and sets the
-    /// SET options its filtered indexes need. The assembly carries it as an embedded resource, made from the source file
-    /// <c>Schema/version-1.sql</c> of the provider.
+    /// SET options its filtered indexes need. The assembly carries it as an embedded resource, made from the source
+    /// file <c>Schema/version-1.sql</c> of the provider.
     /// </remarks>
     public static string SchemaScript { get; } = ReadSchemaScript();
 

@@ -96,7 +96,7 @@ public sealed class WorkTransaction
     /// <exception cref="ArgumentNullException">Thrown by the call: <paramref name="queue"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">
     /// Thrown by the call: the task of an earlier enqueue of this transaction faulted or was cancelled, or the
-    /// transaction has ended, by a commit or a rollback, so that its connection is <see langword="null"/>.
+    /// transaction has ended, so that its connection is <see langword="null"/>.
     /// </exception>
     /// <exception cref="ArgumentException">
     /// Thrown by the call, with the parameter's name: for a coalescing queue, <paramref name="key"/> is
@@ -190,40 +190,31 @@ public sealed class WorkTransaction
     /// <param name="cancellationToken">
     /// Ends the wait for the sets. A token that is already cancelled gives a cancelled task, and nothing is set.
     /// </param>
-    /// <returns>A task that completes once the signals were set.</returns>
+    /// <returns>A task that completes once the sets were made.</returns>
     /// <remarks>
     /// <para>
     /// The application calls it after it committed its <see cref="DbTransaction"/>. It sets the signal of each queue
     /// that a successful enqueue of this transaction reached, once each, on the queue's key in the group
-    /// <c>moltaro.work</c>; a transaction with no successful enqueue sets nothing. Once its check passed it reports
-    /// nothing about the sets: a set that is lost or fails is covered by the workers, which do a full pass after a
-    /// reconnect, and by their idle bound.
+    /// <c>moltaro.work</c>; a transaction with no successful enqueue sets nothing. It reports nothing about the sets: a
+    /// set that is lost or fails is covered by the workers, which do a full pass after a reconnect, and by their idle
+    /// bound.
     /// </para>
     /// <para>
-    /// It is refused while the transaction is still open, so that a worker woken before the commit does not miss the
-    /// item and wait out its idle bound. After a rollback the application does not call it, because it would wake the
-    /// workers for nothing: once the transaction has ended, the library cannot tell a commit from a rollback. After a
-    /// failed enqueue the application rolls the transaction back and retries it, as <see cref="EnqueueAsync"/> says,
-    /// so it does not call it either; the call itself does not refuse that case.
+    /// The library cannot tell from the transaction whether it was committed. A call before the commit wakes workers
+    /// that do not see the item yet, and the item then waits at most their idle bound. After a rollback the application
+    /// does not call it, because it would wake the workers for nothing. After a failed enqueue the application rolls
+    /// the transaction back and retries it, as <see cref="EnqueueAsync"/> says, so it does not call it either; the
+    /// call itself does not refuse that case.
     /// </para>
     /// </remarks>
-    /// <exception cref="InvalidOperationException">
-    /// Thrown by the call: the transaction is still open, so that its connection is not <see langword="null"/>; the
-    /// application commits it first.
-    /// </exception>
     /// <exception cref="NotSupportedException">
-    /// Thrown by the call after its check: waking the workers is not implemented yet.
+    /// Thrown by the call: waking the workers is not implemented yet.
     /// </exception>
     /// <exception cref="OperationCanceledException">
     /// Reported by the task: <paramref name="cancellationToken"/> was cancelled.
     /// </exception>
     public Task WakeAsync(CancellationToken cancellationToken = default)
     {
-        if (_transaction.Connection is not null)
-        {
-            throw new InvalidOperationException("The transaction is still open: commit it first, then wake the workers.");
-        }
-
         if (cancellationToken.IsCancellationRequested)
         {
             return Task.FromCanceled(cancellationToken);

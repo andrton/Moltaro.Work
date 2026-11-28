@@ -286,10 +286,9 @@ CREATE TABLE moltaro_work_scope (
 - **Script.** `src/Moltaro.Work.MySql/Schema/version-1.sql`, which `MySqlWorkStore.SchemaScript`
   returns. `ApplySchemaAsync` applies it where it is missing; an application with a migration tool
   of its own applies it once with that tool instead. MySQL commits every `CREATE TABLE` at once,
-  also inside a transaction, so a script that fails halfway leaves the tables it created behind: a
-  call of `ApplySchemaAsync` that fails halfway leaves tables behind, and the next call completes
-  them. The tables are created in the connection's database, its default schema, where the store
-  looks for them.
+  also inside a transaction, so a script or a call of `ApplySchemaAsync` that fails halfway leaves
+  the tables it created behind, and the next call of `ApplySchemaAsync` completes them. The tables
+  are created in the connection's database, its default schema, where the store looks for them.
 - **Isolation.** The store's own transactions run at READ COMMITTED, which it sets on each. The
   caller's transaction of an enqueue may run at any isolation.
 - **Errors of an enqueue.** At any isolation an enqueue may fail as a deadlock (1213), or after
