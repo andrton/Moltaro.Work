@@ -1325,7 +1325,7 @@ Opus 5.5, `xhigh` · **Needs:** S2.
 ### S4A · The commit and the schema, after the owner's reading of samples 01 and 02
 
 **Track:** full · **Branch:** `epic-1/sprint-04a-commit-and-schema` · **Implementer:** Opus
-5.5, `high` · **Needs:** S4 and the owner's decisions of 28 November 2026.
+5.5, `xhigh` · **Needs:** S4 and the owner's decisions of 28 November 2026.
 
 - **Goal.** The application commits its own transaction and then wakes the workers, and the
   provider applies its own schema, as [Changes of the contract](#changes-of-the-contract)
@@ -1352,10 +1352,11 @@ Its contract is written before S5; the public contract of Stage 1 should carry i
 
 - **Goal.** A coalescing item enqueued in the caller's transaction on PostgreSQL exists only
   if that transaction commits, and `WakeAsync` after the commit sets its queue's signal; the
-  PostgreSQL store applies its schema where it is missing.
+  PostgreSQL store applies its schema where it is missing and checks the database.
 - **Contract.** `PostgreSqlWorkStore.EnqueueAsync` for an unscoped coalescing queue, as
   `docs/storage.md`, W3 and W10 say; `WorkTransaction.WakeAsync`;
-  `PostgreSqlWorkStore.ApplySchemaAsync`. `Join` hands
+  `PostgreSqlWorkStore.ApplySchemaAsync` and `CheckDatabaseAsync`, so that the whole area
+  `Schema` runs. `Join` hands
   `WorkTransaction` the client, as `WorkWorker` gets it, and W11 is spelled once: an
   internal signal key that `WorkQueue` computes once, and one internal constant for the
   group. The store's check of the transaction's connection stays outside the async body of
@@ -1405,8 +1406,8 @@ Its contract is written before S5; the public contract of Stage 1 should carry i
 - **Goal.** The thinnest path end to end: a committed coalescing item is handled by a
   `WorkWorker` woken through Moltaro.Signals; due times wake it on the database's clock
   (W6); the idle bound limits a lost signal.
-- **Contract.** `WorkWorker.RunAsync`; `CheckDatabaseAsync` and `GetNextDueAsync` of
-  PostgreSQL; the decision component, folder and namespace `Moltaro.Work.Policy`, depending
+- **Contract.** `WorkWorker.RunAsync`; `GetNextDueAsync` of PostgreSQL, whose
+  `CheckDatabaseAsync` S5 implements; the decision component, folder and namespace `Moltaro.Work.Policy`, depending
   on nothing of the library, for the wait of W6 and for when a lease counts as lost, its
   internal types named with the stage's contract. The stage's contract also names the
   internal types of the loop, so that `WorkWorker` does not hold every responsibility of

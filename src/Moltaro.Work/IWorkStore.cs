@@ -18,8 +18,8 @@ namespace Moltaro.Work;
 /// Every method may be called concurrently. The core calls it only with arguments it has checked, so an
 /// implementation checks only what the core cannot, such as the type of the transaction's connection
 /// (<see cref="ArgumentException"/>). <see cref="EnqueueAsync"/> runs on the connection of the caller's transaction,
-/// inside it; every other method runs on a connection and in a transaction of its own, at the isolation the provider
-/// names.
+/// inside it; <see cref="ApplySchemaAsync"/> applies the schema as its provider states; every other method runs on a
+/// connection and in a transaction of its own, at the isolation the provider names.
 /// </para>
 /// <para>
 /// A token that is already cancelled when a method is called gives a cancelled task, and nothing is written. A

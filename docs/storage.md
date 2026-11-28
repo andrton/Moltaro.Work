@@ -16,8 +16,9 @@ one of its operations throws `NotSupportedException`, and each is planned.
 concurrently.
 
 - **Transactions.** An enqueue runs on the caller's connection, inside the caller's transaction, at
-  its isolation. Every other operation runs on a connection and in a transaction of the store's
-  own, at the isolation the provider names.
+  its isolation. `ApplySchemaAsync` applies the schema as its provider states, in the section of
+  its database below. Every other operation runs on a connection and in a transaction of the
+  store's own, at the isolation the provider names.
 - **Time.** Every time is the database's. Due times, lease ends and retention are compared with the
   database's clock; no operation takes an instant from the caller but the due time of an enqueue,
   where `null`, or an instant the database's clock has passed, means its now.
