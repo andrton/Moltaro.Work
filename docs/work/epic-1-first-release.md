@@ -1587,8 +1587,8 @@ Its contract is written before S14; the conformance suite does not change for a 
   partial index and next-key locks at REPEATABLE READ; `ApplySchemaAsync`, whose call that
   fails halfway leaves tables behind and is completed by the next call, as S4A documents it.
   The version-1 script writes its version row as its second statement, so the version row
-  alone does not prove the tables exist: S15 either writes the row last, or creates each
-  missing table, with `IF NOT EXISTS` or by checking each table.
+  alone does not prove the tables exist: S15 creates each missing table, with `IF NOT EXISTS`
+  or by checking each table.
 - **Acceptance.** As S14; besides, `Added` and `Coalesced` are told apart whatever the
   caller's connection options are, MySqlConnector's `UseAffectedRows` included.
 - **Out of scope.** MariaDB.

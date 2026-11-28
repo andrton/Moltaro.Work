@@ -95,8 +95,8 @@ public sealed class WorkTransaction
     /// </remarks>
     /// <exception cref="ArgumentNullException">Thrown by the call: <paramref name="queue"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">
-    /// Thrown by the call: the task of an earlier enqueue of this transaction faulted or was cancelled, or the
-    /// transaction has ended, so that its connection is <see langword="null"/>.
+    /// Thrown by the call: the task of an earlier enqueue of this transaction faulted or was cancelled, or its
+    /// connection is <see langword="null"/>, because the transaction has ended.
     /// </exception>
     /// <exception cref="ArgumentException">
     /// Thrown by the call, with the parameter's name: for a coalescing queue, <paramref name="key"/> is
@@ -203,8 +203,7 @@ public sealed class WorkTransaction
     /// The library cannot tell from the transaction whether it was committed. A call before the commit wakes workers
     /// that do not see the item yet, and the item then waits at most their idle bound. After a rollback the application
     /// does not call it, because it would wake the workers for nothing. After a failed enqueue the application rolls
-    /// the transaction back and retries it, as <see cref="EnqueueAsync"/> says, so it does not call it either; the
-    /// call itself does not refuse that case.
+    /// the transaction back and retries it, as <see cref="EnqueueAsync"/> says, so it does not call it either.
     /// </para>
     /// </remarks>
     /// <exception cref="NotSupportedException">
