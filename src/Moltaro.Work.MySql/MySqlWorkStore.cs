@@ -13,7 +13,10 @@ namespace Moltaro.Work.MySql;
 /// </para>
 /// <para>
 /// Its tables are those of <see cref="SchemaScript"/>, of version <see cref="SchemaVersion"/>, in the connection's
-/// database. The application applies the script with its own migration tool before a worker runs.
+/// database. <see cref="ApplySchemaAsync"/> applies the script where it is missing; an application with a migration
+/// tool of its own applies the script with that tool instead. Either is done before a worker runs. MySQL commits every
+/// <c>CREATE TABLE</c> at once, so a call of <see cref="ApplySchemaAsync"/> that fails halfway leaves tables behind,
+/// and the next call completes them.
 /// </para>
 /// <para>
 /// The transactions of its own operations run at READ COMMITTED, which it sets on each. The caller's transaction of
@@ -77,12 +80,18 @@ public sealed class MySqlWorkStore : IWorkStore
     /// connection's database.
     /// </summary>
     /// <remarks>
-    /// The application applies it once, with its own migration tool, before a worker runs. MySQL commits every
-    /// <c>CREATE TABLE</c> at once, also inside a transaction, so a script that fails halfway leaves the tables it
-    /// created behind. The assembly carries it as an embedded resource, made from the source file
-    /// <c>Schema/version-1.sql</c> of the provider.
+    /// <see cref="ApplySchemaAsync"/> applies it where it is missing; an application with a migration tool of its own
+    /// applies it once with that tool instead, before a worker runs. MySQL commits every <c>CREATE TABLE</c> at once,
+    /// also inside a transaction, so a script that fails halfway leaves the tables it created behind. The assembly
+    /// carries it as an embedded resource, made from the source file <c>Schema/version-1.sql</c> of the provider.
     /// </remarks>
     public static string SchemaScript { get; } = ReadSchemaScript();
+
+    /// <inheritdoc/>
+    public Task ApplySchemaAsync(CancellationToken cancellationToken)
+    {
+        return NotImplementedYet<bool>("Applying the schema", cancellationToken);
+    }
 
     /// <inheritdoc/>
     public Task CheckDatabaseAsync(CancellationToken cancellationToken)

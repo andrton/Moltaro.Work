@@ -64,7 +64,8 @@ internal static class LogsAndRuns
                 orderMails,
                 payload: """{"order":17,"mail":"confirmation"}""",
                 cancellationToken: token);
-            await work.CommitAsync(token);
+            await transaction.CommitAsync(token);
+            await work.WakeAsync(token);
 
             mailId = mail.ItemId;
             Console.WriteLine($"Committed the confirmation mail of order 17: {mail.Status}, item {mail.ItemId}.");
@@ -89,7 +90,8 @@ internal static class LogsAndRuns
                 key: "import-2026-11-27",
                 payload: """{"file":"prices-2026-11-27.csv"}""",
                 cancellationToken: token);
-            await work.CommitAsync(token);
+            await transaction.CommitAsync(token);
+            await work.WakeAsync(token);
 
             importId = first.ItemId;
             Console.WriteLine($"Enqueued the import twice: {first.Status}, item {first.ItemId}; then {second.Status}, item {second.ItemId}.");

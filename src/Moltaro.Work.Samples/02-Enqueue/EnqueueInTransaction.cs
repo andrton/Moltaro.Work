@@ -60,7 +60,8 @@ internal static class EnqueueInTransaction
 
             Console.WriteLine($"Enqueued the totals of invoice 42 in the same transaction: {enqueued.Status}, item {enqueued.ItemId}.");
 
-            await work.CommitAsync(cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            await work.WakeAsync(cancellationToken);
 
             Console.WriteLine("Committed: the line and its item exist together, and a worker of invoice-totals is woken.");
         }

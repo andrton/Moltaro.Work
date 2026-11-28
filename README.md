@@ -131,7 +131,7 @@ of file X: enqueued 10:00, 2 attempts, finished 10:03".
 - When every event must be handled and no history is needed: **log**.
 - When someone needs to see what ran and how it ended: **run**.
 
-## Packages (planned)
+## Packages
 
 | Package | Contents |
 | --- | --- |

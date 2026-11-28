@@ -116,7 +116,8 @@ internal static class RetriesAndRequeue
 
         WorkTransaction work = client.Join(transaction);
         WorkEnqueueResult enqueued = await work.EnqueueAsync(queue, payload: payload, cancellationToken: cancellationToken);
-        await work.CommitAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        await work.WakeAsync(cancellationToken);
 
         Console.WriteLine($"Committed item {enqueued.ItemId} of {queue.Name}: {payload}");
 

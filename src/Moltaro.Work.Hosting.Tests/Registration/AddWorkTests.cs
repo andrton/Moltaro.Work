@@ -42,7 +42,8 @@ public sealed class AddWorkTests
         var transaction = new FakeDbTransaction(new FakeDbConnection());
         WorkTransaction work = client.Join(transaction);
         await work.EnqueueAsync(Balances, key: "account-7", cancellationToken: cancellationToken);
-        await work.CommitAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        await work.WakeAsync(cancellationToken);
 
         Assert.Same(transaction, Assert.Single(store.Enqueues));
         Assert.Equal(SignalWaitResultEnum.Signaled, await member.WaitAsync(until: null, cancellationToken));

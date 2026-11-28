@@ -86,7 +86,8 @@ concept.
 
 1. **Work lives with the data that creates it.** An item is enqueued through the caller's
    connection and transaction (ADO.NET) and exists only if that transaction commits. The
-   library opens no transaction of its own around the caller's write.
+   library opens no transaction of its own around the caller's write. The application
+   commits or rolls it back; the library never does.
 2. **At least once, never twice at the same time.** A handler may run again after a lost
    lease, so handlers are idempotent. Two holders never hold the same item, and every
    write of a holder is fenced: a holder whose lease was reclaimed cannot complete the

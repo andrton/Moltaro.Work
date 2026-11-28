@@ -1,8 +1,9 @@
 # Storage
 
 **Schema version 1.** What the provider contract does to the items of a queue, what the tables of
-the schema mean, and what each database needs. The schema is part of the public contract: an
-application creates the tables with a provider's script and may read them.
+the schema mean, and what each database needs. The schema is part of the public contract: the
+provider's store creates the tables where they are missing, or the application creates them with
+the provider's script and its own migration tool, and an application may read them.
 
 **What exists.** The provider contract `IWorkStore` of the core, and three providers with their
 schema scripts: `Moltaro.Work.PostgreSql`, `Moltaro.Work.SqlServer` and `Moltaro.Work.MySql`. Each
@@ -52,15 +53,23 @@ neither waiting nor held, and `Coalesced` with the id of the item that absorbed 
 reports `NotDead` when the queue has no dead item with that id, and `KeyActive` when a dead log or
 run item's key belongs to an active item.
 
-Two operations change no item. `CheckDatabaseAsync` checks the schema version and the settings the
-provider needs, and names in its `InvalidOperationException` what it found. `GetNextDueAsync`
-returns two durations from the database's now: until an item may be claimed, zero once a lease has
-ended and never the time until a lease ends, and until an item is expired.
+Three operations change no item. `ApplySchemaAsync` creates the version of the schema that the
+store needs where the schema is missing, changes nothing where that version is in place, and fails
+with `InvalidOperationException`, naming both versions, where another version is found. The
+application calls it, usually once at its start, before a worker runs; the core never does. Two
+calls at once both end with the schema in place, one perhaps waiting for the other, without an
+advisory lock. It needs the rights to create tables; an application whose database user lacks them
+applies the script with its own migration tool. It does not check the database's settings.
+`CheckDatabaseAsync` checks the schema version and the settings the provider needs, and names in
+its `InvalidOperationException` what it found. `GetNextDueAsync` returns two durations from the
+database's now: until an item may be claimed, zero once a lease has ended and never the time until
+a lease ends, and until an item is expired.
 
 ## The schema, version 1
 
 The same three tables in every database, created by the provider's script in the connection's
-default schema. The section of each database below has its script.
+default schema: `ApplySchemaAsync` applies it where it is missing, or the application applies it
+with its own migration tool. The section of each database below has its script.
 
 `moltaro_work_item` holds the items of every queue:
 
@@ -95,7 +104,9 @@ advisory locks.
 
 `moltaro_work_schema` holds one row, the version of the schema, which is its primary key. A later
 version comes with a script that changes the tables and that row, and a store refuses, in
-`CheckDatabaseAsync`, a database whose version is not its own.
+`ApplySchemaAsync` and in `CheckDatabaseAsync`, a database whose version is not its own. Version 1
+is the only version so far; bringing an earlier version up to a later one is planned with the later
+version.
 
 Rules every provider keeps:
 
@@ -122,9 +133,10 @@ with their reasons. It writes to them only through the store.
 - **Database.** Its encoding is UTF8. `CheckDatabaseAsync` checks it together with the schema
   version.
 - **Script.** `src/Moltaro.Work.PostgreSql/Schema/version-1.sql`, which
-  `PostgreSqlWorkStore.SchemaScript` returns. The application applies it once, with its own
-  migration tool. The tables are created in the connection's default schema, the first of its
-  `search_path`, where the store looks for them.
+  `PostgreSqlWorkStore.SchemaScript` returns. `ApplySchemaAsync` applies it where it is missing, in
+  one transaction, all or nothing; an application with a migration tool of its own applies it once
+  with that tool instead. The tables are created in the connection's default schema, the first of
+  its `search_path`, where the store looks for them.
 - **Isolation.** The store's own transactions run at READ COMMITTED, which it sets on each. The
   caller's transaction of an enqueue may run at any isolation.
 - **Errors of an enqueue.** At REPEATABLE READ or SERIALIZABLE, an enqueue that meets a concurrent
@@ -193,11 +205,12 @@ CREATE TABLE moltaro_work_scope (
   CONCAT_NULL_YIELDS_NULL and QUOTED_IDENTIFIER ON, and NUMERIC_ROUNDABORT OFF. The defaults of
   Microsoft.Data.SqlClient meet them at a compatibility level of 90 or higher.
 - **Script.** `src/Moltaro.Work.SqlServer/Schema/version-1.sql`, which
-  `SqlServerWorkStore.SchemaScript` returns: one batch, without `GO`. The application applies it
-  once, with its own migration tool. It sets the SET options itself, because `sqlcmd` leaves
-  QUOTED_IDENTIFIER OFF. The tables are created in the connection's default schema, where the store
-  looks for them. Lock escalation is off for the item table, so that a large claim or delete never
-  locks every queue.
+  `SqlServerWorkStore.SchemaScript` returns: one batch, without `GO`. `ApplySchemaAsync` applies it
+  where it is missing, in one transaction, all or nothing; an application with a migration tool of
+  its own applies it once with that tool instead. It sets the SET options itself, because `sqlcmd`
+  leaves QUOTED_IDENTIFIER OFF. The tables are created in the connection's default schema, where
+  the store looks for them. Lock escalation is off for the item table, so that a large claim or
+  delete never locks every queue.
 - **Isolation.** The store's own transactions run at READ COMMITTED. The caller's transaction of an
   enqueue may run at any isolation.
 - **Errors of an enqueue.** At any isolation an enqueue may fail as a deadlock victim (1205), and
@@ -270,10 +283,12 @@ CREATE TABLE moltaro_work_scope (
 - **Version.** MySQL 8.4 or later, with InnoDB tables and row-based binary logging, because reads
   that skip locked rows are unsafe for statement-based replication. MariaDB is not supported.
 - **Script.** `src/Moltaro.Work.MySql/Schema/version-1.sql`, which `MySqlWorkStore.SchemaScript`
-  returns. The application applies it once, with its own migration tool. MySQL commits every
-  `CREATE TABLE` at once, also inside a transaction, so a script that fails halfway leaves the
-  tables it created behind. The tables are created in the connection's database, its default
-  schema, where the store looks for them.
+  returns. `ApplySchemaAsync` applies it where it is missing; an application with a migration tool
+  of its own applies it once with that tool instead. MySQL commits every `CREATE TABLE` at once,
+  also inside a transaction, so a script that fails halfway leaves the tables it created behind: a
+  call of `ApplySchemaAsync` that fails halfway leaves tables behind, and the next call completes
+  them. The tables are created in the connection's database, its default schema, where the store
+  looks for them.
 - **Isolation.** The store's own transactions run at READ COMMITTED, which it sets on each. The
   caller's transaction of an enqueue may run at any isolation.
 - **Errors of an enqueue.** At any isolation an enqueue may fail as a deadlock (1213), or after

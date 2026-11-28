@@ -6,7 +6,8 @@ namespace Moltaro.Work;
 /// <remarks>
 /// <para>
 /// A queue is a declaration, with no database behind it: creating one reads and writes nothing. Its items live in
-/// the tables of the provider, which the application creates with the provider's schema script.
+/// the tables of the provider, which <see cref="IWorkStore.ApplySchemaAsync"/> creates, or the application with the
+/// provider's schema script.
 /// </para>
 /// <para>
 /// A name means one queue. Every process that uses it declares it with the same shape and options; the library
@@ -17,7 +18,8 @@ namespace Moltaro.Work;
 /// </para>
 /// <para>
 /// The workers of a queue are members of the Moltaro.Signals group <c>moltaro.work</c> on the key
-/// <c>moltaro.work.</c> followed by the queue's name, and a commit that enqueued into the queue sets that key. A name
+/// <c>moltaro.work.</c> followed by the queue's name, and <see cref="WorkTransaction.WakeAsync"/>, after the commit of
+/// a transaction that enqueued into the queue, sets that key. A name
 /// has no <c>.</c>, so a set never reaches the key of another queue as an ancestor.
 /// </para>
 /// <para>

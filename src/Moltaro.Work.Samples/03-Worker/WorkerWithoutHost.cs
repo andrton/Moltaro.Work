@@ -40,7 +40,8 @@ internal static class WorkerWithoutHost
 
             WorkTransaction work = client.Join(transaction);
             WorkEnqueueResult enqueued = await work.EnqueueAsync(stockLevels, key: "product-7", cancellationToken: token);
-            await work.CommitAsync(token);
+            await transaction.CommitAsync(token);
+            await work.WakeAsync(token);
 
             Console.WriteLine($"Committed the stock levels of product 7: {enqueued.Status}, item {enqueued.ItemId}.");
 

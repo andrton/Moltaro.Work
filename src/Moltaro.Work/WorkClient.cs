@@ -10,7 +10,7 @@ namespace Moltaro.Work;
 /// <remarks>
 /// <para>
 /// One client serves the whole application: it holds the provider's store and the <see cref="ISignals"/> through
-/// which commits wake the workers. It owns neither of them; whoever created them disposes them. The workers of the
+/// which <see cref="WorkTransaction.WakeAsync"/> wakes the workers after a commit. It owns neither of them; whoever created them disposes them. The workers of the
 /// application are created over the same client.
 /// </para>
 /// <para>
@@ -25,8 +25,8 @@ public sealed class WorkClient
     /// </summary>
     /// <param name="store">The store of the provider of the application's database.</param>
     /// <param name="signals">
-    /// The Moltaro.Signals client or in-process host through which commits set the signals of their queues and
-    /// workers wait for them.
+    /// The Moltaro.Signals client or in-process host through which <see cref="WorkTransaction.WakeAsync"/> sets the
+    /// signals of the queues of a committed transaction and workers wait for them.
     /// </param>
     /// <param name="timeProvider">
     /// The clock of the timers of the client's workers: their heartbeats, their failure delays and the deadlines of
@@ -56,19 +56,19 @@ public sealed class WorkClient
     // The store every enqueue, requeue and worker of this client goes through.
     internal IWorkStore Store { get; }
 
-    // The signals that commits and requeues set and that workers wait for.
+    // The signals that wakes and requeues set and that workers wait for.
     internal ISignals Signals { get; }
 
     // The clock of the timers of every worker of this client; the clock of Signals (W6).
     internal TimeProvider TimeProvider { get; }
 
     /// <summary>
-    /// Joins a transaction of the application, so that items are enqueued in it and it is committed through the
-    /// library.
+    /// Joins a transaction of the application, so that items are enqueued in it and, once the application committed
+    /// it, the workers of their queues are woken.
     /// </summary>
     /// <param name="transaction">
     /// The application's open transaction, on a connection of the store's database. It stays the application's: the
-    /// application rolls it back on failure and disposes it.
+    /// application commits it or rolls it back, and disposes it; the library does neither.
     /// </param>
     /// <returns>A new <see cref="WorkTransaction"/> over <paramref name="transaction"/>, returned at once.</returns>
     /// <remarks>

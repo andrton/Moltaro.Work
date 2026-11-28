@@ -16,8 +16,10 @@ namespace Moltaro.Work.SqlServer;
 /// </para>
 /// <para>
 /// Its tables are those of <see cref="SchemaScript"/>, of version <see cref="SchemaVersion"/>, in the connection's
-/// default schema. The application applies the script with its own migration tool before a worker runs. Lock
-/// escalation is off for the item table, so that a large claim or delete never locks every queue.
+/// default schema. <see cref="ApplySchemaAsync"/> applies the script where it is missing, in one transaction, all or
+/// nothing; an application with a migration tool of its own applies the script with that tool instead. Either is done
+/// before a worker runs. Lock escalation is off for the item table, so that a large claim or delete never locks every
+/// queue.
 /// </para>
 /// <para>
 /// Every session that changes the tables, the caller's included, needs the SET options of filtered indexes:
@@ -93,11 +95,18 @@ public sealed class SqlServerWorkStore : IWorkStore
     /// connection's default schema.
     /// </summary>
     /// <remarks>
-    /// The application applies it once, with its own migration tool, before a worker runs. It is one batch, without
-    /// <c>GO</c>, and sets the SET options its filtered indexes need. The assembly carries it as an embedded resource,
-    /// made from the source file <c>Schema/version-1.sql</c> of the provider.
+    /// <see cref="ApplySchemaAsync"/> applies it where it is missing; an application with a migration tool of its own
+    /// applies it once with that tool instead, before a worker runs. It is one batch, without <c>GO</c>, and sets the
+    /// SET options its filtered indexes need. The assembly carries it as an embedded resource, made from the source file
+    /// <c>Schema/version-1.sql</c> of the provider.
     /// </remarks>
     public static string SchemaScript { get; } = ReadSchemaScript();
+
+    /// <inheritdoc/>
+    public Task ApplySchemaAsync(CancellationToken cancellationToken)
+    {
+        return NotImplementedYet<bool>("Applying the schema", cancellationToken);
+    }
 
     /// <inheritdoc/>
     public Task CheckDatabaseAsync(CancellationToken cancellationToken)

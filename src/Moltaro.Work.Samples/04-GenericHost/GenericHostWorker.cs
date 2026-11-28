@@ -58,7 +58,8 @@ internal static class GenericHostWorker
                     priceLists,
                     key: "price-list-3",
                     cancellationToken: cancellationToken);
-                await work.CommitAsync(cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+                await work.WakeAsync(cancellationToken);
 
                 Console.WriteLine($"Committed price list 3: {enqueued.Status}, item {enqueued.ItemId}.");
             }
