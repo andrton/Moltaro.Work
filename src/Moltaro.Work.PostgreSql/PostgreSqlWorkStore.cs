@@ -238,7 +238,17 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     /// <inheritdoc/>
     public Task<WorkNextDue> GetNextDueAsync(WorkQueue queue, CancellationToken cancellationToken)
     {
-        return NotImplementedYet<WorkNextDue>("Reading the next due times", cancellationToken);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<WorkNextDue>(cancellationToken);
+        }
+
+        if (queue.Scoped)
+        {
+            throw new NotSupportedException("Reading the next due times of a scoped queue on PostgreSQL is not implemented yet.");
+        }
+
+        throw new NotSupportedException("Reading the next due times on PostgreSQL is not implemented yet.");
     }
 
     /// <inheritdoc/>

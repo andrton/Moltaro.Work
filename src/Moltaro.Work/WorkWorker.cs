@@ -17,24 +17,6 @@ namespace Moltaro.Work;
 /// </remarks>
 public sealed class WorkWorker
 {
-    private readonly WorkClient _client;
-
-    private readonly IWorkHandler _handler;
-
-    private readonly int _lanes;
-
-    private readonly TimeSpan _leaseDuration;
-
-    private readonly TimeSpan _heartbeatInterval;
-
-    private readonly TimeSpan _attemptTimeout;
-
-    private readonly TimeSpan _idleBound;
-
-    private readonly TimeSpan _failureDelay;
-
-    private readonly int _retentionBatchSize;
-
     // 1 once RunAsync was called; changed only by Interlocked, so that two calls at once cannot both run.
     private int _runCalled;
 
@@ -92,15 +74,15 @@ public sealed class WorkWorker
                 nameof(WorkWorkerOptions.HeartbeatInterval));
         }
 
-        _client = client;
-        _handler = handler;
-        _lanes = lanes;
-        _leaseDuration = leaseDuration;
-        _heartbeatInterval = heartbeatInterval;
-        _attemptTimeout = attemptTimeout;
-        _idleBound = idleBound;
-        _failureDelay = failureDelay;
-        _retentionBatchSize = retentionBatchSize;
+        Client = client;
+        Handler = handler;
+        Lanes = lanes;
+        LeaseDuration = leaseDuration;
+        HeartbeatInterval = heartbeatInterval;
+        AttemptTimeout = attemptTimeout;
+        IdleBound = idleBound;
+        FailureDelay = failureDelay;
+        RetentionBatchSize = retentionBatchSize;
         Queue = queue;
     }
 
@@ -108,6 +90,27 @@ public sealed class WorkWorker
     /// The queue whose items the worker handles.
     /// </summary>
     public WorkQueue Queue { get; }
+
+    // The client whose store, signals and clock the worker, its lanes and its attempts use.
+    internal WorkClient Client { get; }
+
+    // The handler run for each item.
+    internal IWorkHandler Handler { get; }
+
+    // The validated options, copied by the constructor, as WorkWorkerOptions describes each.
+    internal int Lanes { get; }
+
+    internal TimeSpan LeaseDuration { get; }
+
+    internal TimeSpan HeartbeatInterval { get; }
+
+    internal TimeSpan AttemptTimeout { get; }
+
+    internal TimeSpan IdleBound { get; }
+
+    internal TimeSpan FailureDelay { get; }
+
+    internal int RetentionBatchSize { get; }
 
     /// <summary>
     /// Raised once for every statement of the worker that failed, before the worker waits
