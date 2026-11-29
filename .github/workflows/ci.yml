@@ -75,6 +75,9 @@ jobs:
       - run: dotnet build --configuration Release
       - run: dotnet format --verify-no-changes
       - run: dotnet test --configuration Release --no-build
+      # The samples run to the end on the PostgreSQL container; one that reaches what is
+      # not implemented yet says where it stops, and the program goes on and exits 0.
+      - run: dotnet run --project Moltaro.Work.Samples -c Release --no-build
 
   # The same lane on Windows, with the tests that need no database. Only "build" is a
   # required check of main.

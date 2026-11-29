@@ -3,7 +3,7 @@
 **Status:** approved by the owner on 27 November 2026, with the contract of Stage 1; Stage 1,
 S1 to S4B, done and approved by the owner with its samples on 29 November 2026; the contract
 of Stage 2, written with the owner's decisions of that day, reviewed and approved by the
-owner on 29 November 2026; S5 next.
+owner on 29 November 2026; S5 done; S6 next.
 
 ## Standing permission
 
@@ -588,7 +588,7 @@ sprint.
 | S4 | The hosting contract and the samples | Full | Done, in three review rounds |
 | S4A | The commit and the schema, after the owner's reading of samples 01 and 02 | Full | Done, in two review rounds |
 | S4B | The API review: outcomes, results, timeouts, keys and samples | Full | Done, in two review rounds |
-| S5 | Coalescing enqueue, the wake and the schema, on PostgreSQL | Full | Not started |
+| S5 | Coalescing enqueue, the wake and the schema, on PostgreSQL | Full | Done, in two review rounds |
 | S6 | Claim, lease, heartbeat and fenced completion | Full | Not started |
 | S7 | The worker and its hosting | Full | Not started |
 | S8 | Merged into S7 | — | — |
@@ -1283,6 +1283,9 @@ approved by the owner that day. Its public changes, `WorkClaimResult` and `WorkH
   later or one that an open transaction keeps locked, does not. The statements per item of
   the claim and the completion of a batch, counted with `StatementCount`, are written to the
   test's output.
+- **From S5.** A lease and a heartbeat are added as whole microseconds, as S5's enqueue adds
+  its delay: Npgsql sends a `TimeSpan` of a day or more as an interval of days, which
+  PostgreSQL adds as calendar days in the session's time zone.
 - **Out of scope.** The worker loop, retries, scopes.
 
 ### S7 · The worker and its hosting
@@ -1491,6 +1494,9 @@ if one is taken, and the approval of Stage 3's contract.
   that S7 leaves to S9 pass. The samples `RetriesAndRequeue`, over a coalescing queue and
   waiting for `AttemptEnded`, which shows `GiveUp`, and `LogsAndRuns` run to the end;
   `docs/storage.md` says how an application reads its runs (PQ4).
+- **From S5.** A retry delay is added as whole microseconds, as S5's enqueue adds its delay:
+  Npgsql sends a `TimeSpan` of a day or more as an interval of days, which PostgreSQL adds
+  as calendar days in the session's time zone.
 - **Out of scope.** Scopes, retention.
 
 ### S11 · Scopes
@@ -1580,6 +1586,10 @@ one is taken, and the approval of Stage 4's contract.
   Microsoft.Data.SqlClient (S6), and its `StoreImplemented` is true (S5).
 - **Acceptance.** Every conformance case passes; statements per item for claim and
   completion are reported.
+- **From S5.** Microsoft.Data.SqlClient does not override `DbException.IsTransient`: if SQL
+  Server raises an error, not a wait, when two transactions enqueue one key at REPEATABLE
+  READ, the shared case of area `Enqueue` needs a frame member that names the provider's
+  documented errors.
 - **Out of scope.** Versions before 2019.
 
 ### S15 · The MySQL provider

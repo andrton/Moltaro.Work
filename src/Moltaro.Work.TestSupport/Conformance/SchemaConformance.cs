@@ -5,7 +5,8 @@ namespace Moltaro.Work.TestSupport.Conformance;
 
 // The store applies its own schema where it is missing (decision D11 of the concept): it creates the version the store
 // needs, changes nothing where that version is in place, refuses another version, and two calls at once both end with
-// the schema in place. Each case runs on an empty database of its own, because the run's database has the schema.
+// the schema in place; the check of the database refuses a database without it. Each case runs on an empty database of
+// its own, because the run's database has the schema.
 public abstract class SchemaConformance
 {
     private readonly ConformanceDatabase _database;
@@ -15,9 +16,10 @@ public abstract class SchemaConformance
         _database = database;
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Where_the_schema_is_missing_it_is_created_and_the_check_of_the_database_then_passes()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         await using ConformanceDatabase empty = await _database.CreateEmptyDatabaseAsync(cancellationToken);
         IWorkStore store = empty.CreateStore();
@@ -27,9 +29,26 @@ public abstract class SchemaConformance
         await store.CheckDatabaseAsync(cancellationToken);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    // The check does not apply the schema: a worker that starts before the application applied it is refused. Version 1
+    // is the only version of the schema so far, the one every store needs.
+    [Fact]
+    public async Task Where_the_schema_is_missing_the_check_of_the_database_refuses_it_naming_the_version_it_needs()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        await using ConformanceDatabase empty = await _database.CreateEmptyDatabaseAsync(cancellationToken);
+        IWorkStore store = empty.CreateStore();
+
+        Task check = store.CheckDatabaseAsync(cancellationToken);
+
+        InvalidOperationException refused = await Assert.ThrowsAsync<InvalidOperationException>(() => check);
+        Assert.Contains("version 1", refused.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task A_second_call_changes_nothing()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         await using ConformanceDatabase empty = await _database.CreateEmptyDatabaseAsync(cancellationToken);
         IWorkStore store = empty.CreateStore();
@@ -45,9 +64,10 @@ public abstract class SchemaConformance
         Assert.Equal(first.ItemId, second.ItemId);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Another_version_of_the_schema_is_refused()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         await using ConformanceDatabase empty = await _database.CreateEmptyDatabaseAsync(cancellationToken);
         IWorkStore store = empty.CreateStore();
@@ -77,9 +97,10 @@ public abstract class SchemaConformance
         Assert.Contains((needed + 1).ToString(CultureInfo.InvariantCulture), refused.Message, StringComparison.Ordinal);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Two_calls_at_once_both_end_with_the_schema_in_place()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         await using ConformanceDatabase empty = await _database.CreateEmptyDatabaseAsync(cancellationToken);
         IWorkStore first = empty.CreateStore();

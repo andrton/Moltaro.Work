@@ -1,12 +1,15 @@
+using System.Data;
 using System.Data.Common;
+using Moltaro.Signals;
 using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.TestSupport.Conformance;
 
 // The enqueue in the caller's transaction (rule 1 of concept section 3): an item exists only if that transaction
-// commits, as a second enqueue of the same key on a coalescing queue shows; the key of a log or run item keeps a second
-// item out while the first is active; and only a transaction of the store's own database is taken, which every store
-// checks from its contract on.
+// commits, as a second enqueue of the same key on a coalescing queue shows, and two transactions that enqueue one key at
+// once leave one item (W10); the key of a log or run item keeps a second item out while the first is active; only a
+// transaction of the store's own database is taken, which every store checks from its contract on; and the wake after
+// the commit sets the signal of each queue enqueued into (rule 2, W11).
 public abstract class EnqueueConformance
 {
     private readonly ConformanceDatabase _database;
@@ -31,9 +34,10 @@ public abstract class EnqueueConformance
             () => { _ = store.EnqueueAsync(transaction, queue, "invoice-7", null, null, null, cancellationToken); });
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task After_a_rolled_back_enqueue_the_same_key_is_added_again()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -51,9 +55,10 @@ public abstract class EnqueueConformance
         Assert.Equal(WorkEnqueueStatusEnum.Added, again.Status);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task After_a_committed_enqueue_the_same_key_coalesces_into_its_item()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -64,6 +69,90 @@ public abstract class EnqueueConformance
         Assert.Equal(WorkEnqueueStatusEnum.Added, first.Status);
         Assert.Equal(WorkEnqueueStatusEnum.Coalesced, second.Status);
         Assert.Equal(first.ItemId, second.ItemId);
+    }
+
+    // The second transaction began, and read, before the first commits, as a request that runs beside another does; its
+    // enqueue may have to wait for the first transaction's row. A provider either refuses it with an error that it
+    // documents for an enqueue at REPEATABLE READ (W10), a conflict that a retry of the transaction may resolve and that
+    // the driver marks transient, or lets it wait and coalesce into the first transaction's item.
+    [Fact]
+    public async Task Two_transactions_that_enqueue_one_key_at_once_leave_one_item()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+
+        await using DbConnection firstConnection = await _database.OpenConnectionAsync(cancellationToken);
+        await using DbConnection secondConnection = await _database.OpenConnectionAsync(cancellationToken);
+        await using DbTransaction first = await firstConnection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        await using DbTransaction second = await secondConnection.BeginTransactionAsync(IsolationLevel.RepeatableRead, cancellationToken);
+        await ReadSchemaVersionAsync(first, cancellationToken);
+        await ReadSchemaVersionAsync(second, cancellationToken);
+
+        WorkEnqueueResult added = await store.EnqueueAsync(first, queue, "invoice-7", null, null, null, cancellationToken);
+        Assert.Equal(WorkEnqueueStatusEnum.Added, added.Status);
+        Task<WorkEnqueueResult> waiting = store.EnqueueAsync(second, queue, "invoice-7", null, null, null, cancellationToken);
+        await first.CommitAsync(cancellationToken);
+
+        try
+        {
+            WorkEnqueueResult coalesced = await waiting;
+            await second.CommitAsync(cancellationToken);
+
+            Assert.Equal(WorkEnqueueStatusEnum.Coalesced, coalesced.Status);
+            Assert.Equal(added.ItemId, coalesced.ItemId);
+        }
+        catch (DbException refused)
+        {
+            await second.RollbackAsync(cancellationToken);
+
+            Assert.True(refused.IsTransient, $"The enqueue failed with an error that is not transient: {refused}");
+        }
+
+        // One item of the key, the first transaction's, into which a later enqueue coalesces.
+        WorkEnqueueResult later = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        Assert.Equal(WorkEnqueueStatusEnum.Coalesced, later.Status);
+        Assert.Equal(added.ItemId, later.ItemId);
+    }
+
+    // Each queue has a member, as a worker of it joins its signal (W11). The transaction enqueues twice into one queue
+    // and once into the other: the wake sets each queue's key once, and the enqueues and the commit set nothing.
+    [Fact]
+    public async Task The_wake_after_the_commit_signals_the_member_of_each_queue_enqueued_into_once_per_queue()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue invoices = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        WorkQueue orders = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        await using SignalHost signals = LoopbackSignalHost.Create();
+        using var sets = new SignalSetCount(signals);
+        var client = new WorkClient(_database.CreateStore(), signals);
+
+        using ISignalSubscription invoiceMember = signals.Subscribe("moltaro.work." + invoices.Name, "moltaro.work");
+        using ISignalSubscription orderMember = signals.Subscribe("moltaro.work." + orders.Name, "moltaro.work");
+        Assert.Equal(SignalWaitResultEnum.Joined, await invoiceMember.WaitAsync(null, cancellationToken));
+        Assert.Equal(SignalWaitResultEnum.Joined, await orderMember.WaitAsync(null, cancellationToken));
+        Task<SignalWaitResultEnum> invoiceSignal = invoiceMember.WaitAsync(null, cancellationToken).AsTask();
+        Task<SignalWaitResultEnum> orderSignal = orderMember.WaitAsync(null, cancellationToken).AsTask();
+
+        await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
+        {
+            await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+            WorkTransaction work = client.Join(transaction);
+
+            await work.EnqueueAsync(invoices, key: "invoice-7", cancellationToken: cancellationToken);
+            await work.EnqueueAsync(invoices, key: "invoice-8", cancellationToken: cancellationToken);
+            await work.EnqueueAsync(orders, key: "order-7", cancellationToken: cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            Assert.Equal(0, sets.Value);
+
+            await work.WakeAsync(cancellationToken);
+        }
+
+        Assert.Equal(SignalWaitResultEnum.Signaled, await invoiceSignal);
+        Assert.Equal(SignalWaitResultEnum.Signaled, await orderSignal);
+        Assert.Equal(2, sets.Value);
     }
 
     [Theory(Skip = SkipReason.NotImplemented)]
@@ -86,5 +175,16 @@ public abstract class EnqueueConformance
         // One item only, the first.
         WorkClaim claim = Assert.Single(await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken));
         Assert.Equal(first.ItemId, claim.Item.Id);
+    }
+
+    // A read in the transaction, the same SQL in every provider, so that a transaction at REPEATABLE READ takes its
+    // snapshot here.
+    private static async Task ReadSchemaVersionAsync(DbTransaction transaction, CancellationToken cancellationToken)
+    {
+        await using DbCommand read = transaction.Connection!.CreateCommand();
+        read.Transaction = transaction;
+        read.CommandText = "SELECT version FROM moltaro_work_schema";
+
+        await read.ExecuteScalarAsync(cancellationToken);
     }
 }

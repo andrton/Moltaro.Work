@@ -26,6 +26,9 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
     private DbDataSource DataSource =>
         _dataSource ?? throw new InvalidOperationException("The database of the run has not been created.");
 
+    // The SQL Server store refuses every operation after its checks until S14.
+    public override bool StoreImplemented => false;
+
     public async ValueTask InitializeAsync()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

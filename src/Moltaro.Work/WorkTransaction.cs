@@ -30,12 +30,14 @@ namespace Moltaro.Work;
 /// </para>
 /// <para>
 /// An argument error and <see cref="InvalidOperationException"/> for a misuse are thrown by the call, before anything
-/// happens; a failure of the operation is reported by the returned task.
+/// happens, except a transaction that has ended and that only its driver refuses, as <see cref="EnqueueAsync"/> says;
+/// a failure of the operation is reported by the returned task.
 /// </para>
 /// </remarks>
 public sealed class WorkTransaction
 {
-    private readonly IWorkStore _store;
+    // The client that joined the transaction: its store enqueues, its signals wake the workers.
+    private readonly WorkClient _client;
 
     private readonly DbTransaction _transaction;
 
@@ -44,17 +46,17 @@ public sealed class WorkTransaction
     // transaction of another connection.
     private readonly DbConnection _connection;
 
-    // The names of the queues that a successful enqueue of this transaction reached, whose signals WakeAsync sets once
+    // The signal keys of the queues that a successful enqueue of this transaction reached, which WakeAsync sets once
     // each.
-    private readonly HashSet<string> _enqueuedQueues = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _signalKeys = new(StringComparer.Ordinal);
 
     // Set once the task of an enqueue faulted or was cancelled: the database may have undone that statement alone, so a
     // commit of the application would keep its write without its item.
     private bool _enqueueFailed;
 
-    internal WorkTransaction(IWorkStore store, DbTransaction transaction, DbConnection connection)
+    internal WorkTransaction(WorkClient client, DbTransaction transaction, DbConnection connection)
     {
-        _store = store;
+        _client = client;
         _transaction = transaction;
         _connection = connection;
     }
@@ -103,8 +105,9 @@ public sealed class WorkTransaction
     /// <para>
     /// The call refuses a transaction that has ended: one whose <see cref="DbTransaction.Connection"/> is no longer
     /// the connection that <see cref="WorkClient.Join"/> remembered. Microsoft.Data.SqlClient and MySqlConnector set
-    /// it to <see langword="null"/> when the transaction ends; Npgsql keeps it, and may hand a recycled transaction
-    /// object to a transaction of another connection. The call cannot tell a new transaction begun on the same
+    /// it to <see langword="null"/> when the transaction ends; Npgsql keeps it, so that Npgsql itself refuses the
+    /// enqueue, through the task, and it may hand a recycled transaction object to a transaction of another
+    /// connection, which the call refuses. The call cannot tell a new transaction begun on the same
     /// <c>NpgsqlConnection</c> object, which Npgsql may give the same transaction object.
     /// </para>
     /// <para>
@@ -120,7 +123,10 @@ public sealed class WorkTransaction
     /// <exception cref="ArgumentNullException">Thrown by the call: <paramref name="queue"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">
     /// Thrown by the call: the task of an earlier enqueue of this transaction faulted or was cancelled, or the
-    /// transaction's connection is no longer the one it was joined with, because the transaction has ended.
+    /// transaction's connection is no longer the one it was joined with, because the transaction has ended. Reported
+    /// by the task: the driver refused a transaction that has ended and that the call could not tell from its
+    /// connection, as Npgsql does after a commit or a rollback; that faulted task closes the transaction to further
+    /// enqueues, as any faulted enqueue does.
     /// </exception>
     /// <exception cref="ObjectDisposedException">
     /// Thrown by the call: the transaction was disposed, and its driver throws when its connection is read, as Npgsql
@@ -225,14 +231,21 @@ public sealed class WorkTransaction
         // connection of another database, or its NotSupportedException until the sprint that implements the enqueue.
         // Like the core's own argument errors it leaves the transaction open; only a task that faulted or was cancelled
         // closes it.
-        Task<WorkEnqueueResult> enqueue = _store.EnqueueAsync(_transaction, queue, key, scope, payload, delay, cancellationToken);
+        Task<WorkEnqueueResult> enqueue = _client.Store.EnqueueAsync(
+            _transaction,
+            queue,
+            key,
+            scope,
+            payload,
+            delay,
+            cancellationToken);
 
         return RememberAsync(enqueue, queue);
     }
 
     /// <summary>
     /// Wakes the workers after the application committed the transaction: sets the signal of every queue that a
-    /// successful enqueue of this transaction reached. Not implemented yet.
+    /// successful enqueue of this transaction reached.
     /// </summary>
     /// <param name="cancellationToken">
     /// Ends the wait for the sets. A token that is already cancelled gives a cancelled task, and nothing is set.
@@ -253,8 +266,9 @@ public sealed class WorkTransaction
     /// the transaction back and retries it, as <see cref="EnqueueAsync"/> says, so it does not call it either.
     /// </para>
     /// </remarks>
-    /// <exception cref="NotSupportedException">
-    /// Thrown by the call: waking the workers is not implemented yet.
+    /// <exception cref="ObjectDisposedException">
+    /// Reported by the task: the <see cref="Moltaro.Signals.ISignals"/> of the client was disposed; the keys not set yet
+    /// are not set.
     /// </exception>
     /// <exception cref="OperationCanceledException">
     /// Reported by the task: <paramref name="cancellationToken"/> was cancelled.
@@ -266,7 +280,7 @@ public sealed class WorkTransaction
             return Task.FromCanceled(cancellationToken);
         }
 
-        throw new NotSupportedException("Waking the workers after a commit is not implemented yet.");
+        return SetSignalsAsync(cancellationToken);
     }
 
     // Awaits the store's enqueue; a success remembers the queue for WakeAsync, a failure or a cancellation closes the
@@ -285,8 +299,18 @@ public sealed class WorkTransaction
             throw;
         }
 
-        _enqueuedQueues.Add(queue.Name);
+        _signalKeys.Add(queue.SignalKey);
 
         return result;
+    }
+
+    // Sets each queue's key once, one after the other. The result of a set is not read: a set that the host did not
+    // confirm is covered by the workers' pass after a reconnect and by their idle bound.
+    private async Task SetSignalsAsync(CancellationToken cancellationToken)
+    {
+        foreach (string signalKey in _signalKeys)
+        {
+            await _client.Signals.SetAsync(signalKey, cancellationToken).ConfigureAwait(false);
+        }
     }
 }

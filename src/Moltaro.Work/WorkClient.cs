@@ -102,7 +102,7 @@ public sealed class WorkClient
             throw new ArgumentException("The transaction has ended: it has no connection.", nameof(transaction));
         }
 
-        return new WorkTransaction(Store, transaction, connection);
+        return new WorkTransaction(this, transaction, connection);
     }
 
     /// <summary>

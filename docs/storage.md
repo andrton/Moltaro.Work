@@ -7,8 +7,10 @@ the provider's script and its own migration tool, and an application may read th
 
 **What exists.** The provider contract `IWorkStore` of the core, and three providers with their
 schema scripts: `Moltaro.Work.PostgreSql`, `Moltaro.Work.SqlServer` and `Moltaro.Work.MySql`. Each
-store checks its data source and refuses the transaction of an enqueue on another database; every
-one of its operations throws `NotSupportedException`, and each is planned.
+store checks its data source and refuses the transaction of an enqueue on another database. The
+PostgreSQL store applies its schema, checks the database and enqueues a coalescing item without a
+scope; its other operations, and every operation of the SQL Server and MySQL stores, throw
+`NotSupportedException`, and each is planned.
 
 ## The provider contract
 
@@ -147,10 +149,16 @@ with their reasons. It writes to them only through the store.
   schema, the first of its `search_path`, where the store looks for them.
 - **Isolation.** The store's own transactions run at READ COMMITTED, which it sets on each. The
   caller's transaction of an enqueue may run at any isolation.
+- **Rights.** The role of an enqueue needs, besides its rights on the tables, USAGE on the sequence
+  of `id` of `moltaro_work_item`, because the enqueue draws the new item's id itself; without it the
+  enqueue fails with `insufficient_privilege` (42501).
 - **Errors of an enqueue.** At REPEATABLE READ or SERIALIZABLE, an enqueue that meets a concurrent
   change of its key fails with `serialization_failure` (40001). At any isolation an enqueue may fail
   with `deadlock_detected` (40P01). Both reach the caller as a `PostgresException`, and the
   transaction is then aborted: it takes nothing but a rollback.
+- **A transaction that has ended.** Npgsql keeps the connection of a transaction after its commit
+  or its rollback, so the core cannot see that it ended: an enqueue on it is refused by Npgsql,
+  whose `InvalidOperationException` reaches the caller through the task, and nothing is written.
 
 The partial indexes keep only the rows each operation reads, and the collation `"C"` compares
 bytes.

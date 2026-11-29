@@ -4,19 +4,23 @@ using Moltaro.Signals;
 
 namespace Moltaro.Work.TestSupport.Doubles;
 
-// The ISignals of a client in the tests of the core and in the conformance suite: an in-process host on a free port of
-// the loopback address, with a token made for this run. Its in-process ISignals works without Start, so it opens no
-// socket. The test disposes it.
+// The signal host of the tests: an in-process host on a free port of the loopback address, with a token made for this
+// run. Create gives the ISignals of a client in the tests of the core and in the conformance suite; its in-process
+// ISignals works without Start, so it opens no socket, and the test disposes it. Configure gives the same options to a
+// host that a test registers with AddSignalHost of Moltaro.Signals.Hosting.
 public static class LoopbackSignalHost
 {
     public static SignalHost Create()
     {
-        var options = new SignalHostOptions
-        {
-            ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0),
-            Token = RandomNumberGenerator.GetHexString(32),
-        };
+        var options = new SignalHostOptions();
+        Configure(options);
 
         return new SignalHost(options);
+    }
+
+    public static void Configure(SignalHostOptions options)
+    {
+        options.ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0);
+        options.Token = RandomNumberGenerator.GetHexString(32);
     }
 }
