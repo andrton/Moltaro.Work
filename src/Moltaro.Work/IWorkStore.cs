@@ -30,7 +30,8 @@ namespace Moltaro.Work;
 /// A fenced write, <see cref="CompleteAsync"/>, <see cref="RetryAsync"/>, <see cref="GiveUpAsync"/>,
 /// <see cref="ReleaseAsync"/> and the renewals of <see cref="HeartbeatAsync"/>, succeeds only while the claim's fence
 /// is the item's current one and the item is held. Otherwise it writes nothing and reports the refusal: a holder whose
-/// lease was reclaimed cannot change the item. A write that ends a hold also ends the hold of the item's scope.
+/// lease was reclaimed cannot change the item. A heartbeat reports a claim whose item another transaction locks in
+/// neither list. A write that ends a hold also ends the hold of the item's scope.
 /// </para>
 /// <para>
 /// A failure of the database is reported by the task, as the driver's <see cref="DbException"/>.
@@ -137,27 +138,44 @@ public interface IWorkStore
     /// <param name="count">The most items to claim; at least 1.</param>
     /// <param name="lease">The lease of each claim, counted from the database's now.</param>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
-    /// <returns>The claims; empty when nothing was claimable.</returns>
+    /// <returns>
+    /// The claims, at most <paramref name="count"/> and empty when nothing was claimable, and whether the claim found a
+    /// claimable item beyond those it took, as <see cref="WorkClaimResult"/> describes.
+    /// </returns>
     /// <remarks>
+    /// <para>
     /// An item is claimable when it waits and its due time is reached, or when it is held and its lease has ended.
     /// Each claimed item becomes held, with its fence and its attempts one higher, its lease ending at the database's
     /// now plus <paramref name="lease"/>, and its time of claim recorded. Two concurrent claims never return the same
     /// item: an item locked by another transaction is skipped. In a scoped queue at most one item of a scope is
     /// claimed, and none whose scope is held.
+    /// </para>
+    /// <para>
+    /// The claim knows whether more is claimable from its own statement, with no statement more: it reads one
+    /// claimable item more than <paramref name="count"/>, skipping locked items, and takes <paramref name="count"/>.
+    /// The item it read and did not take stays locked until the claim's transaction ends, so that a concurrent claim
+    /// skips it; the caller that learns of it hands the queue's signal on.
+    /// </para>
     /// </remarks>
-    Task<IReadOnlyList<WorkClaim>> ClaimAsync(WorkQueue queue, int count, TimeSpan lease, CancellationToken cancellationToken);
+    Task<WorkClaimResult> ClaimAsync(WorkQueue queue, int count, TimeSpan lease, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Renews the leases of claims: each lease ends at the database's now plus <paramref name="lease"/>.
+    /// Renews the leases of claims whose items are held with the claim's fence: each such lease ends at the database's
+    /// now plus <paramref name="lease"/>.
     /// </summary>
-    /// <param name="claims">The claims whose leases are renewed.</param>
+    /// <param name="claims">The claims whose leases are renewed: each claim once; the core never passes one twice.</param>
     /// <param name="lease">The new lease, counted from the database's now.</param>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
     /// <returns>
-    /// The claims it refused, whose item is not held with the claim's fence; their items are not changed. Empty when
-    /// every lease was renewed.
+    /// The claims it renewed and the claims it refused, objects of <paramref name="claims"/>, as
+    /// <see cref="WorkHeartbeatResult"/> describes.
     /// </returns>
-    Task<IReadOnlyList<WorkClaim>> HeartbeatAsync(IReadOnlyList<WorkClaim> claims, TimeSpan lease, CancellationToken cancellationToken);
+    /// <remarks>
+    /// A claim is refused when its item is not held with the claim's fence, or is gone; its item is not changed. The
+    /// heartbeat skips an item that another transaction locks, usually a caller's enqueue of its key, so that it delays
+    /// no other claim: such a claim is neither renewed nor refused, and is in neither list.
+    /// </remarks>
+    Task<WorkHeartbeatResult> HeartbeatAsync(IReadOnlyList<WorkClaim> claims, TimeSpan lease, CancellationToken cancellationToken);
 
     /// <summary>
     /// Completes a claimed item after its handler succeeded.
@@ -169,9 +187,16 @@ public interface IWorkStore
     /// claim's fence, and nothing was written.
     /// </returns>
     /// <remarks>
+    /// <para>
     /// A coalescing item is deleted, or, when an enqueue marked it to run again while it was held, is waiting again at
     /// the mark's due time with its attempts at zero. A log item is deleted. A run is finished and kept for the queue's
     /// <see cref="WorkQueue.FinishedRetention"/>, and no longer holds its key.
+    /// </para>
+    /// <para>
+    /// Unlike a heartbeat, it waits for a transaction that locks the item, such as a caller's enqueue of its key: the
+    /// mark of an enqueue that commits is applied, and one that rolls back leaves none. A claim with the current fence
+    /// is never refused for such a lock.
+    /// </para>
     /// </remarks>
     Task<bool> CompleteAsync(WorkClaim claim, CancellationToken cancellationToken);
 

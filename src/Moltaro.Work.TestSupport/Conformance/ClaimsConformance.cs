@@ -3,10 +3,16 @@ using System.Data.Common;
 namespace Moltaro.Work.TestSupport.Conformance;
 
 // Claims, leases and fences (rules 1, 4, 5, 6 and 9 of concept section 3): a committed item is claimable, one enqueued
-// with a delay once the database's clock passed it, a claim is exclusive, a heartbeat keeps a lease, an ended lease
-// makes the item claimable again as another attempt, and only the current holder writes.
+// with a delay once the database's clock passed it, a claim is exclusive and says whether more is claimable, an enqueue
+// moves a waiting item's due time earlier and marks a held one to run once more, a heartbeat keeps a lease, an ended
+// lease makes the item claimable again as another attempt and is taken first, only the current holder writes, and a
+// transaction that locks an item delays its completion but no heartbeat.
 public abstract class ClaimsConformance
 {
+    // How long a case waits for an event that a right store brings at once: an operation that must not wait for a lock
+    // of another transaction, or one that must reach such a lock, fails the case instead of holding it.
+    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(10);
+
     private readonly ConformanceDatabase _database;
 
     protected ClaimsConformance(ConformanceDatabase database)
@@ -14,16 +20,17 @@ public abstract class ClaimsConformance
         _database = database;
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_committed_item_is_claimable()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
 
         WorkEnqueueResult enqueued = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
 
-        WorkClaim claim = Assert.Single(await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken));
+        WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.Equal(enqueued.ItemId, claim.Item.Id);
         Assert.Equal(queue.Name, claim.Item.Queue.Name);
         Assert.Equal("invoice-7", claim.Item.Key);
@@ -31,9 +38,10 @@ public abstract class ClaimsConformance
     }
 
     // The delay is counted from the database's now, so only a move of the database's clock makes the item due.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_item_enqueued_with_a_delay_is_claimed_only_once_the_database_clock_passed_it()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -46,17 +54,18 @@ public abstract class ClaimsConformance
             await transaction.CommitAsync(cancellationToken);
         }
 
-        Assert.Empty(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        Assert.Empty((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
         await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(30), cancellationToken);
 
-        Assert.Single(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
     }
 
     // Each claimer has a store of its own, as the workers of several processes do, and claims until it finds nothing.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Many_claimers_at_once_never_return_one_item_twice()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -74,36 +83,192 @@ public abstract class ClaimsConformance
         Assert.Equal(claimedIds.Length, claimedIds.Distinct().Count());
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
-    public async Task A_heartbeat_moves_the_lease()
+    // A claimer stops at its first empty claim. An item it skipped then was locked by another claim, which took it or, for
+    // the one a claim reads beyond its count, left it to its claimer's next claim: that claimer took items, so it claims
+    // again.
+    [Fact]
+    public async Task Many_claimers_at_once_together_return_every_item()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        var enqueuedIds = new List<long>();
+
+        for (int invoice = 1; invoice <= 40; invoice++)
+        {
+            WorkEnqueueResult enqueued = await _database.EnqueueCommittedAsync(store, queue, $"invoice-{invoice}", null, cancellationToken);
+            enqueuedIds.Add(enqueued.ItemId);
+        }
+
+        List<WorkClaim>[] claimers = await Task.WhenAll(
+            Enumerable.Range(0, 8).Select(_ => ClaimUntilNothingAsync(_database.CreateStore(), queue, cancellationToken)));
+
+        IEnumerable<long> claimedIds = claimers.SelectMany(claims => claims).Select(claim => claim.Item.Id);
+        Assert.Equal(enqueuedIds.Order(), claimedIds.Order());
+    }
+
+    [Fact]
+    public async Task A_claim_of_two_of_three_claimable_items_returns_two_and_reports_more_claimable()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+
+        for (int invoice = 1; invoice <= 3; invoice++)
+        {
+            await _database.EnqueueCommittedAsync(store, queue, $"invoice-{invoice}", null, cancellationToken);
+        }
+
+        WorkClaimResult claimed = await store.ClaimAsync(queue, 2, ConformanceDatabase.Lease, cancellationToken);
+
+        Assert.Equal(2, claimed.Claims.Count);
+        Assert.True(claimed.MoreClaimable);
+    }
+
+    [Fact]
+    public async Task A_claim_that_takes_the_last_claimable_item_reports_no_more_claimable()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+
+        for (int invoice = 1; invoice <= 3; invoice++)
+        {
+            await _database.EnqueueCommittedAsync(store, queue, $"invoice-{invoice}", null, cancellationToken);
+        }
+
+        Assert.Equal(2, (await store.ClaimAsync(queue, 2, ConformanceDatabase.Lease, cancellationToken)).Claims.Count);
+        WorkClaimResult last = await store.ClaimAsync(queue, 2, ConformanceDatabase.Lease, cancellationToken);
+
+        Assert.Single(last.Claims);
+        Assert.False(last.MoreClaimable);
+    }
+
+    [Fact]
+    public async Task A_claim_that_leaves_only_an_item_due_later_reports_no_more_claimable()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-1", null, cancellationToken);
+        await EnqueueCommittedAsync(store, queue, "invoice-2", TimeSpan.FromSeconds(30), cancellationToken);
+
+        WorkClaimResult claimed = await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken);
+
+        Assert.Equal("invoice-1", Assert.Single(claimed.Claims).Item.Key);
+        Assert.False(claimed.MoreClaimable);
+    }
+
+    // The open transaction enqueues the key of the second item, as a caller's request does, and keeps its row locked.
+    [Fact]
+    public async Task A_claim_that_leaves_only_an_item_that_an_open_transaction_locks_reports_no_more_claimable()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-1", null, cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-2", null, cancellationToken);
+
+        await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
+        {
+            await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await store.EnqueueAsync(transaction, queue, "invoice-2", null, null, null, cancellationToken);
+
+            WorkClaimResult claimed = await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken);
+
+            Assert.Equal("invoice-1", Assert.Single(claimed.Claims).Item.Key);
+            Assert.False(claimed.MoreClaimable);
+            await transaction.RollbackAsync(cancellationToken);
+        }
+
+        // Once the transaction ended, the item it locked is claimable.
+        WorkClaim later = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Assert.Equal("invoice-2", later.Item.Key);
+    }
+
+    [Fact]
+    public async Task An_enqueue_while_the_item_waits_makes_it_due_at_the_earlier_time()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        WorkEnqueueResult first = await EnqueueCommittedAsync(store, queue, "invoice-7", TimeSpan.FromSeconds(30), cancellationToken);
+        Assert.Empty((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+
+        WorkEnqueueResult second = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+
+        Assert.Equal(WorkEnqueueStatusEnum.Coalesced, second.Status);
+        WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Assert.Equal(first.ItemId, claim.Item.Id);
+    }
+
+    // However many enqueues come while the item is held, it runs once more, as a new count of attempts.
+    [Fact]
+    public async Task An_enqueue_while_the_item_is_held_makes_it_run_once_more_after_its_completion()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
         await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
-        WorkClaim claim = Assert.Single(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        WorkClaim first = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+
+        Assert.Equal(WorkEnqueueStatusEnum.Coalesced, (await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken)).Status);
+        Assert.Equal(WorkEnqueueStatusEnum.Coalesced, (await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken)).Status);
+        Assert.True(await store.CompleteAsync(first, cancellationToken));
+
+        WorkClaim again = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Assert.Equal(first.Item.Id, again.Item.Id);
+        Assert.Equal(1, again.Item.Attempt);
+        Assert.True(again.Fence > first.Fence);
+
+        // Once more, not once per enqueue: after the second completion the item is deleted, and the key adds a new one.
+        Assert.True(await store.CompleteAsync(again, cancellationToken));
+        WorkEnqueueResult next = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        Assert.Equal(WorkEnqueueStatusEnum.Added, next.Status);
+        Assert.NotEqual(first.Item.Id, next.ItemId);
+    }
+
+    [Fact]
+    public async Task A_heartbeat_moves_the_lease()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
         // The lease of 30 seconds has 10 left when the heartbeat renews it for 30 more.
         await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(20), cancellationToken);
-        Assert.Empty(await store.HeartbeatAsync([claim], ConformanceDatabase.Lease, cancellationToken));
+        WorkHeartbeatResult heartbeat = await store.HeartbeatAsync([claim], ConformanceDatabase.Lease, cancellationToken);
+        Assert.Same(claim, Assert.Single(heartbeat.Renewed));
+        Assert.Empty(heartbeat.Refused);
         await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(20), cancellationToken);
 
-        Assert.Empty(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        Assert.Empty((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_item_whose_lease_ended_is_claimed_again_as_its_next_attempt_with_a_new_fence()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
         await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
-        WorkClaim first = Assert.Single(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        WorkClaim first = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
-        Assert.Empty(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        Assert.Empty((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
         await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
-        WorkClaim second = Assert.Single(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        WorkClaim second = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
         Assert.Equal(first.Item.Id, second.Item.Id);
         Assert.Equal(1, first.Item.Attempt);
@@ -111,24 +276,68 @@ public abstract class ClaimsConformance
         Assert.True(second.Fence > first.Fence);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    // The second item was enqueued while the first was held, so it was due before the first one's lease ended. A claim
+    // of one still takes the first, so that an item whose holder died is taken by the next claim (W7).
+    [Fact]
+    public async Task A_claim_takes_an_item_whose_lease_ended_before_a_waiting_item_that_was_due_earlier()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-1", null, cancellationToken);
+        WorkClaim held = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-2", null, cancellationToken);
+
+        await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
+        WorkClaimResult claimed = await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken);
+
+        WorkClaim taken = Assert.Single(claimed.Claims);
+        Assert.Equal(held.Item.Id, taken.Item.Id);
+        Assert.Equal(2, taken.Item.Attempt);
+        Assert.True(claimed.MoreClaimable);
+    }
+
+    [Fact]
     public async Task The_heartbeat_and_the_completion_of_a_holder_whose_item_was_claimed_again_are_refused()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
         (WorkClaim reclaimed, WorkClaim current) = await ClaimTwiceAsync(store, queue, cancellationToken);
 
-        Assert.Same(reclaimed, Assert.Single(await store.HeartbeatAsync([reclaimed], ConformanceDatabase.Lease, cancellationToken)));
+        Assert.Same(reclaimed, Assert.Single((await store.HeartbeatAsync([reclaimed], ConformanceDatabase.Lease, cancellationToken)).Refused));
         Assert.False(await store.CompleteAsync(reclaimed, cancellationToken));
 
         // The refusals wrote nothing: the item is still held with the current fence.
-        Assert.Empty(await store.HeartbeatAsync([current], ConformanceDatabase.Lease, cancellationToken));
+        WorkHeartbeatResult heartbeat = await store.HeartbeatAsync([current], ConformanceDatabase.Lease, cancellationToken);
+        Assert.Same(current, Assert.Single(heartbeat.Renewed));
+        Assert.Empty(heartbeat.Refused);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    // The completed coalescing item is deleted, so its row is gone.
+    [Fact]
+    public async Task A_heartbeat_of_a_claim_whose_item_is_gone_refuses_it()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Assert.True(await store.CompleteAsync(claim, cancellationToken));
+
+        WorkHeartbeatResult heartbeat = await store.HeartbeatAsync([claim], ConformanceDatabase.Lease, cancellationToken);
+
+        Assert.Same(claim, Assert.Single(heartbeat.Refused));
+        Assert.Empty(heartbeat.Renewed);
+    }
+
+    [Fact]
     public async Task Of_two_holders_of_one_item_only_the_current_one_completes_it()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -139,7 +348,169 @@ public abstract class ClaimsConformance
 
         // The completed coalescing item is deleted, not merely held.
         await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
-        Assert.Empty(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        Assert.Empty((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+    }
+
+    // The enqueue of the key, in a transaction still open, marks the held item to run again and locks its row. The case
+    // commits once the completion waits for that lock.
+    [Fact]
+    public async Task A_completion_while_an_enqueue_of_the_key_is_uncommitted_waits_and_then_makes_the_item_waiting_again_if_it_committed()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Task<bool> completion;
+
+        await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
+        {
+            await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await store.EnqueueAsync(transaction, queue, "invoice-7", null, null, null, cancellationToken);
+
+            completion = store.CompleteAsync(claim, cancellationToken);
+            await WaitUntilBlockedAsync(connection, cancellationToken);
+            Assert.False(completion.IsCompleted);
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        Assert.True(await completion);
+        WorkClaim again = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Assert.Equal(claim.Item.Id, again.Item.Id);
+        Assert.Equal(1, again.Item.Attempt);
+    }
+
+    // As above, with the enqueue's transaction rolled back: it leaves no mark, so the completed item is deleted.
+    [Fact]
+    public async Task A_completion_while_an_enqueue_of_the_key_is_uncommitted_waits_and_then_deletes_the_item_if_it_rolled_back()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Task<bool> completion;
+
+        await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
+        {
+            await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await store.EnqueueAsync(transaction, queue, "invoice-7", null, null, null, cancellationToken);
+
+            completion = store.CompleteAsync(claim, cancellationToken);
+            await WaitUntilBlockedAsync(connection, cancellationToken);
+            Assert.False(completion.IsCompleted);
+            await transaction.RollbackAsync(cancellationToken);
+        }
+
+        Assert.True(await completion);
+        WorkEnqueueResult next = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        Assert.Equal(WorkEnqueueStatusEnum.Added, next.Status);
+        Assert.NotEqual(claim.Item.Id, next.ItemId);
+    }
+
+    // The open transaction enqueues the key of one held item, as a caller's request does, and keeps its row locked while
+    // the heartbeat of both claims runs.
+    [Fact]
+    public async Task A_transaction_that_keeps_one_held_item_locked_delays_no_heartbeat_and_its_claim_is_neither_renewed_nor_refused()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-1", null, cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-2", null, cancellationToken);
+        IReadOnlyList<WorkClaim> claims = (await store.ClaimAsync(queue, 2, ConformanceDatabase.Lease, cancellationToken)).Claims;
+        WorkClaim locked = claims.Single(claim => claim.Item.Key == "invoice-1");
+        WorkClaim free = claims.Single(claim => claim.Item.Key == "invoice-2");
+        WorkHeartbeatResult heartbeat;
+
+        await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
+        {
+            await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await store.EnqueueAsync(transaction, queue, "invoice-1", null, null, null, cancellationToken);
+
+            try
+            {
+                heartbeat = await store
+                    .HeartbeatAsync([locked, free], ConformanceDatabase.Lease, cancellationToken)
+                    .WaitAsync(Deadline, cancellationToken);
+            }
+            finally
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
+        }
+
+        Assert.Same(free, Assert.Single(heartbeat.Renewed));
+        Assert.Empty(heartbeat.Refused);
+
+        // Once the transaction ended, the item it locked is renewed as well.
+        Assert.Same(locked, Assert.Single((await store.HeartbeatAsync([locked], ConformanceDatabase.Lease, cancellationToken)).Renewed));
+    }
+
+    // A store whose statements are counted claims a batch, renews it and completes each item, as one worker does.
+    [Fact]
+    public async Task The_statements_per_item_of_the_claim_the_heartbeat_and_the_completion_of_a_batch_are_written_to_the_output()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        const int batch = 10;
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+
+        IWorkStore enqueuing = _database.CreateStore();
+
+        for (int invoice = 1; invoice <= batch; invoice++)
+        {
+            await _database.EnqueueCommittedAsync(enqueuing, queue, $"invoice-{invoice}", null, cancellationToken);
+        }
+
+        var statements = new StatementCount();
+        IWorkStore store = _database.CreateStore(statements);
+
+        IReadOnlyList<WorkClaim> claims = (await store.ClaimAsync(queue, batch, ConformanceDatabase.Lease, cancellationToken)).Claims;
+        Assert.Equal(batch, claims.Count);
+        int claim = statements.Value;
+
+        Assert.Equal(batch, (await store.HeartbeatAsync(claims, ConformanceDatabase.Lease, cancellationToken)).Renewed.Count);
+        int heartbeat = statements.Value - claim;
+
+        foreach (WorkClaim held in claims)
+        {
+            Assert.True(await store.CompleteAsync(held, cancellationToken));
+        }
+
+        int completion = statements.Value - claim - heartbeat;
+
+        TestContext.Current.TestOutputHelper?.WriteLine(FormattableString.Invariant(
+            $"Statements per item in a batch of {batch}: claim {(double)claim / batch}, heartbeat {(double)heartbeat / batch}, completion {(double)completion / batch}."));
+    }
+
+    // Waits until a session waits for a lock of blocker's transaction, at most Deadline.
+    private async Task WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(Deadline);
+
+        await _database.WaitUntilBlockedAsync(blocker, deadline.Token);
+    }
+
+    // Enqueues an item with a delay in a transaction of its own and commits it.
+    private async Task<WorkEnqueueResult> EnqueueCommittedAsync(
+        IWorkStore store,
+        WorkQueue queue,
+        string key,
+        TimeSpan delay,
+        CancellationToken cancellationToken)
+    {
+        await using DbConnection connection = await _database.OpenConnectionAsync(cancellationToken);
+        await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        WorkEnqueueResult result = await store.EnqueueAsync(transaction, queue, key, null, null, delay, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+
+        return result;
     }
 
     private static async Task<List<WorkClaim>> ClaimUntilNothingAsync(
@@ -151,7 +522,7 @@ public abstract class ClaimsConformance
 
         while (true)
         {
-            IReadOnlyList<WorkClaim> batch = await store.ClaimAsync(queue, 3, ConformanceDatabase.Lease, cancellationToken);
+            IReadOnlyList<WorkClaim> batch = (await store.ClaimAsync(queue, 3, ConformanceDatabase.Lease, cancellationToken)).Claims;
 
             if (batch.Count == 0)
             {
@@ -169,10 +540,10 @@ public abstract class ClaimsConformance
         CancellationToken cancellationToken)
     {
         await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
-        WorkClaim reclaimed = Assert.Single(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        WorkClaim reclaimed = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
         await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
-        WorkClaim current = Assert.Single(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        WorkClaim current = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
         return (reclaimed, current);
     }

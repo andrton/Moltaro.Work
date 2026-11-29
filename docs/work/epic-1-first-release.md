@@ -3,7 +3,7 @@
 **Status:** approved by the owner on 27 November 2026, with the contract of Stage 1; Stage 1,
 S1 to S4B, done and approved by the owner with its samples on 29 November 2026; the contract
 of Stage 2, written with the owner's decisions of that day, reviewed and approved by the
-owner on 29 November 2026; S5 done; S6 next.
+owner on 29 November 2026; S5 and S6 done; S7 next.
 
 ## Standing permission
 
@@ -589,7 +589,7 @@ sprint.
 | S4A | The commit and the schema, after the owner's reading of samples 01 and 02 | Full | Done, in two review rounds |
 | S4B | The API review: outcomes, results, timeouts, keys and samples | Full | Done, in two review rounds |
 | S5 | Coalescing enqueue, the wake and the schema, on PostgreSQL | Full | Done, in two review rounds |
-| S6 | Claim, lease, heartbeat and fenced completion | Full | Not started |
+| S6 | Claim, lease, heartbeat and fenced completion | Full | Done, in three review rounds, with a breaker |
 | S7 | The worker and its hosting | Full | Not started |
 | S8 | Merged into S7 | — | — |
 | S9 | Retries, dead items, release and requeue; logs and runs | Full | Not started |
@@ -1287,6 +1287,8 @@ approved by the owner that day. Its public changes, `WorkClaimResult` and `WorkH
   its delay: Npgsql sends a `TimeSpan` of a day or more as an interval of days, which
   PostgreSQL adds as calendar days in the session's time zone.
 - **Out of scope.** The worker loop, retries, scopes.
+- **Made in its branch.** The breaker of `process.md` (the owner's rule of 29 November
+  2026), which first worked beside S6's review.
 
 ### S7 · The worker and its hosting
 
@@ -1497,6 +1499,8 @@ if one is taken, and the approval of Stage 3's contract.
 - **From S5.** A retry delay is added as whole microseconds, as S5's enqueue adds its delay:
   Npgsql sends a `TimeSpan` of a day or more as an interval of days, which PostgreSQL adds
   as calendar days in the session's time zone.
+- **From S6.** The half of S6's acceptance on an enqueue while the item waits for a retry
+  (PQ8) runs here: its case in area `Retries` needs `RetryAsync`.
 - **Out of scope.** Scopes, retention.
 
 ### S11 · Scopes

@@ -32,10 +32,11 @@ namespace Moltaro.Work.PostgreSql;
 /// </para>
 /// <para>
 /// Every member may be called from any thread at any time. Implemented so far: <see cref="ApplySchemaAsync"/>,
-/// <see cref="CheckDatabaseAsync"/>, and <see cref="EnqueueAsync"/> of a coalescing item without a scope. Not
-/// implemented yet: an enqueue of a log or run item or of an item with a scope, and every other operation of
-/// <see cref="IWorkStore"/>; each throws <see cref="NotSupportedException"/> after its checks, and a token that is
-/// already cancelled gives a cancelled task before that.
+/// <see cref="CheckDatabaseAsync"/>, <see cref="EnqueueAsync"/> and <see cref="CompleteAsync"/> of a coalescing item
+/// without a scope, <see cref="ClaimAsync"/> of a queue that is not scoped, and <see cref="HeartbeatAsync"/>. Not
+/// implemented yet: an enqueue or a completion of a log or run item or of an item with a scope, a claim in a scoped
+/// queue, and every other operation of <see cref="IWorkStore"/>; each throws <see cref="NotSupportedException"/> after
+/// its checks, and a token that is already cancelled gives a cancelled task before that.
 /// </para>
 /// </remarks>
 public sealed class PostgreSqlWorkStore : IWorkStore
@@ -156,28 +157,58 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
-    public Task<IReadOnlyList<WorkClaim>> ClaimAsync(
+    public Task<WorkClaimResult> ClaimAsync(
         WorkQueue queue,
         int count,
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        return NotImplementedYet<IReadOnlyList<WorkClaim>>("Claiming", cancellationToken);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<WorkClaimResult>(cancellationToken);
+        }
+
+        if (queue.Scoped)
+        {
+            throw new NotSupportedException("Claiming in a scoped queue on PostgreSQL is not implemented yet.");
+        }
+
+        return ClaimUnscopedAsync(queue, count, lease, cancellationToken);
     }
 
     /// <inheritdoc/>
-    public Task<IReadOnlyList<WorkClaim>> HeartbeatAsync(
+    public Task<WorkHeartbeatResult> HeartbeatAsync(
         IReadOnlyList<WorkClaim> claims,
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        return NotImplementedYet<IReadOnlyList<WorkClaim>>("Renewing a lease", cancellationToken);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<WorkHeartbeatResult>(cancellationToken);
+        }
+
+        return RenewLeasesAsync(claims, lease, cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<bool> CompleteAsync(WorkClaim claim, CancellationToken cancellationToken)
     {
-        return NotImplementedYet<bool>("Completing an item", cancellationToken);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<bool>(cancellationToken);
+        }
+
+        if (claim.Item.Queue.Shape != WorkShapeEnum.Coalescing)
+        {
+            throw new NotSupportedException("Completing a log or run item on PostgreSQL is not implemented yet.");
+        }
+
+        if (claim.Item.Scope is not null)
+        {
+            throw new NotSupportedException("Completing an item with a scope on PostgreSQL is not implemented yet.");
+        }
+
+        return CompleteCoalescingAsync(claim, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -278,10 +309,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         TimeSpan delay,
         CancellationToken cancellationToken)
     {
-        // The delay goes as whole microseconds, truncated, and the statements add it as microseconds: Npgsql sends a
-        // TimeSpan of a day or more as an interval of days, which PostgreSQL adds as calendar days in the session's time
-        // zone, so that a delay across a change of daylight saving time would be an hour off.
-        long delayMicroseconds = delay.Ticks / TimeSpan.TicksPerMicrosecond;
+        long delayMicroseconds = ToMicroseconds(delay);
 
         await using (var upsert = new NpgsqlCommand(UpsertCoalescingSql, connection, transaction))
         {
@@ -308,6 +336,234 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         long revivedId = (long)(await revive.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
 
         return new WorkEnqueueResult(WorkEnqueueStatusEnum.Added, revivedId);
+    }
+
+    // The claim of an unscoped queue, in one statement. Each source of claimable items is read in its own order through
+    // its partial index, skipping locked rows: first the held items whose lease ended, so that an item whose holder died
+    // is taken by the next claim (W7), then the waiting items that are due, in the order of due_at and id. Together the
+    // two read one item more than the count, so that the statement knows whether more is claimable; that item stays
+    // locked until the claim's transaction ends, a moment later. The rows it locked cannot change before the UPDATE,
+    // which gives each taken item a new fence, counts its attempt and leases it from statement_timestamp(), the
+    // database's now.
+    private const string ClaimSql =
+        """
+        WITH lease_ended AS (
+            SELECT id, 1 AS source, lease_until AS claimable_at
+            FROM moltaro_work_item
+            WHERE queue = @queue AND state = 2 AND lease_until <= statement_timestamp()
+            ORDER BY lease_until
+            LIMIT @count + 1
+            FOR UPDATE SKIP LOCKED
+        ),
+        waiting AS (
+            SELECT id, 2 AS source, due_at AS claimable_at
+            FROM moltaro_work_item
+            WHERE queue = @queue AND state = 1 AND due_at <= statement_timestamp()
+            ORDER BY due_at, id
+            LIMIT @count + 1 - (SELECT count(*) FROM lease_ended)
+            FOR UPDATE SKIP LOCKED
+        ),
+        candidate AS (
+            SELECT id, source, claimable_at FROM lease_ended
+            UNION ALL
+            SELECT id, source, claimable_at FROM waiting
+        ),
+        taken AS (
+            SELECT id, source, claimable_at
+            FROM candidate
+            ORDER BY source, claimable_at, id
+            LIMIT @count
+        ),
+        claimed AS (
+            UPDATE moltaro_work_item AS item
+            SET state = 2,
+                fence = item.fence + 1,
+                attempts = item.attempts + 1,
+                lease_until = statement_timestamp() + @lease * interval '1 microsecond',
+                claimed_at = statement_timestamp()
+            FROM taken
+            WHERE item.id = taken.id
+            RETURNING item.id, item.item_key, item.scope, item.payload, item.attempts, item.fence, taken.source, taken.claimable_at
+        )
+        SELECT id, item_key, scope, payload, attempts, fence, (SELECT count(*) FROM candidate) > @count AS more_claimable
+        FROM claimed
+        ORDER BY source, claimable_at, id
+        """;
+
+    // The heartbeat of a batch, in one statement. It locks the rows of the claims it can, skipping those another
+    // transaction locks, so that it waits for no enqueue of a key and delays no other claim, and judges each locked row
+    // by the claim's fence. A claim comes back renewed when its row is held with its fence, refused when its row is
+    // locked and not held with its fence or is gone, and not at all when another transaction locks its row. The position
+    // of a claim in the batch names it, so that the result holds the objects the caller passed.
+    private const string HeartbeatSql =
+        """
+        WITH claim AS (
+            SELECT id, fence, position
+            FROM unnest(@ids, @fences) WITH ORDINALITY AS claim (id, fence, position)
+        ),
+        locked AS (
+            SELECT id, state, fence
+            FROM moltaro_work_item
+            WHERE id = ANY (@ids)
+            FOR UPDATE SKIP LOCKED
+        ),
+        renewed AS (
+            UPDATE moltaro_work_item AS item
+            SET lease_until = statement_timestamp() + @lease * interval '1 microsecond'
+            FROM claim
+            JOIN locked ON locked.id = claim.id
+            WHERE item.id = claim.id AND locked.state = 2 AND locked.fence = claim.fence
+            RETURNING claim.position
+        )
+        SELECT claim.position, renewed.position IS NOT NULL AS renewed
+        FROM claim
+        LEFT JOIN renewed ON renewed.position = claim.position
+        WHERE claim.id IN (SELECT id FROM locked)
+            OR NOT EXISTS (SELECT FROM moltaro_work_item AS item WHERE item.id = claim.id)
+        """;
+
+    // The completion of a held coalescing item, in one statement. It waits for a transaction that locks the row, such
+    // as a caller's enqueue of the key, and decides by the row as that transaction left it: SELECT FOR UPDATE returns
+    // the row's latest version, while the DELETE and the UPDATE scan the version of the statement's start. So the choice
+    // between them is taken from the locked row: deleted without a mark, and with one waiting again at the mark's due
+    // time with its attempts at zero (W3). A choice by the scanned version would miss a mark committed during the wait
+    // and refuse the current holder.
+    private const string CompleteCoalescingSql =
+        """
+        WITH held AS (
+            SELECT id, again_due_at
+            FROM moltaro_work_item
+            WHERE id = @id AND state = 2 AND fence = @fence
+            FOR UPDATE
+        ),
+        deleted AS (
+            DELETE FROM moltaro_work_item AS item
+            USING held
+            WHERE item.id = held.id AND held.again_due_at IS NULL
+            RETURNING item.id
+        ),
+        waiting AS (
+            UPDATE moltaro_work_item AS item
+            SET state = 1,
+                due_at = held.again_due_at,
+                again_due_at = NULL,
+                lease_until = NULL,
+                attempts = 0
+            FROM held
+            WHERE item.id = held.id AND held.again_due_at IS NOT NULL
+            RETURNING item.id
+        )
+        SELECT (SELECT count(*) FROM deleted) + (SELECT count(*) FROM waiting) = 1
+        """;
+
+    // Claims, on a connection and in a READ COMMITTED transaction of the store's own, as ClaimSql says.
+    private async Task<WorkClaimResult> ClaimUnscopedAsync(
+        WorkQueue queue,
+        int count,
+        TimeSpan lease,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = (NpgsqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using NpgsqlTransaction transaction = await connection
+            .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            .ConfigureAwait(false);
+        var claims = new List<WorkClaim>(count);
+        bool moreClaimable = false;
+
+        await using (var claim = new NpgsqlCommand(ClaimSql, connection, transaction))
+        {
+            claim.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
+            claim.Parameters.Add(new NpgsqlParameter<int>("count", count));
+            claim.Parameters.Add(new NpgsqlParameter<long>("lease", ToMicroseconds(lease)));
+
+            await using NpgsqlDataReader reader = await claim.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                var item = new WorkItem(
+                    queue,
+                    id: reader.GetInt64(0),
+                    key: reader.IsDBNull(1) ? null : reader.GetString(1),
+                    scope: reader.IsDBNull(2) ? null : reader.GetString(2),
+                    payload: reader.IsDBNull(3) ? null : reader.GetString(3),
+                    attempt: reader.GetInt32(4));
+
+                claims.Add(new WorkClaim(item, fence: reader.GetInt64(5)));
+                moreClaimable = reader.GetBoolean(6);
+            }
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+        return new WorkClaimResult(claims, moreClaimable);
+    }
+
+    // Renews leases, on a connection and in a READ COMMITTED transaction of the store's own, as HeartbeatSql says.
+    private async Task<WorkHeartbeatResult> RenewLeasesAsync(
+        IReadOnlyList<WorkClaim> claims,
+        TimeSpan lease,
+        CancellationToken cancellationToken)
+    {
+        long[] ids = claims.Select(claim => claim.Item.Id).ToArray();
+        long[] fences = claims.Select(claim => claim.Fence).ToArray();
+
+        await using var connection = (NpgsqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using NpgsqlTransaction transaction = await connection
+            .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            .ConfigureAwait(false);
+        var renewed = new List<WorkClaim>();
+        var refused = new List<WorkClaim>();
+
+        await using (var heartbeat = new NpgsqlCommand(HeartbeatSql, connection, transaction))
+        {
+            heartbeat.Parameters.Add(new NpgsqlParameter<long[]>("ids", ids));
+            heartbeat.Parameters.Add(new NpgsqlParameter<long[]>("fences", fences));
+            heartbeat.Parameters.Add(new NpgsqlParameter<long>("lease", ToMicroseconds(lease)));
+
+            await using NpgsqlDataReader reader = await heartbeat.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                // WITH ORDINALITY counts from 1.
+                WorkClaim claim = claims[(int)reader.GetInt64(0) - 1];
+
+                if (reader.GetBoolean(1))
+                {
+                    renewed.Add(claim);
+                }
+                else
+                {
+                    refused.Add(claim);
+                }
+            }
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+        return new WorkHeartbeatResult(renewed, refused);
+    }
+
+    // Completes a coalescing item, on a connection and in a READ COMMITTED transaction of the store's own, as
+    // CompleteCoalescingSql says.
+    private async Task<bool> CompleteCoalescingAsync(WorkClaim claim, CancellationToken cancellationToken)
+    {
+        await using var connection = (NpgsqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using NpgsqlTransaction transaction = await connection
+            .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            .ConfigureAwait(false);
+        bool completed;
+
+        await using (var complete = new NpgsqlCommand(CompleteCoalescingSql, connection, transaction))
+        {
+            complete.Parameters.Add(new NpgsqlParameter<long>("id", claim.Item.Id));
+            complete.Parameters.Add(new NpgsqlParameter<long>("fence", claim.Fence));
+
+            completed = (bool)(await complete.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+        return completed;
     }
 
     // Reads the schema's version and applies the script where the schema is missing, in one transaction, all or
@@ -428,6 +684,14 @@ public sealed class PostgreSqlWorkStore : IWorkStore
             throw new InvalidOperationException(
                 $"The database has version {found} of the schema of Moltaro.Work, and the PostgreSQL store needs version {SchemaVersion}.");
         }
+    }
+
+    // A duration goes to the database as whole microseconds, truncated, which the statements add as microseconds:
+    // Npgsql sends a TimeSpan of a day or more as an interval of days, which PostgreSQL adds as calendar days in the
+    // session's time zone, so that a delay or a lease across a change of daylight saving time would be an hour off.
+    private static long ToMicroseconds(TimeSpan duration)
+    {
+        return duration.Ticks / TimeSpan.TicksPerMicrosecond;
     }
 
     // The refusal of an operation until the sprint that implements it: a token that is already cancelled gives a

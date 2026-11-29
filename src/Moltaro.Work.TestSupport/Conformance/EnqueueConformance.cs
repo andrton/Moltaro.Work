@@ -173,7 +173,7 @@ public abstract class EnqueueConformance
         Assert.Equal(first.ItemId, second.ItemId);
 
         // One item only, the first.
-        WorkClaim claim = Assert.Single(await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken));
+        WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.Equal(first.ItemId, claim.Item.Id);
     }
 

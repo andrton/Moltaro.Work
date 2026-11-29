@@ -40,6 +40,7 @@ One agent holds one role in a sprint. The separation is the point: nobody checks
 | **Coordinator** | Runs an approved epic sprint by sprint: assigns agents, runs the checks, reviews, decides disputes, keeps the epic document current; with the owner's standing permission, pushes and merges a closed sprint | Write production code or tests |
 | **Implementer** | Puts the contract of a sprint into code and commits it: the public types and members the brief names, with their documentation, refusing until they are implemented. Then writes the tests from the brief and the contract and commits them. Then makes them pass and commits the implementation | Design the contract: a name or a signature the brief does not give goes back to the planner. Change the committed contract, or what a committed test asserts, without the coordinator |
 | **Independent reviewer** | Reviews the result against the brief, with no part in producing it | Fix what it finds |
+| **Breaker** | Writes probe tests of its own against the guarantees the sprint states, with no part in producing it, and reports only what fails | Fix what it finds; commit its probes |
 | **Architect** | Once per stage, after its last sprint is merged, reads what the system has become, the whole code base; returns a short list of what to simplify | Write code; propose a change of behavior or of the public contract |
 | **Refactorer** | Carries out, in the refactoring sprint that follows a stage, the entries of the architect's list that were taken | Change behavior, the public contract or what a test asserts; build for a future need; decide what needs the owner |
 
@@ -59,6 +60,7 @@ claiming, leases, fencing and the providers.
 | Role | Effort |
 | --- | --- |
 | Independent reviewer, of code, of a document and of a refactoring sprint | `xhigh`, always |
+| Breaker | `xhigh`, always |
 | Planner and architect | `xhigh` |
 | Implementer in the first two zones | `xhigh` |
 | Coordinator, refactorer, study, fixes after review, documents and explanations, light-track author, and implementer in other zones | `high` |
@@ -189,7 +191,8 @@ stops and has the plan corrected before the next sprint.
    coordinator. One commit.
 4. **Verification.** The coordinator runs the checks itself: build, format, all tests, the
    samples. An agent's report that the checks passed is not a check.
-5. **Review.** The coordinator reviews, and an independent reviewer reviews.
+5. **Review.** The coordinator reviews, and an independent reviewer reviews; on a sprint
+   that changes behavior a breaker works beside it ([Review](#review)).
 6. **Fixes.** The implementer fixes every P1, P2 and P3 finding. The next review covers
    only what changed and what was still open. Review and fixes repeat until an
    independent review ends with no P1, P2 or P3 finding that is still open, within the
@@ -326,6 +329,20 @@ more general than today's case needs is not a refactoring.
 **What the independent reviewer gets:** the sprint brief, the contract, `AGENTS.md` and the
 diff. Not the implementer's explanation and not the coordinator's opinion: a reviewer that
 is handed a conclusion confirms it.
+
+**The breaker** (the owner's rule of 29 November 2026, taken from Moltaro.Lattice). On every
+sprint of the full track that changes behavior, a second agent works beside the reviewer
+as a breaker. It gets the same as the reviewer and writes probe tests against the
+guarantees the sprint states, on the real databases, in a worktree of its own at the
+sprint's head, and commits none of them. It reports only what fails, with the probe.
+- **Its targets.** On a sprint of claiming, leases, fencing, waking or a provider's SQL,
+  the coordinator names them, in order. On any other it takes the brief's acceptance as its
+  list, within a bound the coordinator sets.
+- **What a failure becomes.** A probe that fails is a finding of the sprint, weighed as
+  the reviewer's are. Its fix comes with a test of the suite that states the guarantee,
+  and the breaker runs again with the next round of review.
+- **Where it does not work.** A refactoring sprint, which changes no behavior, and the
+  light track have no breaker.
 
 **What is checked:**
 

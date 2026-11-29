@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Diagnostics;
 using Moltaro.Work.PostgreSql.Tests.Database;
 using Moltaro.Work.TestSupport.Conformance;
 using Npgsql;
@@ -24,6 +25,16 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
     private string? _connectionString;
 
     private NpgsqlDataSource? _dataSource;
+
+    // Guards _countingDataSources and _listener, which the cases of the run reach at once.
+    private readonly Lock _countingLock = new();
+
+    // The data sources of the stores that count their statements, disposed with the run.
+    private readonly List<NpgsqlDataSource> _countingDataSources = [];
+
+    // Listens to Npgsql's ActivitySource, without which Npgsql runs no filter of its tracing; created with the first
+    // counting store and disposed with the run. It samples nothing, so no activity is created.
+    private ActivityListener? _listener;
 
     private NpgsqlDataSource DataSource =>
         _dataSource ?? throw new InvalidOperationException("The database of the run has not been created.");
@@ -51,6 +62,13 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
 
     public override async ValueTask DisposeAsync()
     {
+        _listener?.Dispose();
+
+        foreach (NpgsqlDataSource countingDataSource in _countingDataSources)
+        {
+            await countingDataSource.DisposeAsync();
+        }
+
         if (_dataSource is not null)
         {
             await _dataSource.DisposeAsync();
@@ -88,9 +106,45 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
         return new PostgreSqlWorkStore(DataSource);
     }
 
+    // Npgsql calls the filters of a data source's tracing once for each command and each batch it executes, and for
+    // nothing it sends by itself, such as BEGIN and COMMIT. They count and return false, so that nothing is traced.
+    public override IWorkStore CreateStore(StatementCount statements)
+    {
+        var builder = new NpgsqlDataSourceBuilder(ConnectionString);
+        builder.ConfigureTracing(tracing => tracing
+            .ConfigureCommandFilter(_ => Count(statements))
+            .ConfigureBatchFilter(_ => Count(statements)));
+        NpgsqlDataSource dataSource = builder.Build();
+
+        lock (_countingLock)
+        {
+            _countingDataSources.Add(dataSource);
+            _listener ??= ListenToNpgsql();
+        }
+
+        return new PostgreSqlWorkStore(dataSource);
+    }
+
     public override async Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken)
     {
         return await DataSource.OpenConnectionAsync(cancellationToken);
+    }
+
+    // Asks at once, again and again, whether a session of the server waits for a lock of blocker's backend, until one
+    // does: pg_blocking_pids names the backends that hold a lock a session waits for, or are ahead of it in the lock's
+    // queue.
+    public override async Task WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken)
+    {
+        int blockerProcessId = ((NpgsqlConnection)blocker).ProcessID;
+        await using NpgsqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
+        await using var blocked = new NpgsqlCommand(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE @blocker = ANY (pg_blocking_pids(pid)))",
+            connection);
+        blocked.Parameters.Add(new NpgsqlParameter<int>("blocker", blockerProcessId));
+
+        while (!(bool)(await blocked.ExecuteScalarAsync(cancellationToken))!)
+        {
+        }
     }
 
     // The one statement of this project that moves the database's clock: every time of the queue's items, NULL
@@ -112,6 +166,25 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
         command.Parameters.AddWithValue("queue", queue.Name);
 
         await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    private static bool Count(StatementCount statements)
+    {
+        statements.Add();
+
+        return false;
+    }
+
+    private static ActivityListener ListenToNpgsql()
+    {
+        var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "Npgsql",
+            Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.None,
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        return listener;
     }
 
     // Creates the database empty, without the schema, with its encoding, and the data source over it. An encoding other

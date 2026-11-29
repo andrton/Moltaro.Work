@@ -19,6 +19,10 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     // A new store of the provider over the run's database, as another process would create it.
     public abstract IWorkStore CreateStore();
 
+    // A new store as CreateStore makes one, over a data source of its own whose commands, and no other store's, add to
+    // statements. The run disposes the data source.
+    public abstract IWorkStore CreateStore(StatementCount statements);
+
     // A database of its own on the run's server, created empty, without the schema, for a case of the area Schema. The
     // case disposes it, which drops it.
     public abstract Task<ConformanceDatabase> CreateEmptyDatabaseAsync(CancellationToken cancellationToken);
@@ -28,6 +32,11 @@ public abstract class ConformanceDatabase : IAsyncDisposable
 
     // An open connection to the run's database, for a transaction of the caller. The caller disposes it.
     public abstract Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken);
+
+    // Completes once a session waits for a lock that the transaction of blocker holds, so that a case knows that an
+    // operation it started has reached that lock before the case goes on. It observes the wait and never sleeps; the
+    // case's token bounds it.
+    public abstract Task WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken);
 
     // Moves the database's clock forward for one queue, so that a test never waits for a due time, a lease end or a
     // retention: one statement shifts every time of the queue's items back by "by".

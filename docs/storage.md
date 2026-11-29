@@ -8,9 +8,10 @@ the provider's script and its own migration tool, and an application may read th
 **What exists.** The provider contract `IWorkStore` of the core, and three providers with their
 schema scripts: `Moltaro.Work.PostgreSql`, `Moltaro.Work.SqlServer` and `Moltaro.Work.MySql`. Each
 store checks its data source and refuses the transaction of an enqueue on another database. The
-PostgreSQL store applies its schema, checks the database and enqueues a coalescing item without a
-scope; its other operations, and every operation of the SQL Server and MySQL stores, throw
-`NotSupportedException`, and each is planned.
+PostgreSQL store applies its schema, checks the database, enqueues a coalescing item without a
+scope, claims the items of a queue that is not scoped, renews leases and completes a coalescing
+item without a scope; its other operations, and every operation of the SQL Server and MySQL
+stores, throw `NotSupportedException`, and each is planned.
 
 ## The provider contract
 
@@ -28,7 +29,8 @@ concurrently.
 - **The fence.** A fenced write — heartbeat, complete, retry, give up, release — applies only to an
   item that is held with the claim's fence: held, and its fence is the one the claim was given.
   Otherwise it writes nothing and reports the refusal: `false`, or the claim among those
-  `HeartbeatAsync` returns.
+  `HeartbeatAsync` refused. A heartbeat reports a claim whose item another transaction locks in
+  neither list.
 - **Errors.** A failure of the database reaches the caller as the driver's `DbException`, through
   the task. An enqueue neither catches nor retries it: the caller rolls its transaction back and
   retries it, as for any write. A refusal of a requeue is a status, never a unique violation.
@@ -57,6 +59,16 @@ became waiting that was neither waiting nor held, `Coalesced` with the id of the
 absorbed it, and `KeyActive` with the id of the active log or run item that has its key. A requeue
 reports `NotDead` when the queue has no dead item with that id, and `KeyActive` when a dead log or
 run item's key belongs to an active item.
+
+A claim takes first the held items whose lease ended, by `lease_until`, then the waiting items by
+`due_at` and `id`. It reports its claims, at most its count, and whether it found a claimable item
+beyond those it took. It knows that from its own statement: it reads one claimable item more than
+its count, skipping locked rows, and takes its count; the row it read and did not take stays locked
+until the claim's transaction ends. A heartbeat reports the claims it renewed and the claims it
+refused, whose item is not held with the claim's fence or is gone. It skips a row that another
+transaction locks, usually a caller's enqueue of its key, so that it delays no other claim, and
+reports that claim in neither list. A completion, unlike a heartbeat, waits for such a lock: it
+applies the mark of an enqueue that commits, and is never refused with the current fence.
 
 Three operations change no item. `ApplySchemaAsync` creates the version of the schema that the
 store needs where the schema is missing, changes nothing where that version is in place, and fails
@@ -156,6 +168,11 @@ with their reasons. It writes to them only through the store.
   change of its key fails with `serialization_failure` (40001). At any isolation an enqueue may fail
   with `deadlock_detected` (40P01). Both reach the caller as a `PostgresException`, and the
   transaction is then aborted: it takes nothing but a rollback.
+- **A completion in a deadlock.** A completion waits for a lock on its item's row; when a
+  transaction locks that row while it waits — an enqueue of its key in a short window of its
+  statement, or a lock taken outside the store — the database may end the completion as a deadlock
+  victim (`deadlock_detected`, 40P01): the task reports it, and the item is claimed again after its
+  lease.
 - **A transaction that has ended.** Npgsql keeps the connection of a transaction after its commit
   or its rollback, so the core cannot see that it ended: an enqueue on it is refused by Npgsql,
   whose `InvalidOperationException` reaches the caller through the task, and nothing is written.

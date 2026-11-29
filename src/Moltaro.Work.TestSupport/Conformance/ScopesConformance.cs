@@ -20,11 +20,11 @@ public abstract class ScopesConformance
         await _database.EnqueueCommittedAsync(store, queue, "invoice-1", "customer-7", cancellationToken);
         await _database.EnqueueCommittedAsync(store, queue, "invoice-2", "customer-7", cancellationToken);
 
-        WorkClaim first = Assert.Single(await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken));
-        Assert.Empty(await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken));
+        WorkClaim first = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Assert.Empty((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
         Assert.True(await store.CompleteAsync(first, cancellationToken));
-        WorkClaim second = Assert.Single(await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken));
+        WorkClaim second = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
         Assert.NotEqual(first.Item.Id, second.Item.Id);
         Assert.Equal("customer-7", second.Item.Scope);
@@ -51,11 +51,11 @@ public abstract class ScopesConformance
             }
         }
 
-        IReadOnlyList<WorkClaim>[] batches = await Task.WhenAll(
+        WorkClaimResult[] batches = await Task.WhenAll(
             Enumerable.Range(0, 8).Select(
                 _ => _database.CreateStore().ClaimAsync(queue, 5, ConformanceDatabase.Lease, cancellationToken)));
 
-        string?[] heldScopes = batches.SelectMany(batch => batch).Select(claim => claim.Item.Scope).ToArray();
+        string?[] heldScopes = batches.SelectMany(batch => batch.Claims).Select(claim => claim.Item.Scope).ToArray();
         Assert.NotEmpty(heldScopes);
         Assert.Equal(heldScopes.Length, heldScopes.Distinct().Count());
     }

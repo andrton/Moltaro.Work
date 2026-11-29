@@ -79,9 +79,22 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         return new SqlServerWorkStore(DataSource);
     }
 
+    // S14 counts the store's statements through the DiagnosticListener of Microsoft.Data.SqlClient, with the store's commands told apart by a name of its
+    // data source.
+    public override IWorkStore CreateStore(StatementCount statements)
+    {
+        throw new NotSupportedException("Counting the statements of the SQL Server store is not implemented yet.");
+    }
+
     public override async Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken)
     {
         return await DataSource.OpenConnectionAsync(cancellationToken);
+    }
+
+    // S14 reads the sessions that wait for a lock of blocker's session from the server's own views.
+    public override Task WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("Waiting until a session of SQL Server is blocked is not implemented yet.");
     }
 
     // The one statement of this project that moves the database's clock: every time of the queue's items, NULL
