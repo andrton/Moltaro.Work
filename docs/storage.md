@@ -73,7 +73,8 @@ by the dead retention.
 
 The same three tables in every database, created by the provider's script in the connection's
 default schema: `ApplySchemaAsync` applies it where it is missing, or the application applies it
-with its own migration tool. The section of each database below has its script.
+with its own migration tool. The script is the one text of the schema; the section of each
+database below links it, and this document says what it means.
 
 `moltaro_work_item` holds the items of every queue:
 
@@ -138,11 +139,12 @@ with their reasons. It writes to them only through the store.
 - **Version.** PostgreSQL 15 or later, the oldest release supported on 26 November 2026.
 - **Database.** Its encoding is UTF8. `CheckDatabaseAsync` checks it together with the schema
   version.
-- **Script.** `src/Moltaro.Work.PostgreSql/Schema/version-1.sql`, which
-  `PostgreSqlWorkStore.SchemaScript` returns. `ApplySchemaAsync` applies it where it is missing, in
-  one transaction, all or nothing; an application with a migration tool of its own applies it once
-  with that tool instead. The tables are created in the connection's default schema, the first of
-  its `search_path`, where the store looks for them.
+- **Script.**
+  [`src/Moltaro.Work.PostgreSql/Schema/version-1.sql`](../src/Moltaro.Work.PostgreSql/Schema/version-1.sql),
+  which `PostgreSqlWorkStore.SchemaScript` returns. `ApplySchemaAsync` applies it where it is
+  missing, in one transaction, all or nothing; an application with a migration tool of its own
+  applies it once with that tool instead. The tables are created in the connection's default
+  schema, the first of its `search_path`, where the store looks for them.
 - **Isolation.** The store's own transactions run at READ COMMITTED, which it sets on each. The
   caller's transaction of an enqueue may run at any isolation.
 - **Errors of an enqueue.** At REPEATABLE READ or SERIALIZABLE, an enqueue that meets a concurrent
@@ -151,53 +153,7 @@ with their reasons. It writes to them only through the store.
   transaction is then aborted: it takes nothing but a rollback.
 
 The partial indexes keep only the rows each operation reads, and the collation `"C"` compares
-bytes:
-
-```sql
--- Moltaro.Work schema version 1, PostgreSQL 15 or later.
-CREATE TABLE moltaro_work_schema (
-    version integer NOT NULL,
-    CONSTRAINT moltaro_work_schema_pk PRIMARY KEY (version)
-);
-
-INSERT INTO moltaro_work_schema (version) VALUES (1);
-
-CREATE TABLE moltaro_work_item (
-    id           bigint       GENERATED ALWAYS AS IDENTITY,
-    queue        varchar(100) COLLATE "C" NOT NULL,
-    state        smallint     NOT NULL,
-    item_key     varchar(200) COLLATE "C",
-    active_key   varchar(200) COLLATE "C",
-    scope        varchar(200) COLLATE "C",
-    payload      text,
-    due_at       timestamptz  NOT NULL,
-    again_due_at timestamptz,
-    lease_until  timestamptz,
-    fence        bigint       NOT NULL DEFAULT 0,
-    attempts     integer      NOT NULL DEFAULT 0,
-    enqueued_at  timestamptz  NOT NULL,
-    claimed_at   timestamptz,
-    finished_at  timestamptz,
-    reason       text,
-    CONSTRAINT moltaro_work_item_pk PRIMARY KEY (id),
-    CONSTRAINT moltaro_work_item_state CHECK (state BETWEEN 1 AND 4),
-    CONSTRAINT moltaro_work_item_lease CHECK ((state = 2) = (lease_until IS NOT NULL)),
-    CONSTRAINT moltaro_work_item_finished CHECK ((state >= 3) = (finished_at IS NOT NULL))
-);
-
-CREATE UNIQUE INDEX moltaro_work_item_active_key ON moltaro_work_item (queue, active_key)
-    WHERE active_key IS NOT NULL;
-CREATE INDEX moltaro_work_item_waiting ON moltaro_work_item (queue, due_at, id) WHERE state = 1;
-CREATE INDEX moltaro_work_item_held ON moltaro_work_item (queue, lease_until) WHERE state = 2;
-CREATE INDEX moltaro_work_item_ended ON moltaro_work_item (queue, state, finished_at) WHERE state IN (3, 4);
-
-CREATE TABLE moltaro_work_scope (
-    queue   varchar(100) COLLATE "C" NOT NULL,
-    scope   varchar(200) COLLATE "C" NOT NULL,
-    item_id bigint       NOT NULL,
-    CONSTRAINT moltaro_work_scope_pk PRIMARY KEY (queue, scope)
-);
-```
+bytes.
 
 ## SQL Server
 
@@ -210,13 +166,14 @@ CREATE TABLE moltaro_work_scope (
   of filtered indexes: ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT,
   CONCAT_NULL_YIELDS_NULL and QUOTED_IDENTIFIER ON, and NUMERIC_ROUNDABORT OFF. The defaults of
   Microsoft.Data.SqlClient meet them at a compatibility level of 90 or higher.
-- **Script.** `src/Moltaro.Work.SqlServer/Schema/version-1.sql`, which
-  `SqlServerWorkStore.SchemaScript` returns: one batch, without `GO`. `ApplySchemaAsync` applies it
-  where it is missing, in one transaction, all or nothing; an application with a migration tool of
-  its own applies it once with that tool instead. It sets the SET options itself, because `sqlcmd`
-  leaves QUOTED_IDENTIFIER OFF. The tables are created in the connection's default schema, where
-  the store looks for them. Lock escalation is off for the item table, so that a large claim or
-  delete never locks every queue.
+- **Script.**
+  [`src/Moltaro.Work.SqlServer/Schema/version-1.sql`](../src/Moltaro.Work.SqlServer/Schema/version-1.sql),
+  which `SqlServerWorkStore.SchemaScript` returns: one batch, without `GO`. `ApplySchemaAsync`
+  applies it where it is missing, in one transaction, all or nothing; an application with a
+  migration tool of its own applies it once with that tool instead. It sets the SET options
+  itself, because `sqlcmd` leaves QUOTED_IDENTIFIER OFF. The tables are created in the
+  connection's default schema, where the store looks for them. Lock escalation is off for the
+  item table, so that a large claim or delete never locks every queue.
 - **Isolation.** The store's own transactions run at READ COMMITTED. The caller's transaction of an
   enqueue may run at any isolation.
 - **Errors of an enqueue.** At any isolation an enqueue may fail as a deadlock victim (1205), and
@@ -230,70 +187,20 @@ CREATE TABLE moltaro_work_scope (
 
 The filtered indexes stand for PostgreSQL's partial ones, and the checks are spelled out, because
 T-SQL does not compare two conditions. `datetime2(6)` keeps microseconds, in UTC, and the collation
-`Latin1_General_100_BIN2` compares code points:
-
-```sql
--- Moltaro.Work schema version 1, SQL Server 2019 or later. Needs READ_COMMITTED_SNAPSHOT ON.
-SET ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON;
-SET NUMERIC_ROUNDABORT OFF;
-
-CREATE TABLE moltaro_work_schema (
-    version int NOT NULL,
-    CONSTRAINT moltaro_work_schema_pk PRIMARY KEY (version)
-);
-
-INSERT INTO moltaro_work_schema (version) VALUES (1);
-
-CREATE TABLE moltaro_work_item (
-    id           bigint         IDENTITY(1, 1) NOT NULL,
-    queue        varchar(100)   COLLATE Latin1_General_100_BIN2 NOT NULL,
-    state        tinyint        NOT NULL,
-    item_key     nvarchar(200)  COLLATE Latin1_General_100_BIN2 NULL,
-    active_key   nvarchar(200)  COLLATE Latin1_General_100_BIN2 NULL,
-    scope        nvarchar(200)  COLLATE Latin1_General_100_BIN2 NULL,
-    payload      nvarchar(max)  NULL,
-    due_at       datetime2(6)   NOT NULL,
-    again_due_at datetime2(6)   NULL,
-    lease_until  datetime2(6)   NULL,
-    fence        bigint         NOT NULL CONSTRAINT moltaro_work_item_fence_default DEFAULT 0,
-    attempts     int            NOT NULL CONSTRAINT moltaro_work_item_attempts_default DEFAULT 0,
-    enqueued_at  datetime2(6)   NOT NULL,
-    claimed_at   datetime2(6)   NULL,
-    finished_at  datetime2(6)   NULL,
-    reason       nvarchar(4000) NULL,
-    CONSTRAINT moltaro_work_item_pk PRIMARY KEY CLUSTERED (id),
-    CONSTRAINT moltaro_work_item_state CHECK (state BETWEEN 1 AND 4),
-    CONSTRAINT moltaro_work_item_lease
-        CHECK ((state = 2 AND lease_until IS NOT NULL) OR (state <> 2 AND lease_until IS NULL)),
-    CONSTRAINT moltaro_work_item_finished
-        CHECK ((state >= 3 AND finished_at IS NOT NULL) OR (state < 3 AND finished_at IS NULL))
-);
-
-CREATE UNIQUE INDEX moltaro_work_item_active_key ON moltaro_work_item (queue, active_key)
-    WHERE active_key IS NOT NULL;
-CREATE INDEX moltaro_work_item_waiting ON moltaro_work_item (queue, due_at, id) WHERE state = 1;
-CREATE INDEX moltaro_work_item_held ON moltaro_work_item (queue, lease_until) WHERE state = 2;
-CREATE INDEX moltaro_work_item_ended ON moltaro_work_item (queue, state, finished_at) WHERE state IN (3, 4);
-ALTER TABLE moltaro_work_item SET (LOCK_ESCALATION = DISABLE);
-
-CREATE TABLE moltaro_work_scope (
-    queue   varchar(100)  COLLATE Latin1_General_100_BIN2 NOT NULL,
-    scope   nvarchar(200) COLLATE Latin1_General_100_BIN2 NOT NULL,
-    item_id bigint        NOT NULL,
-    CONSTRAINT moltaro_work_scope_pk PRIMARY KEY CLUSTERED (queue, scope)
-);
-```
+`Latin1_General_100_BIN2` compares code points.
 
 ## MySQL
 
 - **Version.** MySQL 8.4 or later, with InnoDB tables and row-based binary logging, because reads
   that skip locked rows are unsafe for statement-based replication. MariaDB is not supported.
-- **Script.** `src/Moltaro.Work.MySql/Schema/version-1.sql`, which `MySqlWorkStore.SchemaScript`
-  returns. `ApplySchemaAsync` applies it where it is missing; an application with a migration tool
-  of its own applies it once with that tool instead. MySQL commits every `CREATE TABLE` at once,
-  also inside a transaction, so a script or a call of `ApplySchemaAsync` that fails halfway leaves
-  the tables it created behind, and the next call of `ApplySchemaAsync` completes them. The tables
-  are created in the connection's database, its default schema, where the store looks for them.
+- **Script.**
+  [`src/Moltaro.Work.MySql/Schema/version-1.sql`](../src/Moltaro.Work.MySql/Schema/version-1.sql),
+  which `MySqlWorkStore.SchemaScript` returns. `ApplySchemaAsync` applies it where it is
+  missing; an application with a migration tool of its own applies it once with that tool
+  instead. MySQL commits every `CREATE TABLE` at once, also inside a transaction, so a script
+  or a call of `ApplySchemaAsync` that fails halfway leaves the tables it created behind, and
+  the next call of `ApplySchemaAsync` completes them. The tables are created in the
+  connection's database, its default schema, where the store looks for them.
 - **Isolation.** The store's own transactions run at READ COMMITTED, which it sets on each. The
   caller's transaction of an enqueue may run at any isolation.
 - **Errors of an enqueue.** At any isolation an enqueue may fail as a deadlock (1213), or after
@@ -310,48 +217,4 @@ every row, so it is updated on every change of an item's state, the price of a r
 a range of its own per state.
 `datetime(6)` keeps microseconds and holds UTC, because it has no time zone. The collations
 `ascii_bin` and `utf8mb4_0900_bin` compare bytes and code points, and `utf8mb4_0900_bin` does not
-pad:
-
-```sql
--- Moltaro.Work schema version 1, MySQL 8.4 or later, InnoDB. Times are UTC.
-CREATE TABLE moltaro_work_schema (
-    version int NOT NULL,
-    CONSTRAINT moltaro_work_schema_pk PRIMARY KEY (version)
-) ENGINE = InnoDB;
-
-INSERT INTO moltaro_work_schema (version) VALUES (1);
-
-CREATE TABLE moltaro_work_item (
-    id           bigint       NOT NULL AUTO_INCREMENT,
-    queue        varchar(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-    state        tinyint      NOT NULL,
-    item_key     varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
-    active_key   varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
-    scope        varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
-    payload      longtext     CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
-    due_at       datetime(6)  NOT NULL,
-    again_due_at datetime(6)  NULL,
-    lease_until  datetime(6)  NULL,
-    fence        bigint       NOT NULL DEFAULT 0,
-    attempts     int          NOT NULL DEFAULT 0,
-    enqueued_at  datetime(6)  NOT NULL,
-    claimed_at   datetime(6)  NULL,
-    finished_at  datetime(6)  NULL,
-    reason       text         CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
-    CONSTRAINT moltaro_work_item_pk PRIMARY KEY (id),
-    CONSTRAINT moltaro_work_item_state CHECK (state BETWEEN 1 AND 4),
-    CONSTRAINT moltaro_work_item_lease CHECK ((state = 2) = (lease_until IS NOT NULL)),
-    CONSTRAINT moltaro_work_item_finished CHECK ((state >= 3) = (finished_at IS NOT NULL)),
-    UNIQUE INDEX moltaro_work_item_active_key (queue, active_key),
-    INDEX moltaro_work_item_waiting (queue, state, due_at, id),
-    INDEX moltaro_work_item_held (queue, state, lease_until),
-    INDEX moltaro_work_item_ended (queue, state, finished_at)
-) ENGINE = InnoDB;
-
-CREATE TABLE moltaro_work_scope (
-    queue   varchar(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-    scope   varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
-    item_id bigint       NOT NULL,
-    CONSTRAINT moltaro_work_scope_pk PRIMARY KEY (queue, scope)
-) ENGINE = InnoDB;
-```
+pad.

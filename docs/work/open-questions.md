@@ -49,33 +49,6 @@ An entry is numbered `Q1`, `Q2`, … and keeps its number for good:
 | **Until answered** | Taken as GPL/LGPL: River was studied from its documentation only, and no code of ours is modelled on its source |
 | **Decides** | The owner |
 
-### Q2. A due item that cannot be taken hides the later due times of its queue
-
-| | |
-| --- | --- |
-| **Found** | 27 November 2026, in round 2 of the review of the Epic 1 plan, a P2 left open when the review reached its limit of rounds |
-| **Question** | W7 of the [plan](epic-1-first-release.md#where-the-concept-is-silent) has a worker whose claim takes nothing, although the database said something was due, wait for the signal or the idle bound. A due item that cannot be taken — behind a held scope, or locked by an open transaction — then keeps `UntilClaimable` at zero, and an item that falls due later, of another scope, starts at the next signal or idle bound instead of at its due time: against D7 and the one-second target of concept §9. The reviewer proposed: the next claimable time leaves out waiting items whose scope is held; W7's wait applies only after a look that returned zero, and a claim at a positive deadline that takes nothing looks again; S11 gets the case "an item of another scope that falls due while a held scope's item waits starts at its due time". Is this fix taken now, with a review of it alone, or when the contract of Stage 2 is written? |
-| **Until answered** | The plan keeps W7 as written. No sprint of Stage 1 implements it; the contract of Stage 2 is not written before the answer |
-| **Decides** | The owner |
-
-### Q3. The statements of handing on the signal
-
-| | |
-| --- | --- |
-| **Found** | 27 November 2026, by both reviewers in round 2 of the review of the Epic 1 plan |
-| **Question** | W16 of the [plan](epic-1-first-release.md#where-the-concept-is-silent) has a worker that filled its free lanes set the queue's key, because a set wakes one member. With one lane, the default, every claim that takes an item fills it, so every item hands on, and some member sends a claim and a look that find nothing: about five statements per item instead of three, and the same at every end of a hold in a scoped queue. This is a statement while nothing is due (principle 5). Is the cost accepted as an exception to principle 5, or does `IWorkStore.ClaimAsync` return, with its claims, whether more claimable work remains, which changes the provider contract of Stage 1? |
-| **Until answered** | The plan keeps W16 as written; no sprint of Stage 1 implements it. The question is answered before the contract of Stage 2 is approved |
-| **Decides** | The owner |
-
-### Q5. Which exception ends `RunAsync` when two of its rules meet
-
-| | |
-| --- | --- |
-| **Found** | 27 November 2026, in round 3 of the review of S1 |
-| **Question** | A `WaitAsync` that fails ends `RunAsync` with that exception, after the stop. During that stop a failed write may raise `Failed`, and a subscriber that throws then ends `RunAsync` with that raise's exception. Which of the two does `RunAsync` end with? |
-| **Until answered** | The documentation of `WorkWorker` names both rules and not the case where they meet. S7, which implements `RunAsync`, does not start before the answer |
-| **Decides** | The planner, with the contract of Stage 2 |
-
 ### Q9. The README that the packages carry
 
 | | |
@@ -127,3 +100,32 @@ An entry is numbered `Q1`, `Q2`, … and keeps its number for good:
 | **Decides** | The owner |
 | **Answered** | 27 November 2026, by the owner: the clause is taken in the planner's words. The rule lives in principle 10 of `AGENTS.md` |
 
+### Q2. A due item that cannot be taken hides the later due times of its queue
+
+| | |
+| --- | --- |
+| **Found** | 27 November 2026, in round 2 of the review of the Epic 1 plan, a P2 left open when the review reached its limit of rounds |
+| **Question** | W7 of the [plan](epic-1-first-release.md#where-the-concept-is-silent) has a worker whose claim takes nothing, although the database said something was due, wait for the signal or the idle bound. A due item that cannot be taken — behind a held scope, or locked by an open transaction — then keeps `UntilClaimable` at zero, and an item that falls due later, of another scope, starts at the next signal or idle bound instead of at its due time: against D7 and the one-second target of concept §9. The reviewer proposed: the next claimable time leaves out waiting items whose scope is held; W7's wait applies only after a look that returned zero, and a claim at a positive deadline that takes nothing looks again; S11 gets the case "an item of another scope that falls due while a held scope's item waits starts at its due time". Is this fix taken now, with a review of it alone, or when the contract of Stage 2 is written? |
+| **Until answered** | The plan keeps W7 as written. No sprint of Stage 1 implements it; the contract of Stage 2 is not written before the answer |
+| **Decides** | The owner |
+| **Answered** | 29 November 2026, by the owner: the reviewer's fix is taken, with S11's case. The rule lives in W7 of the [plan](epic-1-first-release.md#where-the-concept-is-silent), with a second look that the coordinator puts to the owner with the contract of Stage 2, in the briefs of S7 and S11, and under the plan's "Changes of the contract" |
+
+### Q3. The statements of handing on the signal
+
+| | |
+| --- | --- |
+| **Found** | 27 November 2026, by both reviewers in round 2 of the review of the Epic 1 plan |
+| **Question** | W16 of the [plan](epic-1-first-release.md#where-the-concept-is-silent) has a worker that filled its free lanes set the queue's key, because a set wakes one member. With one lane, the default, every claim that takes an item fills it, so every item hands on, and some member sends a claim and a look that find nothing: about five statements per item instead of three, and the same at every end of a hold in a scoped queue. This is a statement while nothing is due (principle 5). Is the cost accepted as an exception to principle 5, or does `IWorkStore.ClaimAsync` return, with its claims, whether more claimable work remains, which changes the provider contract of Stage 1? |
+| **Until answered** | The plan keeps W16 as written; no sprint of Stage 1 implements it. The question is answered before the contract of Stage 2 is approved |
+| **Decides** | The owner |
+| **Answered** | 29 November 2026, by the owner: `IWorkStore.ClaimAsync` reports, with its claims, whether more claimable work remains, and a worker whose claim filled its free lanes hands the signal on only then. The rule lives in W16 of the [plan](epic-1-first-release.md#where-the-concept-is-silent), in the briefs of S6, which changes the signature, and S7, and under its "Changes of the contract" |
+
+### Q5. Which exception ends `RunAsync` when two of its rules meet
+
+| | |
+| --- | --- |
+| **Found** | 27 November 2026, in round 3 of the review of S1 |
+| **Question** | A `WaitAsync` that fails ends `RunAsync` with that exception, after the stop. During that stop a failed write may raise `Failed`, and a subscriber that throws then ends `RunAsync` with that raise's exception. Which of the two does `RunAsync` end with? |
+| **Until answered** | The documentation of `WorkWorker` names both rules and not the case where they meet. S7, which implements `RunAsync`, does not start before the answer |
+| **Decides** | The planner, with the contract of Stage 2 |
+| **Answered** | 29 November 2026, by the planner, with the contract of Stage 2: with the exception of the failed wait. A wait that fails ends the raises as a subscriber that threw does: the worker stops and raises neither `Failed` nor `AttemptEnded` again, also not for a write that fails during that stop, so `RunAsync` ends with the first cause alone. The rule lives in S7's brief and under "Changes of the contract" of the plan |
