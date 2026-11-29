@@ -1475,9 +1475,8 @@ changes, `WorkClaimResult` (S6) and sentences of documentation (S6, S7), are lis
 - **Hosting,** from S8: the log lines of the remarks of `WorkServiceCollectionExtensions`,
   written from `AttemptEnded` and `Failed` (S4B). The hosting tests keep their store double
   `HandOutWorkStore`, which needs no database, and the `windows` job keeps their step. The
-  Warning for items that a claim found at the idle bound without a signal, which the plan
-  gave S8 to design, is not built: the hosting package sees only the public events, so it
-  would need a public member of the core that no decision asks for.
+  loop records how each wait ended, at a signal, a known due time or the idle bound, so that
+  S12 counts the items claimed after the idle bound without changing the loop's shape.
 - **To read.** `ISignalSubscription.WaitAsync` of Moltaro.Signals 0.1.0: a member is busy from
   a return to its next wait, and a set meanwhile stays pending unless another member waits.
 - **Acceptance.**
@@ -1611,6 +1610,13 @@ if one is taken, and the approval of Stage 3's contract.
   `moltaro.work.retries` and `moltaro.work.dead` in `{item}`; gauges `moltaro.work.depth`
   (`{item}`, waiting items) and `moltaro.work.oldest_due_age` (`s`), as of the worker's last
   look. If they need values in `WorkNextDue`, the owner approves that change with the stage.
+  A counter `moltaro.work.idle_claims` in `{item}` counts the items that a claim took after a
+  wait that ended at the idle bound, not at a signal or a known due time: a rising count says
+  that wakes are missing or late — `WakeAsync` not called, or called before the commit — or
+  that the signal host is out of reach. The worker knows how its wait ended (S7), so it costs
+  no statement. It replaces the Warning of the hosting package that S8 was to design, by the
+  coordinator's decision of 29 November 2026, so that the core gains no member beyond its
+  metrics.
 - **Acceptance.** Conformance, area `Retention`: a dead item and a finished run are deleted
   after their retention by the database's clock, and not before; a delete removes at most
   its batch, oldest first; a waiting or held item is never deleted, and a delete neither
@@ -1619,7 +1625,8 @@ if one is taken, and the approval of Stage 3's contract.
   deletes expired items at their expiry without a signal; S4B's case: a finished run and a
   dead item are each deleted after their own retention. Policy: the wait with an expiry
   before the next due time. A `MeterListener` in area `Worker` sees each instrument with its
-  tag after the event it counts; the idle statement count of S7 is unchanged.
+  tag after the event it counts, `moltaro.work.idle_claims` after a claim at the idle bound
+  and not after one at a signal; the idle statement count of S7 is unchanged.
 - **Out of scope.** A retention of waiting or held items, which are never deleted; tracing;
   log lines beyond S4's.
 

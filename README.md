@@ -244,7 +244,10 @@ webBuilder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequ
 ```
 
 Without a reachable signal host a wake reaches no worker. The workers still find the items,
-but only at their idle bound, `WorkWorkerOptions.IdleBound`, one minute by default.
+but only at their idle bound, `WorkWorkerOptions.IdleBound`, one minute by default. A metric
+is planned that will show it: `moltaro.work.idle_claims` will count the items that workers
+found only at their idle bound, so that a missing wake, or a signal host out of reach, shows.
+It does not exist yet.
 
 ## Packages
 
