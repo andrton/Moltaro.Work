@@ -1,7 +1,8 @@
 # Moltaro.Work — concept
 
 Status: agreed concept, 26 November 2026, with the owner's answers of 27 November 2026 to the
-questions of the Epic 1 plan. [README.md](../README.md) says what works today.
+questions of the Epic 1 plan and his decisions of 29 November 2026 on the review of the public
+contract. [README.md](../README.md) says what works today.
 
 ## 1. Where it comes from
 
@@ -63,7 +64,7 @@ dashboard.
 | --- | --- |
 | Queue | A declared kind of work: its name, its shape, its handler and its policies |
 | Item | One unit of work in a queue |
-| Key | The identity of an item inside its queue, chosen by the application. Required for the coalescing shape; optional for the others, where it makes an enqueue idempotent |
+| Key | The identity of an item inside its queue, chosen by the application. Required for the coalescing shape; optional for the others, where it keeps a second item of that key out while one waits or is held |
 | Scope | An optional second key of an item. At most one item per scope runs at a time |
 | Due time | The earliest time an item may be claimed |
 | Lease | The time a claimed item belongs to one worker |
@@ -77,7 +78,7 @@ dashboard.
 | Shape | One item per | Enqueue while one is waiting | Enqueue while one runs | After success |
 | --- | --- | --- | --- | --- |
 | **Coalescing** | Key | Nothing new; the due time becomes the earlier of the two while the item's attempts are at zero, and stays while it waits for a retry | The item runs once more after the current run | Deleted |
-| **Log** | Enqueue | A new item | A new item | Deleted |
+| **Log** | Enqueue, or key while active | A new item, or none while one with the same key is active | Same | Deleted |
 | **Run** | Enqueue, or key while active | A new item, or none while one with the same key is active | Same | Kept with its outcome for its retention |
 
 - A coalescing item carries no payload: its key names the object, and the handler reads its
@@ -85,6 +86,9 @@ dashboard.
 - An enqueue of a dead coalescing item revives it: the item is waiting again, with its
   attempts counted from zero.
 - A log item and a run carry a payload that the application serializes.
+- A key of a log item or a run keeps a second item of that key out while one waits or is held;
+  afterwards the key is free. An item that has to be handled at most once, ever, needs the
+  application's own unique row, written in the same transaction.
 - A run keeps its status, attempts, outcome and times, so that an application can show its
   history.
 
@@ -105,19 +109,22 @@ dashboard.
 5. **Every write of a holder is fenced.** Heartbeat, completion, retry, giving up and release
    succeed only with the item's current fence. A holder whose lease was lost and reclaimed
    cannot complete the item.
-6. **A lease is kept alive while the handler runs**, by a heartbeat. An item whose lease ends
-   without a completion becomes due again, and that counts as an attempt.
+6. **A lease is kept alive while the handler runs**, by a heartbeat, for at most the worker's
+   attempt timeout. An item whose lease ends without a completion becomes due again, and that
+   counts as an attempt.
 7. **Failure is retried, then given up.** A handler that fails, or asks for a retry, makes its
-   item due again after a backoff. After the queue's attempt limit the item becomes dead,
-   with its reason. A dead item can be put back by an explicit requeue.
+   item due again after a backoff. After the queue's attempt limit, or when the handler gives
+   up, the item becomes dead, with its reason. A dead item can be put back by an explicit
+   requeue.
 8. **Retry state lives in the item**, never in memory, so a restart loses nothing.
 9. **At least once.** A handler may run more than once for an item, for example when its
    lease is lost after its effect. Handlers are written to be idempotent. The library never
    lets two holders complete the same item.
 10. **Scope serializes.** In a queue that declares scopes, an item is not claimed while
-    another item of its scope is held.
-11. **Nothing grows forever.** Every queue has a retention for finished and dead items, and
-    deletion runs in bounded batches.
+    another item of its scope is held. A scope serializes; it does not order: an item waiting
+    for a retry lets the next item of its scope run first.
+11. **Nothing grows forever.** Every queue has a retention for finished items and one for
+    dead items, and deletion runs in bounded batches.
 12. **The database's clock decides.** Due times and lease ends are compared with the time of
     the database, so workers on machines with different clocks agree.
 
@@ -189,6 +196,8 @@ stops.
 
 **Not in the first release:**
 - a message broker or delivery of one item to many consumers;
+- an enqueue outside the application's transaction: the application opens one and joins it,
+  as the owner decided on 29 November 2026;
 - exactly-once execution;
 - priorities and ordering across scopes;
 - cron expressions;

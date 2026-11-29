@@ -21,10 +21,10 @@ internal sealed class RecordingWorkStore : IWorkStore
         string? key,
         string? scope,
         string? payload,
-        DateTimeOffset? dueAt,
+        TimeSpan? delay,
         CancellationToken cancellationToken)
     {
-        EnqueueCalls.Add(new EnqueueCall(transaction, queue, key, scope, payload, dueAt, cancellationToken));
+        EnqueueCalls.Add(new EnqueueCall(transaction, queue, key, scope, payload, delay, cancellationToken));
 
         if (EnqueueException is not null)
         {

@@ -14,7 +14,7 @@ internal sealed class WebhookHandler : IWorkHandler
     // Completes with the item once a delivery completed it.
     public Task<WorkItem> Delivered => _delivered.Task;
 
-    public Task<WorkHandlerResultEnum> HandleAsync(WorkItem item, CancellationToken cancellationToken)
+    public Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken)
     {
         if (!ReceiverIsUp)
         {
@@ -27,6 +27,6 @@ internal sealed class WebhookHandler : IWorkHandler
 
         _delivered.TrySetResult(item);
 
-        return Task.FromResult(WorkHandlerResultEnum.Completed);
+        return Task.FromResult(WorkHandlerResult.Completed);
     }
 }

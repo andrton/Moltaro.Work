@@ -106,7 +106,7 @@ public sealed class MySqlWorkStore : IWorkStore
         string? key,
         string? scope,
         string? payload,
-        DateTimeOffset? dueAt,
+        TimeSpan? delay,
         CancellationToken cancellationToken)
     {
         if (transaction.Connection is not MySqlConnection)

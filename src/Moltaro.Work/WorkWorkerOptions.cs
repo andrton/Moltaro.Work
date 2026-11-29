@@ -40,6 +40,25 @@ public sealed class WorkWorkerOptions
     public TimeSpan HeartbeatInterval { get; set; } = TimeSpan.FromSeconds(10);
 
     /// <summary>
+    /// The longest one attempt of the handler runs before the worker cancels its token. Greater than zero and at most
+    /// the longest timer of <see cref="System.TimeProvider"/>; 1 hour by default.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// At the timeout the worker cancels the handler's token and renews the lease of that attempt no more. When the
+    /// handler then ends, the attempt is a failure, whatever the handler returned, with a reason saying that it ran
+    /// longer than the attempt timeout: the item is due again after the queue's backoff, or dead at the queue's attempt
+    /// limit.
+    /// </para>
+    /// <para>
+    /// A handler that does not end before the lease of its attempt ends loses the item to the next claim, which counts
+    /// as an attempt, and the fence refuses its later write. It keeps its lane until it returns, so the lanes still
+    /// bound the handlers that run at once.
+    /// </para>
+    /// </remarks>
+    public TimeSpan AttemptTimeout { get; set; } = TimeSpan.FromHours(1);
+
+    /// <summary>
     /// The longest the worker waits while nothing it knows is due. Greater than zero and at most the longest timer of
     /// <see cref="System.TimeProvider"/>; 1 minute by default.
     /// </summary>

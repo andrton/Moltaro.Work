@@ -55,7 +55,7 @@ internal sealed class HandOutWorkStore : IWorkStore
         string? key,
         string? scope,
         string? payload,
-        DateTimeOffset? dueAt,
+        TimeSpan? delay,
         CancellationToken cancellationToken)
     {
         lock (_lock)

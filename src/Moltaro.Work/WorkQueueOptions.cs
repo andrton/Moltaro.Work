@@ -32,10 +32,22 @@ public sealed class WorkQueueOptions
     public TimeSpan MaxRetryDelay { get; set; } = TimeSpan.FromHours(1);
 
     /// <summary>
-    /// How long dead items and finished runs are kept, from the time they ended, before they are deleted. Greater than
-    /// zero and at most 3650 days; 7 days by default.
+    /// How long a finished run is kept, from the time it finished, before it is deleted. Greater than zero and at most
+    /// 3650 days; 7 days by default.
     /// </summary>
-    public TimeSpan Retention { get; set; } = TimeSpan.FromDays(7);
+    /// <remarks>
+    /// Only a run is ever finished: a coalescing or log item is deleted after its success.
+    /// </remarks>
+    public TimeSpan FinishedRetention { get; set; } = TimeSpan.FromDays(7);
+
+    /// <summary>
+    /// How long a dead item is kept, from the time it was given up, before it is deleted. Greater than zero and at most
+    /// 3650 days; 30 days by default.
+    /// </summary>
+    /// <remarks>
+    /// Until then the application can read it with its reason and put it back by a requeue.
+    /// </remarks>
+    public TimeSpan DeadRetention { get; set; } = TimeSpan.FromDays(30);
 
     /// <summary>
     /// Whether the items of the queue may carry a scope, a second key of which at most one item is held at a time.

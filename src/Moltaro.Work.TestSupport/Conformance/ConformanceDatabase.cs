@@ -51,7 +51,7 @@ public abstract class ConformanceDatabase : IAsyncDisposable
             key,
             scope,
             payload: null,
-            dueAt: null,
+            delay: null,
             cancellationToken);
 
         await transaction.CommitAsync(cancellationToken);

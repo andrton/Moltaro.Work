@@ -18,7 +18,7 @@ internal static class LogsAndRuns
         var imports = new WorkQueue(
             "nightly-imports",
             WorkShapeEnum.Run,
-            new WorkQueueOptions { Retention = TimeSpan.FromDays(30) });
+            new WorkQueueOptions { FinishedRetention = TimeSpan.FromDays(30) });
 
         var mailHandler = new OrderMailHandler();
         var importHandler = new ImportHandler();

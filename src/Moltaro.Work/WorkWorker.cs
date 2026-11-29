@@ -27,6 +27,8 @@ public sealed class WorkWorker
 
     private readonly TimeSpan _heartbeatInterval;
 
+    private readonly TimeSpan _attemptTimeout;
+
     private readonly TimeSpan _idleBound;
 
     private readonly TimeSpan _failureDelay;
@@ -69,6 +71,7 @@ public sealed class WorkWorker
         int lanes = options.Lanes;
         TimeSpan leaseDuration = options.LeaseDuration;
         TimeSpan heartbeatInterval = options.HeartbeatInterval;
+        TimeSpan attemptTimeout = options.AttemptTimeout;
         TimeSpan idleBound = options.IdleBound;
         TimeSpan failureDelay = options.FailureDelay;
         int retentionBatchSize = options.RetentionBatchSize;
@@ -76,6 +79,7 @@ public sealed class WorkWorker
         WorkChecks.CheckRange(lanes, 1, 1000, nameof(WorkWorkerOptions.Lanes));
         WorkChecks.CheckTimeSpan(leaseDuration, WorkChecks.LongestTimer, nameof(WorkWorkerOptions.LeaseDuration));
         WorkChecks.CheckTimeSpan(heartbeatInterval, WorkChecks.LongestTimer, nameof(WorkWorkerOptions.HeartbeatInterval));
+        WorkChecks.CheckTimeSpan(attemptTimeout, WorkChecks.LongestTimer, nameof(WorkWorkerOptions.AttemptTimeout));
         WorkChecks.CheckTimeSpan(idleBound, WorkChecks.LongestTimer, nameof(WorkWorkerOptions.IdleBound));
         WorkChecks.CheckTimeSpan(failureDelay, WorkChecks.LongestTimer, nameof(WorkWorkerOptions.FailureDelay));
         WorkChecks.CheckRange(retentionBatchSize, 1, 100000, nameof(WorkWorkerOptions.RetentionBatchSize));
@@ -93,6 +97,7 @@ public sealed class WorkWorker
         _lanes = lanes;
         _leaseDuration = leaseDuration;
         _heartbeatInterval = heartbeatInterval;
+        _attemptTimeout = attemptTimeout;
         _idleBound = idleBound;
         _failureDelay = failureDelay;
         _retentionBatchSize = retentionBatchSize;
@@ -117,14 +122,31 @@ public sealed class WorkWorker
     /// Every subscriber is called on its own, in the order of subscription, also when an earlier one threw.
     /// </para>
     /// <para>
-    /// A raise in which a subscriber threw is the last one. The worker then stops as its stop does and raises
-    /// <see cref="Failed"/> no more, also not for a write that fails during that stop. <see cref="RunAsync"/> ends
-    /// after the stop with that raise's exception, or, when more than one subscriber of that raise threw, with an
-    /// <see cref="AggregateException"/> of that raise's exceptions.
+    /// A raise in which a subscriber threw is the last one, of this event and of <see cref="AttemptEnded"/>. The
+    /// worker then stops as its stop does and raises neither event again, also not for a write that fails during that
+    /// stop. <see cref="RunAsync"/> ends after the stop with that raise's exception, or, when more than one subscriber
+    /// of that raise threw, with an <see cref="AggregateException"/> of that raise's exceptions.
     /// </para>
     /// </remarks>
-#pragma warning disable CS0067 // Exception X2: nothing raises Failed until S7, which raises it and removes this pragma.
+#pragma warning disable CS0067 // Exception X2: nothing raises Failed or AttemptEnded until S7, which raises them and removes this pragma.
     public event EventHandler<WorkWorkerFailedEventArgs>? Failed;
+
+    /// <summary>
+    /// Raised once for every attempt whose outcome the worker wrote, or whose write the fence refused, after that write.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// It is raised on the worker's loop, never while the worker holds a lock, so a subscriber delays the worker while
+    /// it runs. Its subscribers follow the rules of <see cref="Failed"/>: every subscriber is called on its own, in the
+    /// order of subscription, also when an earlier one threw, and a raise in which a subscriber threw ends the run as
+    /// the remarks of <see cref="Failed"/> say.
+    /// </para>
+    /// <para>
+    /// A write of the outcome that fails with a database error raises <see cref="Failed"/>, not this event: the item is
+    /// left to its lease, and the next claim after its lease ended takes it again.
+    /// </para>
+    /// </remarks>
+    public event EventHandler<WorkAttemptEndedEventArgs>? AttemptEnded;
 #pragma warning restore CS0067
 
     /// <summary>
@@ -141,10 +163,12 @@ public sealed class WorkWorker
     /// <see cref="InvalidOperationException"/> of it, a schema version or a database setting that does not fit, ends
     /// the run. It then joins its queue's signal, as a member of the group <c>moltaro.work</c> on the queue's key, and
     /// does one pass after every wait: it claims as many due items as it has free lanes, runs the handler for each on
-    /// a lane of its own, renews their leases every <see cref="WorkWorkerOptions.HeartbeatInterval"/>, and writes each
-    /// outcome with the claim's fence: a completion; a retry after the queue's backoff, for a failure or a
-    /// <see cref="WorkHandlerResultEnum.Retry"/>; or giving up, at the queue's attempt limit. It deletes the queue's
-    /// expired items in batches of <see cref="WorkWorkerOptions.RetentionBatchSize"/>.
+    /// a lane of its own, renews their leases every <see cref="WorkWorkerOptions.HeartbeatInterval"/> for at most
+    /// <see cref="WorkWorkerOptions.AttemptTimeout"/>, and writes each outcome with the claim's fence: a completion; a
+    /// retry after the queue's backoff, for a failure or a <see cref="WorkHandlerResult.Retry"/>; or giving up, at the
+    /// queue's attempt limit or for a <see cref="WorkHandlerResult.GiveUp"/>. After each write, or its refusal by the
+    /// fence, it raises <see cref="AttemptEnded"/>. It deletes the queue's expired items in batches of
+    /// <see cref="WorkWorkerOptions.RetentionBatchSize"/>.
     /// </para>
     /// <para>
     /// Between passes it waits for its queue's signal, or until the earliest time the database says something is
@@ -160,7 +184,7 @@ public sealed class WorkWorker
     /// <para>
     /// When <paramref name="stoppingToken"/> is cancelled, the worker cancels the token of every running handler and
     /// waits for each. An attempt that ends after the stop began with anything but
-    /// <see cref="WorkHandlerResultEnum.Completed"/> is released: the item is waiting at once with the attempts it had
+    /// <see cref="WorkHandlerResult.Completed"/> is released: the item is waiting at once with the attempts it had
     /// before the claim, so a failure during a stop keeps neither its reason nor its backoff. Each outcome is written
     /// once; a write that fails leaves its item to its lease. The task completes once every handler has ended.
     /// </para>
@@ -168,8 +192,8 @@ public sealed class WorkWorker
     /// A database error never ends the run: the statement that failed raises <see cref="Failed"/>, and the worker
     /// tries again after <see cref="WorkWorkerOptions.FailureDelay"/>. A wait for the signal that fails other than by
     /// the stop's cancellation ends the run with that exception, after the worker stopped, because the worker could
-    /// then wait for nothing. A subscriber of <see cref="Failed"/> that throws ends the run after the stop, with the
-    /// exception that the remarks of <see cref="Failed"/> name.
+    /// then wait for nothing. A subscriber of <see cref="Failed"/> or of <see cref="AttemptEnded"/> that throws ends
+    /// the run after the stop, with the exception that the remarks of <see cref="Failed"/> name.
     /// </para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">
@@ -183,8 +207,9 @@ public sealed class WorkWorker
     /// Reported by the task when <paramref name="stoppingToken"/> was already cancelled when the method was called.
     /// </exception>
     /// <exception cref="AggregateException">
-    /// Reported by the task when more than one subscriber of the last raise of <see cref="Failed"/> threw; when one
-    /// threw, the task reports that subscriber's exception, as the remarks of <see cref="Failed"/> say.
+    /// Reported by the task when more than one subscriber of the last raise of <see cref="Failed"/> or of
+    /// <see cref="AttemptEnded"/> threw; when one threw, the task reports that subscriber's exception, as the remarks of
+    /// <see cref="Failed"/> say.
     /// </exception>
     public Task RunAsync(CancellationToken stoppingToken)
     {

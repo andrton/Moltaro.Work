@@ -15,7 +15,14 @@ namespace Moltaro.Work;
 /// The <see cref="DbTransaction"/> is the application's, from its begin to its commit or rollback: the application
 /// commits it or rolls it back, wakes the workers through <see cref="WakeAsync"/> after a commit, and disposes it. The
 /// library never commits or rolls it back. ADO.NET reports no commit, so the library cannot wake the workers by
-/// itself.
+/// itself. The application joins an ADO.NET <see cref="DbTransaction"/>; an ambient
+/// <see cref="System.Transactions.TransactionScope"/> is not supported.
+/// </para>
+/// <para>
+/// A <see cref="WorkTransaction"/> belongs to one unit of work of the application: the application joins its
+/// transaction once, where it begins it, passes the <see cref="WorkTransaction"/> along with the
+/// <see cref="DbTransaction"/> to the code that writes and enqueues in it, and calls <see cref="WakeAsync"/> where it
+/// commits it.
 /// </para>
 /// <para>
 /// A <see cref="WorkTransaction"/> is used by one caller at a time, as its <see cref="DbTransaction"/> is: the caller
@@ -32,6 +39,11 @@ public sealed class WorkTransaction
 
     private readonly DbTransaction _transaction;
 
+    // The connection of the transaction when it was joined. Another object there means that the transaction has ended:
+    // Microsoft.Data.SqlClient and MySqlConnector set it to null, and Npgsql may hand a recycled transaction object to a
+    // transaction of another connection.
+    private readonly DbConnection _connection;
+
     // The names of the queues that a successful enqueue of this transaction reached, whose signals WakeAsync sets once
     // each.
     private readonly HashSet<string> _enqueuedQueues = new(StringComparer.Ordinal);
@@ -40,10 +52,11 @@ public sealed class WorkTransaction
     // commit of the application would keep its write without its item.
     private bool _enqueueFailed;
 
-    internal WorkTransaction(IWorkStore store, DbTransaction transaction)
+    internal WorkTransaction(IWorkStore store, DbTransaction transaction, DbConnection connection)
     {
         _store = store;
         _transaction = transaction;
+        _connection = connection;
     }
 
     /// <summary>
@@ -52,36 +65,47 @@ public sealed class WorkTransaction
     /// <param name="queue">The queue of the item.</param>
     /// <param name="key">
     /// The key of the item. Required for a coalescing queue, where it names the object that needs attention; optional
-    /// for a log or run queue, where it makes the enqueue idempotent. 1 to 200 characters, no control character and no
-    /// unpaired surrogate, not ending with a space; it compares exactly, case included.
+    /// for a log or run queue, where it keeps a second item of that key out while one waits or is held, as
+    /// <see cref="WorkShapeEnum"/> says. 1 to 200 characters, no control character and no unpaired surrogate, not
+    /// ending with a space; it compares exactly, case included.
     /// </param>
     /// <param name="scope">
     /// The scope of the item, only in a queue that is <see cref="WorkQueue.Scoped"/>: an item is not claimed while
     /// another item of its scope is held. The rule of a key applies.
     /// </param>
     /// <param name="payload">
-    /// The data of a log or run item, a string that the application serializes, usually JSON, stored as text. A
-    /// coalescing item has none. It contains no U+0000 and no unpaired surrogate, so that every provider stores it.
+    /// The data of a log or run item, a string that the application serializes, usually JSON, stored as text.
+    /// Required for a log or run queue: <c>""</c> is an item without data. A coalescing item has none. It contains no
+    /// U+0000 and no unpaired surrogate, so that every provider stores it.
     /// </param>
-    /// <param name="dueAt">
-    /// The earliest time the item may be claimed, compared with the database's clock and stored in UTC to the
-    /// microsecond, truncated. <see langword="null"/>, or an instant that the database's clock has already passed,
-    /// means at once.
+    /// <param name="delay">
+    /// How long after the database's now the item may first be claimed, counted on the database's clock; the due time
+    /// is stored in UTC to the microsecond, truncated. <see langword="null"/> or zero means at once. Zero to 3650 days.
+    /// An application that schedules at an instant of its own passes the time from its own now to that instant, which
+    /// carries the error of the application's clock, as a due time from that clock would.
     /// </param>
     /// <param name="cancellationToken">
     /// Ends the wait for the database. A token that is already cancelled gives a cancelled task, and nothing is
     /// written.
     /// </param>
     /// <returns>
-    /// <see cref="WorkEnqueueStatusEnum.Added"/> with the id of the item that became waiting, or
-    /// <see cref="WorkEnqueueStatusEnum.Coalesced"/> with the id of the waiting or held item that absorbed the
-    /// enqueue, as the queue's <see cref="WorkShapeEnum"/> says.
+    /// <see cref="WorkEnqueueStatusEnum.Added"/> with the id of the item that became waiting;
+    /// <see cref="WorkEnqueueStatusEnum.Coalesced"/> with the id of the waiting or held coalescing item that absorbed
+    /// the enqueue; or <see cref="WorkEnqueueStatusEnum.KeyActive"/> with the id of the active log or run item that has
+    /// the key, when nothing was written. The queue's <see cref="WorkShapeEnum"/> says which.
     /// </returns>
     /// <remarks>
     /// <para>
     /// After its checks the call hands its arguments unchanged to <see cref="IWorkStore.EnqueueAsync"/>, which runs on
     /// the transaction's connection at the transaction's isolation, and remembers the queue, so that
     /// <see cref="WakeAsync"/> sets its signal after the commit.
+    /// </para>
+    /// <para>
+    /// The call refuses a transaction that has ended: one whose <see cref="DbTransaction.Connection"/> is no longer
+    /// the connection that <see cref="WorkClient.Join"/> remembered. Microsoft.Data.SqlClient and MySqlConnector set
+    /// it to <see langword="null"/> when the transaction ends; Npgsql keeps it, and may hand a recycled transaction
+    /// object to a transaction of another connection. The call cannot tell a new transaction begun on the same
+    /// <c>NpgsqlConnection</c> object, which Npgsql may give the same transaction object.
     /// </para>
     /// <para>
     /// The provider neither catches nor retries a database error here: the driver's <see cref="DbException"/>, a
@@ -95,17 +119,27 @@ public sealed class WorkTransaction
     /// </remarks>
     /// <exception cref="ArgumentNullException">Thrown by the call: <paramref name="queue"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">
-    /// Thrown by the call: the task of an earlier enqueue of this transaction faulted or was cancelled, or its
-    /// connection is <see langword="null"/>, because the transaction has ended.
+    /// Thrown by the call: the task of an earlier enqueue of this transaction faulted or was cancelled, or the
+    /// transaction's connection is no longer the one it was joined with, because the transaction has ended.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown by the call: the transaction was disposed, and its driver throws when its connection is read, as Npgsql
+    /// does.
     /// </exception>
     /// <exception cref="ArgumentException">
     /// Thrown by the call, with the parameter's name: for a coalescing queue, <paramref name="key"/> is
-    /// <see langword="null"/> or a <paramref name="payload"/> is given; <paramref name="key"/> or
-    /// <paramref name="scope"/> breaks the rule of a key; a <paramref name="scope"/> is given for a queue that is not
-    /// <see cref="WorkQueue.Scoped"/>; <paramref name="payload"/> breaks its rule. The checks run in this order. After
-    /// them the provider refuses a transaction whose connection is not one of its database, with the
-    /// <see cref="ArgumentException.ParamName"/> <c>transaction</c>. An argument error writes nothing and leaves the
-    /// transaction open for further enqueues and for the application's commit.
+    /// <see langword="null"/> or a <paramref name="payload"/> is given; for a log or run queue,
+    /// <paramref name="payload"/> is <see langword="null"/>; <paramref name="key"/> or <paramref name="scope"/> breaks
+    /// the rule of a key; a <paramref name="scope"/> is given for a queue that is not <see cref="WorkQueue.Scoped"/>;
+    /// <paramref name="payload"/> breaks its rule. The checks run in this order, after the checks of the transaction
+    /// and before the check of <paramref name="delay"/>. After them the provider refuses a transaction whose
+    /// connection is not one of its database, with the <see cref="ArgumentException.ParamName"/> <c>transaction</c>.
+    /// An argument error writes nothing and leaves the transaction open for further enqueues and for the application's
+    /// commit.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown by the call: <paramref name="delay"/> is negative or above 3650 days. It writes nothing and leaves the
+    /// transaction open.
     /// </exception>
     /// <exception cref="NotSupportedException">
     /// Thrown by the call, after the checks: the provider does not implement the enqueue yet. It writes nothing and
@@ -120,7 +154,7 @@ public sealed class WorkTransaction
         string? key = null,
         string? scope = null,
         string? payload = null,
-        DateTimeOffset? dueAt = null,
+        TimeSpan? delay = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(queue);
@@ -131,9 +165,11 @@ public sealed class WorkTransaction
                 "An earlier enqueue of this transaction failed: roll the transaction back and retry it.");
         }
 
-        if (_transaction.Connection is null)
+        // Reading the connection of a disposed transaction may throw ObjectDisposedException, as Npgsql does: that is
+        // the call's own exception.
+        if (!ReferenceEquals(_transaction.Connection, _connection))
         {
-            throw new InvalidOperationException("The transaction has ended.");
+            throw new InvalidOperationException("The transaction has ended: its connection is not the one it was joined with.");
         }
 
         if (queue.Shape == WorkShapeEnum.Coalescing)
@@ -147,6 +183,12 @@ public sealed class WorkTransaction
             {
                 throw new ArgumentException("An item of a coalescing queue carries no payload.", nameof(payload));
             }
+        }
+        else if (payload is null)
+        {
+            throw new ArgumentException(
+                "An item of a log or run queue carries a payload: pass \"\" for an item without data.",
+                nameof(payload));
         }
 
         if (key is not null)
@@ -169,6 +211,11 @@ public sealed class WorkTransaction
             WorkChecks.CheckPayload(payload, nameof(payload));
         }
 
+        if (delay is { } wait && (wait < TimeSpan.Zero || wait > WorkChecks.LongestQueueTime))
+        {
+            throw new ArgumentOutOfRangeException(nameof(delay), delay, "A delay is zero to 3650 days.");
+        }
+
         if (cancellationToken.IsCancellationRequested)
         {
             return Task.FromCanceled<WorkEnqueueResult>(cancellationToken);
@@ -178,7 +225,7 @@ public sealed class WorkTransaction
         // connection of another database, or its NotSupportedException until the sprint that implements the enqueue.
         // Like the core's own argument errors it leaves the transaction open; only a task that faulted or was cancelled
         // closes it.
-        Task<WorkEnqueueResult> enqueue = _store.EnqueueAsync(_transaction, queue, key, scope, payload, dueAt, cancellationToken);
+        Task<WorkEnqueueResult> enqueue = _store.EnqueueAsync(_transaction, queue, key, scope, payload, delay, cancellationToken);
 
         return RememberAsync(enqueue, queue);
     }

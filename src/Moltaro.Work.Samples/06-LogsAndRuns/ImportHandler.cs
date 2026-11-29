@@ -9,12 +9,12 @@ internal sealed class ImportHandler : IWorkHandler
     // Completes once an import has run.
     public Task Imported => _imported.Task;
 
-    public Task<WorkHandlerResultEnum> HandleAsync(WorkItem item, CancellationToken cancellationToken)
+    public Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken)
     {
         Console.WriteLine($"Importing {item.Payload} for {item.Key}, item {item.Id}, attempt {item.Attempt}.");
 
         _imported.TrySetResult();
 
-        return Task.FromResult(WorkHandlerResultEnum.Completed);
+        return Task.FromResult(WorkHandlerResult.Completed);
     }
 }

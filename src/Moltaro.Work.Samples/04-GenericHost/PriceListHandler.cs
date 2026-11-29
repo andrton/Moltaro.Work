@@ -7,12 +7,12 @@ namespace Moltaro.Work.Samples.GenericHost;
 // stops the application.
 internal sealed class PriceListHandler(IHostApplicationLifetime lifetime) : IWorkHandler
 {
-    public Task<WorkHandlerResultEnum> HandleAsync(WorkItem item, CancellationToken cancellationToken)
+    public Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken)
     {
         Console.WriteLine($"Recomputing {item.Key}, attempt {item.Attempt}; then the application stops.");
 
         lifetime.StopApplication();
 
-        return Task.FromResult(WorkHandlerResultEnum.Completed);
+        return Task.FromResult(WorkHandlerResult.Completed);
     }
 }

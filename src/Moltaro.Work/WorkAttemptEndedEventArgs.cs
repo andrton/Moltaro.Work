@@ -1,0 +1,39 @@
+namespace Moltaro.Work;
+
+/// <summary>
+/// The data of <see cref="WorkWorker.AttemptEnded"/>: one attempt of an item, and how it ended.
+/// </summary>
+/// <remarks>
+/// It does not change after it was raised, and every member may be called from any thread at any time.
+/// </remarks>
+public sealed class WorkAttemptEndedEventArgs : EventArgs
+{
+    internal WorkAttemptEndedEventArgs(WorkItem item, WorkAttemptOutcomeEnum outcome, string? reason, Exception? exception)
+    {
+        Item = item;
+        Outcome = outcome;
+        Reason = reason;
+        Exception = exception;
+    }
+
+    /// <summary>
+    /// The item as it was claimed for the attempt; its <see cref="WorkItem.Attempt"/> is the number of the attempt.
+    /// </summary>
+    public WorkItem Item { get; }
+
+    /// <summary>
+    /// How the attempt ended.
+    /// </summary>
+    public WorkAttemptOutcomeEnum Outcome { get; }
+
+    /// <summary>
+    /// The reason that the worker wrote with a retry or a give-up, as the item keeps it, at most 4000 characters;
+    /// <see langword="null"/> for every other outcome.
+    /// </summary>
+    public string? Reason { get; }
+
+    /// <summary>
+    /// What the handler threw in the attempt, or <see langword="null"/> when it returned.
+    /// </summary>
+    public Exception? Exception { get; }
+}

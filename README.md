@@ -28,7 +28,8 @@ deliver, records to recompute. With this library it declares a queue, enqueues i
 same transaction as the write that creates them, and writes a handler. The library does the
 rest:
 
-- an item exists if and only if the business write commits;
+- an item exists if and only if the business write commits: the application joins its ADO.NET
+  `DbTransaction`, and an ambient `TransactionScope` is not supported;
 - items come in [three shapes](#the-three-shapes):
   - coalescing: one item per key, however often it is enqueued;
   - log: every item counts;
@@ -67,10 +68,11 @@ while the item waits leave that one item. Changes made while it runs add one mor
 one per change. So the changes made during one run cost one more run, however many they
 are, and the last run reads the latest state.
 
-An enqueue that names no due time is due at once, and a worker starts on it right away. An
-application that wants a burst collected names a due time, for example a second ahead:
-every enqueue within that second then finds the item waiting, and the run starts once, on
-the latest state.
+An enqueue without a delay is due at once, and a worker starts on it right away. An
+application that wants a burst collected names a delay, for example a second: every enqueue
+within that second then finds the item waiting, and the run starts once, a second after the
+first enqueue, on the latest state. The delay is counted from the database's now, on the
+database's clock.
 
 - **An enqueue while the item waits** adds nothing, and the item's due time becomes the
   earlier of the two. The exception is an item that waits for a retry: it keeps its due
@@ -84,9 +86,10 @@ the latest state.
 
 ### Log: "here is an event, handle each one"
 
-A log queue holds one item per enqueue, with a payload that the application serializes.
-For example: "send the confirmation mail of order 17", "notify the webhook of order 18".
-Every event must be handled, so every event becomes its own item.
+A log queue holds one item per enqueue, with a payload that the application serializes;
+an enqueue always gives one, `""` for an item without data. For example: "send the
+confirmation mail of order 17", "notify the webhook of order 18". Every event must be
+handled, so every event becomes its own item.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/log-dark.svg">
@@ -94,9 +97,12 @@ Every event must be handled, so every event becomes its own item.
 </picture>
 
 - **After success** the item is deleted.
-- **An optional key** guards against duplicates: while an item with that key is active,
-  waiting or running, an enqueue with the same key adds nothing. A business transaction
-  that is retried while its first mail still waits then adds no second mail.
+- **An optional key** keeps a second item out while the first is active: while an item with
+  that key waits or runs, an enqueue with the same key adds nothing and reports `KeyActive`.
+  A business transaction that is retried while its first mail still waits then adds no
+  second mail. Afterwards the key is free: once the mail was sent, the same key adds a new
+  item. A mail that must go out at most once, ever, needs the application's own unique row,
+  written in the same transaction.
 
 ### Run: "an operation whose history matters"
 
@@ -111,8 +117,8 @@ of file X: enqueued 10:00, 2 attempts, finished 10:03".
 </picture>
 
 - **An optional key** keeps two runs with that key from being active at once. With the key
-  `nightly-import`, an enqueue of a second import adds nothing while one waits or runs;
-  once that run ends, the key is free again.
+  `nightly-import`, an enqueue of a second import adds nothing and reports `KeyActive` while
+  one waits or runs; once that run ends, the key is free again.
 
 ### Side by side
 

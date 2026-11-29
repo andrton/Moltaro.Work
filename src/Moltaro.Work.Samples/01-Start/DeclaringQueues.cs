@@ -19,7 +19,7 @@ internal static class DeclaringQueues
         var imports = new WorkQueue(
             "imports",
             WorkShapeEnum.Run,
-            new WorkQueueOptions { Retention = TimeSpan.FromDays(30), Scoped = true });
+            new WorkQueueOptions { FinishedRetention = TimeSpan.FromDays(30), Scoped = true });
 
         IWorkHandler handler = new InvoiceTotalsHandler();
 
@@ -42,6 +42,6 @@ internal static class DeclaringQueues
     {
         Console.WriteLine(
             $"{queue.Name}: {queue.Shape}, at most {queue.AttemptLimit} attempts, retry after {queue.RetryDelay} "
-            + $"up to {queue.MaxRetryDelay}, kept for {queue.Retention}, scoped: {queue.Scoped}.");
+            + $"up to {queue.MaxRetryDelay}, finished runs kept for {queue.FinishedRetention}, dead items for {queue.DeadRetention}, scoped: {queue.Scoped}.");
     }
 }

@@ -15,7 +15,7 @@ internal sealed class CustomerSyncHandler(int itemCount) : IWorkHandler
     // Completes once every item the sample enqueued was handled.
     public Task AllHandled => _allHandled.Task;
 
-    public async Task<WorkHandlerResultEnum> HandleAsync(WorkItem item, CancellationToken cancellationToken)
+    public async Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken)
     {
         Console.WriteLine($"Started item {item.Id} of {item.Scope}: {item.Payload}.");
 
@@ -35,6 +35,6 @@ internal sealed class CustomerSyncHandler(int itemCount) : IWorkHandler
             _allHandled.TrySetResult();
         }
 
-        return WorkHandlerResultEnum.Completed;
+        return WorkHandlerResult.Completed;
     }
 }

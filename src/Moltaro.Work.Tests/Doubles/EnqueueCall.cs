@@ -9,5 +9,5 @@ internal sealed record EnqueueCall(
     string? Key,
     string? Scope,
     string? Payload,
-    DateTimeOffset? DueAt,
+    TimeSpan? Delay,
     CancellationToken CancellationToken);

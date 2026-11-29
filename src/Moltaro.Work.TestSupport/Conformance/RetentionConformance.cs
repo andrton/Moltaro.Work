@@ -17,7 +17,7 @@ public abstract class RetentionConformance
     public async Task A_delete_removes_expired_items_in_batches_of_at_most_its_count()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Retention = Retention });
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
         IWorkStore store = _database.CreateStore();
 
         for (int invoice = 1; invoice <= 3; invoice++)
@@ -43,7 +43,8 @@ public abstract class RetentionConformance
     public async Task A_delete_never_removes_an_item_that_waits_or_is_held()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Retention = Retention });
+        var options = new WorkQueueOptions { FinishedRetention = Retention, DeadRetention = Retention };
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, options);
         IWorkStore store = _database.CreateStore();
         await _database.EnqueueCommittedAsync(store, queue, "invoice-1", null, cancellationToken);
         await _database.EnqueueCommittedAsync(store, queue, "invoice-2", null, cancellationToken);

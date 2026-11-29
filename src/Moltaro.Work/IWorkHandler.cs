@@ -10,11 +10,13 @@ namespace Moltaro.Work;
 /// holders complete the same item, but it does not make the handler's effects exactly-once.
 /// </para>
 /// <para>
-/// The handler reports the outcome of its attempt: <see cref="WorkHandlerResultEnum.Completed"/>, or
-/// <see cref="WorkHandlerResultEnum.Retry"/> to ask for another attempt. An exception it throws is a failure, and so
-/// is a returned value that is not defined. The reason kept with a failed attempt is the exception's
-/// <see cref="Exception.ToString"/>, cut to at most 4000 characters, never inside a surrogate pair. The worker writes
-/// the item's outcome after the handler returned; the handler itself writes nothing of the item.
+/// The handler reports the outcome of its attempt as a <see cref="WorkHandlerResult"/>:
+/// <see cref="WorkHandlerResult.Completed"/>; <see cref="WorkHandlerResult.Retry"/> to ask for another attempt, with a
+/// reason or without one; or <see cref="WorkHandlerResult.GiveUp"/>, with a reason, when the item cannot succeed, so
+/// that it is dead at once. An exception it throws is a failure, and so is a <see langword="null"/> result. The reason
+/// kept with a failed attempt is the exception's <see cref="Exception.ToString"/>. Every reason is cut to at most 4000
+/// characters, never inside a surrogate pair. The worker writes the item's outcome after the handler returned; the
+/// handler itself writes nothing of the item.
 /// </para>
 /// <para>
 /// The worker may run several handlers at once, one per lane, so one handler object may be called from several
@@ -28,11 +30,13 @@ public interface IWorkHandler
     /// </summary>
     /// <param name="item">The item, as it was claimed for this attempt.</param>
     /// <param name="cancellationToken">
-    /// Cancelled when the worker stops, or when the lease of this attempt is lost. After a stop began, an attempt that
-    /// ends with anything but <see cref="WorkHandlerResultEnum.Completed"/> is released: the item is waiting again at
-    /// once, with the attempts it had before this claim. When another claim took the item after the lease was lost,
-    /// the worker's write of the outcome is refused, because the item has a new holder.
+    /// Cancelled when the worker stops, when the lease of this attempt is lost, or at the attempt's timeout,
+    /// <see cref="WorkWorkerOptions.AttemptTimeout"/>. After a stop began, an attempt that ends with anything but
+    /// <see cref="WorkHandlerResult.Completed"/> is released: the item is waiting again at once, with the attempts it
+    /// had before this claim. After the attempt's timeout, the attempt is a failure, whatever the handler then returns.
+    /// When another claim took the item after the lease was lost, the worker's write of the outcome is refused, because
+    /// the item has a new holder.
     /// </param>
     /// <returns>The outcome of the attempt.</returns>
-    Task<WorkHandlerResultEnum> HandleAsync(WorkItem item, CancellationToken cancellationToken);
+    Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken);
 }

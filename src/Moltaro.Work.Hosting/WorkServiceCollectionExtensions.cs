@@ -18,8 +18,10 @@ namespace Moltaro.Work.Hosting;
 /// gives <see cref="ArgumentNullException"/>, thrown by the call before anything is registered.
 /// </para>
 /// <para>
-/// The workers write log lines through the container's <see cref="Microsoft.Extensions.Logging.ILoggerFactory"/>. The
-/// named values are structured properties; the message text is not part of the contract.
+/// The workers write log lines through the container's <see cref="Microsoft.Extensions.Logging.ILoggerFactory"/>,
+/// from <see cref="WorkWorker.AttemptEnded"/> and <see cref="WorkWorker.Failed"/>. The named values are structured
+/// properties; the message text is not part of the contract. A completed attempt, a released one and a retry that the
+/// handler asked for without throwing write nothing.
 /// </para>
 /// <list type="table">
 /// <listheader>
@@ -28,7 +30,23 @@ namespace Moltaro.Work.Hosting;
 /// </listheader>
 /// <item>
 /// <term><c>Moltaro.Work.WorkWorker</c>, Warning</term>
-/// <description>A handler threw; <c>Queue</c>, <c>ItemId</c>, <c>Attempt</c>, and the exception.</description>
+/// <description>
+/// A handler threw, and its item is retried; <c>Queue</c>, <c>ItemId</c>, <c>Attempt</c>, and the exception.
+/// </description>
+/// </item>
+/// <item>
+/// <term><c>Moltaro.Work.WorkWorker</c>, Error</term>
+/// <description>
+/// An item is dead; <c>Queue</c>, <c>ItemId</c>, <c>Attempt</c>, <c>Reason</c>, and the exception when the handler
+/// threw.
+/// </description>
+/// </item>
+/// <item>
+/// <term><c>Moltaro.Work.WorkWorker</c>, Warning</term>
+/// <description>
+/// The fence refused a write of the worker, because the lease of the attempt was lost and the item has a new holder;
+/// <c>Queue</c>, <c>ItemId</c>, <c>Attempt</c>.
+/// </description>
 /// </item>
 /// <item>
 /// <term><c>Moltaro.Work.WorkWorker</c>, Error</term>

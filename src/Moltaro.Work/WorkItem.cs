@@ -59,8 +59,8 @@ public sealed class WorkItem
     public string? Scope { get; }
 
     /// <summary>
-    /// The payload of a log or run item, as the application enqueued it; <see langword="null"/> for a coalescing item
-    /// and for an item enqueued without one.
+    /// The payload of a log or run item, as the application enqueued it, never <see langword="null"/> for one: an item
+    /// without data has <c>""</c>. Always <see langword="null"/> for a coalescing item.
     /// </summary>
     public string? Payload { get; }
 

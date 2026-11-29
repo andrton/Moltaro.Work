@@ -9,12 +9,12 @@ internal sealed class OrderMailHandler : IWorkHandler
     // Completes once a mail was sent.
     public Task Sent => _sent.Task;
 
-    public Task<WorkHandlerResultEnum> HandleAsync(WorkItem item, CancellationToken cancellationToken)
+    public Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken)
     {
         Console.WriteLine($"Sending the mail {item.Payload}, item {item.Id}, attempt {item.Attempt}.");
 
         _sent.TrySetResult();
 
-        return Task.FromResult(WorkHandlerResultEnum.Completed);
+        return Task.FromResult(WorkHandlerResult.Completed);
     }
 }

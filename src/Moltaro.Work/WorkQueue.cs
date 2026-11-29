@@ -61,12 +61,14 @@ public sealed class WorkQueue
         int attemptLimit = options.AttemptLimit;
         TimeSpan retryDelay = options.RetryDelay;
         TimeSpan maxRetryDelay = options.MaxRetryDelay;
-        TimeSpan retention = options.Retention;
+        TimeSpan finishedRetention = options.FinishedRetention;
+        TimeSpan deadRetention = options.DeadRetention;
 
         WorkChecks.CheckRange(attemptLimit, 1, 1000, nameof(WorkQueueOptions.AttemptLimit));
         WorkChecks.CheckTimeSpan(retryDelay, WorkChecks.LongestQueueTime, nameof(WorkQueueOptions.RetryDelay));
         WorkChecks.CheckTimeSpan(maxRetryDelay, WorkChecks.LongestQueueTime, nameof(WorkQueueOptions.MaxRetryDelay));
-        WorkChecks.CheckTimeSpan(retention, WorkChecks.LongestQueueTime, nameof(WorkQueueOptions.Retention));
+        WorkChecks.CheckTimeSpan(finishedRetention, WorkChecks.LongestQueueTime, nameof(WorkQueueOptions.FinishedRetention));
+        WorkChecks.CheckTimeSpan(deadRetention, WorkChecks.LongestQueueTime, nameof(WorkQueueOptions.DeadRetention));
 
         if (maxRetryDelay < retryDelay)
         {
@@ -80,7 +82,8 @@ public sealed class WorkQueue
         AttemptLimit = attemptLimit;
         RetryDelay = retryDelay;
         MaxRetryDelay = maxRetryDelay;
-        Retention = retention;
+        FinishedRetention = finishedRetention;
+        DeadRetention = deadRetention;
         Scoped = options.Scoped;
     }
 
@@ -110,9 +113,16 @@ public sealed class WorkQueue
     public TimeSpan MaxRetryDelay { get; }
 
     /// <summary>
-    /// How long dead items and finished runs are kept, from the time they ended, before they are deleted.
+    /// How long a finished run is kept, from the time it finished, before it is deleted, as
+    /// <see cref="WorkQueueOptions.FinishedRetention"/> says.
     /// </summary>
-    public TimeSpan Retention { get; }
+    public TimeSpan FinishedRetention { get; }
+
+    /// <summary>
+    /// How long a dead item is kept, from the time it was given up, before it is deleted, as
+    /// <see cref="WorkQueueOptions.DeadRetention"/> says.
+    /// </summary>
+    public TimeSpan DeadRetention { get; }
 
     /// <summary>
     /// Whether the items of the queue may carry a scope: an item is not claimed while another item of its scope is

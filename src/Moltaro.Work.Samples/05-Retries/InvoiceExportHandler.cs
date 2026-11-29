@@ -10,19 +10,19 @@ internal sealed class InvoiceExportHandler : IWorkHandler
     // Completes with the item once an attempt has completed it.
     public Task<WorkItem> Completed => _completed.Task;
 
-    public Task<WorkHandlerResultEnum> HandleAsync(WorkItem item, CancellationToken cancellationToken)
+    public Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken)
     {
         if (item.Attempt == 1)
         {
             Console.WriteLine($"Exporting {item.Key}, attempt 1: the target is busy, so the handler asks for a retry.");
 
-            return Task.FromResult(WorkHandlerResultEnum.Retry);
+            return Task.FromResult(WorkHandlerResult.Retry());
         }
 
         Console.WriteLine($"Exporting {item.Key}, attempt {item.Attempt}: exported.");
 
         _completed.TrySetResult(item);
 
-        return Task.FromResult(WorkHandlerResultEnum.Completed);
+        return Task.FromResult(WorkHandlerResult.Completed);
     }
 }

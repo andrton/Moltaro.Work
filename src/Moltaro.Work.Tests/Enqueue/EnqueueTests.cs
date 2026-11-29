@@ -186,7 +186,7 @@ public sealed class EnqueueTests : IAsyncDisposable
     public async Task Valid_arguments_reach_the_store_unchanged_and_its_result_is_returned()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-        var dueAt = new DateTimeOffset(2026, 11, 27, 9, 30, 0, TimeSpan.FromHours(1));
+        TimeSpan delay = TimeSpan.FromMinutes(5);
         var stored = new WorkEnqueueResult(WorkEnqueueStatusEnum.Coalesced, 42);
         _store.EnqueueResult = Task.FromResult(stored);
 
@@ -195,7 +195,7 @@ public sealed class EnqueueTests : IAsyncDisposable
             key: "import-7",
             scope: "customer-7",
             payload: "{\"file\":\"7.csv\"}",
-            dueAt: dueAt,
+            delay: delay,
             cancellationToken: cancellationToken);
 
         Assert.Equal(stored, result);
@@ -205,8 +205,7 @@ public sealed class EnqueueTests : IAsyncDisposable
         Assert.Equal("import-7", call.Key);
         Assert.Equal("customer-7", call.Scope);
         Assert.Equal("{\"file\":\"7.csv\"}", call.Payload);
-        Assert.Equal(dueAt, call.DueAt);
-        Assert.Equal(dueAt.Offset, call.DueAt!.Value.Offset);
+        Assert.Equal(delay, call.Delay);
         Assert.Equal(cancellationToken, call.CancellationToken);
     }
 
@@ -219,7 +218,7 @@ public sealed class EnqueueTests : IAsyncDisposable
         Assert.Equal("invoice-7", call.Key);
         Assert.Null(call.Scope);
         Assert.Null(call.Payload);
-        Assert.Null(call.DueAt);
+        Assert.Null(call.Delay);
     }
 
     [Fact]
@@ -235,7 +234,7 @@ public sealed class EnqueueTests : IAsyncDisposable
     [MemberData(nameof(GoodKeys))]
     public async Task A_key_or_a_scope_that_fits_the_rule_reaches_the_store(string value)
     {
-        await _transaction.EnqueueAsync(Imports, key: value, scope: value, cancellationToken: TestContext.Current.CancellationToken);
+        await _transaction.EnqueueAsync(Imports, key: value, scope: value, payload: "", cancellationToken: TestContext.Current.CancellationToken);
 
         EnqueueCall call = Assert.Single(_store.EnqueueCalls);
         Assert.Equal(value, call.Key);

@@ -9,10 +9,10 @@ namespace Moltaro.Work;
 /// <remarks>
 /// <para>
 /// An item is waiting, held, finished or dead. A waiting item may be claimed once its due time is reached; a held item
-/// belongs to the holder of its current claim until its lease ends; a finished run and a dead item are kept for the
-/// queue's retention. Every time is the database's: due times, lease ends and retention are compared with the
-/// database's clock, never with a time of the worker, and no method takes an instant from the caller but the due time
-/// of an enqueue.
+/// belongs to the holder of its current claim until its lease ends; a finished run is kept for the queue's
+/// <see cref="WorkQueue.FinishedRetention"/> and a dead item for its <see cref="WorkQueue.DeadRetention"/>. Every time
+/// is the database's: due times, lease ends and retention are compared with the database's clock, never with a time
+/// of the worker, and no method takes an instant from the caller: an enqueue takes a delay from the database's now.
 /// </para>
 /// <para>
 /// Every method may be called concurrently. The core calls it only with arguments it has checked, so an
@@ -87,24 +87,30 @@ public interface IWorkStore
     /// <param name="queue">The queue of the item.</param>
     /// <param name="key">The key of the item, or <see langword="null"/> for a log or run item without one.</param>
     /// <param name="scope">The scope of the item, or <see langword="null"/>.</param>
-    /// <param name="payload">The payload of a log or run item, stored as text, or <see langword="null"/>.</param>
-    /// <param name="dueAt">
-    /// The earliest time the item may be claimed; <see langword="null"/>, or an instant the database's clock has
-    /// passed, means its now. It is stored in UTC to the microsecond, truncated.
+    /// <param name="payload">
+    /// The payload of a log or run item, stored as text, never <see langword="null"/> for one;
+    /// <see langword="null"/> for a coalescing item.
+    /// </param>
+    /// <param name="delay">
+    /// How long after the database's now the item may first be claimed; <see langword="null"/> or zero means at once.
+    /// The core passes zero to 3650 days. The due time, the database's now plus the delay, is stored in UTC to the
+    /// microsecond, truncated.
     /// </param>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
     /// <returns>
     /// <see cref="WorkEnqueueStatusEnum.Added"/> with the id of the item that became waiting: a new item, or a dead
-    /// coalescing item revived. <see cref="WorkEnqueueStatusEnum.Coalesced"/> with the id of the waiting or held item
-    /// that absorbed the enqueue.
+    /// coalescing item revived. <see cref="WorkEnqueueStatusEnum.Coalesced"/> with the id of the waiting or held
+    /// coalescing item that absorbed the enqueue. <see cref="WorkEnqueueStatusEnum.KeyActive"/> with the id of the
+    /// active log or run item that has the key.
     /// </returns>
     /// <remarks>
     /// <para>
-    /// Without a key, or when no item of the queue holds the key, it adds a waiting item due at the later of
-    /// <paramref name="dueAt"/> and the database's now. For a coalescing item of that key: while it waits, its due
-    /// time becomes the earlier of the two, unless it waits for a retry; while it is held, its mark to run again takes
-    /// the earlier of the two; while it is dead, it is waiting again with that due time and its attempts at zero. For
-    /// a log or run item whose key an active item has, it writes nothing.
+    /// Without a key, or when no item of the queue holds the key, it adds a waiting item due at the database's now
+    /// plus <paramref name="delay"/>. For a coalescing item of that key: while it waits, its due time becomes the
+    /// earlier of its due time and now plus the delay, unless it waits for a retry; while it is held, its mark to run
+    /// again takes the earlier of the mark and now plus the delay; while it is dead, it is waiting again, due at now
+    /// plus the delay, with its attempts at zero. For a log or run item whose key an active item has, it writes
+    /// nothing, and the payload of this enqueue is dropped.
     /// </para>
     /// <para>
     /// It neither catches nor retries a database error: the driver's <see cref="DbException"/> reaches the caller
@@ -121,7 +127,7 @@ public interface IWorkStore
         string? key,
         string? scope,
         string? payload,
-        DateTimeOffset? dueAt,
+        TimeSpan? delay,
         CancellationToken cancellationToken);
 
     /// <summary>
@@ -165,7 +171,7 @@ public interface IWorkStore
     /// <remarks>
     /// A coalescing item is deleted, or, when an enqueue marked it to run again while it was held, is waiting again at
     /// the mark's due time with its attempts at zero. A log item is deleted. A run is finished and kept for the queue's
-    /// retention, and no longer holds its key.
+    /// <see cref="WorkQueue.FinishedRetention"/>, and no longer holds its key.
     /// </remarks>
     Task<bool> CompleteAsync(WorkClaim claim, CancellationToken cancellationToken);
 
@@ -197,9 +203,10 @@ public interface IWorkStore
     /// claim's fence, and nothing was written.
     /// </returns>
     /// <remarks>
-    /// A dead item is kept for the queue's retention; a dead log or run item no longer holds its key. A coalescing item
-    /// that an enqueue marked to run again while it was held is revived at once, as an enqueue of a dead item does: it
-    /// is waiting at the mark's due time, with its attempts at zero and the reason kept.
+    /// A dead item is kept for the queue's <see cref="WorkQueue.DeadRetention"/>; a dead log or run item no longer holds
+    /// its key. A coalescing item that an enqueue marked to run again while it was held is revived at once, as an
+    /// enqueue of a dead item does: it is waiting at the mark's due time, with its attempts at zero and the reason
+    /// kept.
     /// </remarks>
     Task<bool> GiveUpAsync(WorkClaim claim, string reason, CancellationToken cancellationToken);
 
@@ -243,6 +250,10 @@ public interface IWorkStore
     /// <param name="queue">The queue.</param>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
     /// <returns>The durations, as <see cref="WorkNextDue"/> describes them.</returns>
+    /// <remarks>
+    /// The next item to delete is the finished run whose <see cref="WorkQueue.FinishedRetention"/>, or the dead item
+    /// whose <see cref="WorkQueue.DeadRetention"/>, ends first.
+    /// </remarks>
     Task<WorkNextDue> GetNextDueAsync(WorkQueue queue, CancellationToken cancellationToken);
 
     /// <summary>
@@ -253,8 +264,9 @@ public interface IWorkStore
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
     /// <returns>The number of items deleted.</returns>
     /// <remarks>
-    /// An item is expired when it is finished or dead and ended longer ago than the queue's retention, by the
-    /// database's clock. No item that waits or is held is ever deleted.
+    /// An item is expired when it is finished and ended longer ago than the queue's
+    /// <see cref="WorkQueue.FinishedRetention"/>, or dead and ended longer ago than its
+    /// <see cref="WorkQueue.DeadRetention"/>, by the database's clock. No item that waits or is held is ever deleted.
     /// </remarks>
     Task<int> DeleteExpiredAsync(WorkQueue queue, int count, CancellationToken cancellationToken);
 }
