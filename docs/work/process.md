@@ -131,7 +131,8 @@ woken through Moltaro.Signals. The sprints that harden and widen that path come 
 - the other providers.
 
 **A design document covers what its sprint builds.** `docs/storage.md` says what the
-provider contract and the schemas are; a brief names the types its tests address. The
+provider contract is and what the schemas, which the providers' scripts hold, mean; a brief
+names the types its tests address. The
 behavior of a later sprint is written in the brief of that sprint and proven by its tests,
 not described ahead in prose.
 

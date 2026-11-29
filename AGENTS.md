@@ -323,7 +323,8 @@ dotnet format --verify-no-changes
 - **When behavior changes, update the document that owns it in the same change**, and the
   explanations that describe it, both forms:
   - the concept for semantics and decisions;
-  - `docs/storage.md` for the provider contract and the schemas;
+  - the providers' scripts for the schemas, and `docs/storage.md` for the provider contract
+    and what the schemas mean;
   - `README.md` for status and use.
 - **When a larger block of work is finished** — a sprint, an epic, a change of the public
   contract — compare `README.md`, the concept, `docs/storage.md` and the explanations with
