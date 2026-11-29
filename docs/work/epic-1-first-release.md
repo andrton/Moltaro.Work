@@ -3,7 +3,7 @@
 **Status:** approved by the owner on 27 November 2026, with the contract of Stage 1; Stage 1,
 S1 to S4B, done and approved by the owner with its samples on 29 November 2026; the contract
 of Stage 2, written with the owner's decisions of that day, reviewed and approved by the
-owner on 29 November 2026; S5 next.
+owner on 29 November 2026; S5 done; S6 next.
 
 ## Standing permission
 
@@ -588,7 +588,7 @@ sprint.
 | S4 | The hosting contract and the samples | Full | Done, in three review rounds |
 | S4A | The commit and the schema, after the owner's reading of samples 01 and 02 | Full | Done, in two review rounds |
 | S4B | The API review: outcomes, results, timeouts, keys and samples | Full | Done, in two review rounds |
-| S5 | Coalescing enqueue, the wake and the schema, on PostgreSQL | Full | Not started |
+| S5 | Coalescing enqueue, the wake and the schema, on PostgreSQL | Full | Done, in two review rounds |
 | S6 | Claim, lease, heartbeat and fenced completion | Full | Not started |
 | S7 | The worker and its hosting | Full | Not started |
 | S8 | Merged into S7 | — | — |
