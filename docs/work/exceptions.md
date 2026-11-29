@@ -64,7 +64,7 @@ An entry is a table:
 | **Departure** | The shared cases of `src/Moltaro.Work.TestSupport/Conformance` that S5 to S12 un-skip begin with `Assert.SkipUnless(StoreImplemented, SkipReason.NotImplemented)` of `ConformanceDatabase`, so that a provider whose store is not implemented yet skips them at run time |
 | **Why** | One case, written once and run by all three providers, is implemented on PostgreSQL before SQL Server and MySQL; a `[Fact(Skip = ...)]` would hold it on all three |
 | **Kept small by** | One property and the one shared reason, only in the shared cases; a case that runs on all three does not call it |
-| **Approved** | Proposed by the coordinator on 29 November 2026, after round 1 of the review of the contract of Stage 2; the owner approves it with that contract |
+| **Approved** | Proposed by the coordinator on 29 November 2026, after round 1 of the review of the contract of Stage 2; approved by the owner with that contract the same day |
 | **Since** | Epic 1, S5 |
 | **Until** | Epic 1, S15, which removes the property and its calls |
 

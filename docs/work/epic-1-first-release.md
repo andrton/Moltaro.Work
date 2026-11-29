@@ -2,8 +2,8 @@
 
 **Status:** approved by the owner on 27 November 2026, with the contract of Stage 1; Stage 1,
 S1 to S4B, done and approved by the owner with its samples on 29 November 2026; the contract
-of Stage 2, written with the owner's decisions of that day, waits for its review and the
-owner's approval.
+of Stage 2, written with the owner's decisions of that day, reviewed and approved by the
+owner on 29 November 2026; S5 next.
 
 ## Standing permission
 
@@ -1157,8 +1157,9 @@ Opus 5.5, `xhigh` · **Needs:** S4A and the owner's acceptance of the API review
 
 ## Stage 2: the thinnest path on PostgreSQL
 
-Its contract is written out below, with the owner's decisions of 29 November 2026. Its public
-changes, `WorkClaimResult` (S6) and sentences of documentation (S6, S7), are listed under
+Its contract is written out below, with the owner's decisions of 29 November 2026, and was
+approved by the owner that day. Its public changes, `WorkClaimResult` and `WorkHeartbeatResult`
+(S6) and sentences of documentation (S6, S7), are listed under
 [Changes of the contract](#changes-of-the-contract).
 
 ### S5 · Coalescing enqueue, the wake and the schema, on PostgreSQL
