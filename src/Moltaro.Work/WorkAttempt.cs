@@ -23,8 +23,9 @@ internal sealed class WorkAttempt
     // lost; a renewal moves it.
     private readonly ITimer _leaseTimer;
 
-    // Guards the fields below, which the loop, the lease timer and the end of RunAsync reach, so that the token is never
-    // cancelled after RunAsync disposed it.
+    // Guards the fields below, which the loop, the lease timer and the end of RunAsync reach. The token is cancelled and
+    // the lease timer changed only under it, after a check of _ended, so that neither follows the _ended that RunAsync
+    // sets before it disposes them. The clock is read before it is taken.
     private readonly Lock _lock = new();
 
     private DateTimeOffset _renewalSentAt;
@@ -44,7 +45,7 @@ internal sealed class WorkAttempt
         _leaseTimer = worker.Client.TimeProvider.CreateTimer(
             static state => ((WorkAttempt)state!).CheckLease(),
             this,
-            LeaseTimerDelay(claimSentAt),
+            LeaseTimerDelay(claimSentAt, worker.Client.TimeProvider.GetUtcNow()),
             Timeout.InfiniteTimeSpan);
     }
 
@@ -78,6 +79,8 @@ internal sealed class WorkAttempt
     // A heartbeat sent at sentAt renewed the lease, whose end moves with it.
     public void Renewed(DateTimeOffset sentAt)
     {
+        DateTimeOffset now = _worker.Client.TimeProvider.GetUtcNow();
+
         lock (_lock)
         {
             if (_ended || _leaseLost)
@@ -86,9 +89,8 @@ internal sealed class WorkAttempt
             }
 
             _renewalSentAt = sentAt;
+            _leaseTimer.Change(LeaseTimerDelay(sentAt, now), Timeout.InfiniteTimeSpan);
         }
-
-        _leaseTimer.Change(LeaseTimerDelay(sentAt), Timeout.InfiniteTimeSpan);
     }
 
     // Cancels the handler's token; the lease is renewed no more. The handler's callbacks run on the thread pool, not on
@@ -157,7 +159,6 @@ internal sealed class WorkAttempt
     private void CheckLease()
     {
         DateTimeOffset now = _worker.Client.TimeProvider.GetUtcNow();
-        DateTimeOffset renewalSentAt;
 
         lock (_lock)
         {
@@ -166,22 +167,21 @@ internal sealed class WorkAttempt
                 return;
             }
 
-            renewalSentAt = _renewalSentAt;
-        }
-
-        if (LeasePolicy.IsLost(now, renewalSentAt, _worker.LeaseDuration))
-        {
-            LoseLease();
-        }
-        else
-        {
-            // A timer that fired early, at the longest timer of TimeProvider, or for a renewal that has moved since.
-            _leaseTimer.Change(LeaseTimerDelay(renewalSentAt), Timeout.InfiniteTimeSpan);
+            if (LeasePolicy.IsLost(now, _renewalSentAt, _worker.LeaseDuration))
+            {
+                _leaseLost = true;
+                _ = _handlerToken.CancelAsync();
+            }
+            else
+            {
+                // A timer that fired early, at the longest timer of TimeProvider, or for a renewal that has moved since.
+                _leaseTimer.Change(LeaseTimerDelay(_renewalSentAt, now), Timeout.InfiniteTimeSpan);
+            }
         }
     }
 
-    private TimeSpan LeaseTimerDelay(DateTimeOffset renewalSentAt)
+    private TimeSpan LeaseTimerDelay(DateTimeOffset renewalSentAt, DateTimeOffset now)
     {
-        return TimerDelay.Until(renewalSentAt + _worker.LeaseDuration, _worker.Client.TimeProvider.GetUtcNow());
+        return TimerDelay.Until(renewalSentAt + _worker.LeaseDuration, now);
     }
 }

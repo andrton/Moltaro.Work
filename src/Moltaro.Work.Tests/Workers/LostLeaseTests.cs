@@ -43,7 +43,7 @@ public sealed class LostLeaseTests
     }
 
     // The lease ends between two tries of the failing heartbeat, which come 7 seconds apart after the first at 10: at 17,
-    // at 24, and then at the lease's end, where it ends too.
+    // at 24 and at 31, after the lease's end at 30.
     [Fact]
     public async Task A_handler_whose_heartbeats_fail_has_its_token_cancelled_at_the_lease_end_between_two_tries()
     {
@@ -69,9 +69,9 @@ public sealed class LostLeaseTests
             clock.Advance(tryAt - clock.GetUtcNow());
         }
 
-        // The next try and the lease timer, both at the lease's end.
+        // The try at 24 was handled once the one at 31 is armed.
         DateTimeOffset leaseEnd = start + options.LeaseDuration;
-        await clock.WaitForTimersAsync(2, leaseEnd, cancellationToken);
+        await clock.WaitForTimersAsync(1, start + TimeSpan.FromSeconds(31), cancellationToken);
         clock.Advance(leaseEnd - TimeSpan.FromTicks(1) - clock.GetUtcNow());
         Assert.False(token.IsCancellationRequested);
 
@@ -181,7 +181,8 @@ public sealed class LostLeaseTests
     }
 
     // The heartbeat at 10 waits for a connection that does not come. It ends at the lease's end, where the lease timer
-    // cancels the handler, so the loop goes on: it reports the heartbeat's failure, and then the attempt's end.
+    // cancels the handler; that end is no failure, so the loop goes on without reporting one, and reports the attempt's
+    // end.
     [Fact]
     public async Task A_heartbeat_that_hangs_ends_at_the_lease_end_and_the_worker_goes_on()
     {
@@ -195,9 +196,9 @@ public sealed class LostLeaseTests
         var handler = new CancellableHandler();
         var options = new WorkWorkerOptions();
         var worker = new WorkWorker(new WorkClient(store, signals, clock), Balances, handler, options);
-        var failed = new TaskCompletionSource<Exception>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int failures = 0;
         var ended = new TaskCompletionSource<WorkAttemptEndedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
-        worker.Failed += (_, failure) => failed.TrySetResult(failure.Exception);
+        worker.Failed += (_, _) => Interlocked.Increment(ref failures);
         worker.AttemptEnded += (_, attempt) => ended.TrySetResult(attempt);
         using var stop = new CancellationTokenSource();
 
@@ -210,15 +211,112 @@ public sealed class LostLeaseTests
         await clock.WaitForTimersAsync(2, start + options.LeaseDuration, cancellationToken);
         clock.Advance(options.LeaseDuration - options.HeartbeatInterval);
 
-        Assert.IsAssignableFrom<OperationCanceledException>(await failed.Task.WaitAsync(cancellationToken));
         Assert.Equal(WorkAttemptOutcomeEnum.Completed, (await ended.Task.WaitAsync(cancellationToken)).Outcome);
         Assert.True(token.IsCancellationRequested);
+        Assert.Equal(0, Volatile.Read(ref failures));
         await stop.CancelAsync();
         await run.WaitAsync(cancellationToken);
     }
 
-    // Moves the clock five seconds at a time, each time once the worker has armed its next heartbeat, and checks that the
-    // token is cancelled only when the lease's end is reached.
+    // One heartbeat fails, with a failure delay far above the lease. It is tried again after the heartbeat interval, at
+    // 20, which renews the lease before its end at 30, so the lease is kept at that end.
+    [Fact]
+    public async Task A_heartbeat_that_failed_once_is_tried_again_after_the_heartbeat_interval_and_the_lease_is_kept()
+    {
+        using CancellationTokenSource deadline = StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        var store = new HandOutWorkStore();
+        store.HandOut(Balances, itemId: 7);
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        var handler = new CancellableHandler();
+        var options = new WorkWorkerOptions { FailureDelay = TimeSpan.FromHours(1) };
+        var worker = new WorkWorker(new WorkClient(store, signals, clock), Balances, handler, options);
+        var failed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        worker.Failed += (_, _) => failed.TrySetResult();
+        using var stop = new CancellationTokenSource();
+
+        Task run = worker.RunAsync(stop.Token);
+        CancellationToken token = await handler.StartedAsync(7, cancellationToken);
+
+        await clock.WaitForTimersAsync(1, start + TimeSpan.FromSeconds(10), cancellationToken);
+        store.HeartbeatException = new UnreachableDatabaseException();
+        clock.Advance(TimeSpan.FromSeconds(10));
+        await failed.Task.WaitAsync(cancellationToken);
+        store.HeartbeatException = null;
+
+        // The try at 20 renews the lease, whose timer moves from 30 to 50.
+        await clock.WaitForTimersAsync(1, start + TimeSpan.FromSeconds(20), cancellationToken);
+        clock.Advance(TimeSpan.FromSeconds(10));
+        await clock.WaitForTimersAsync(1, start + TimeSpan.FromSeconds(50), cancellationToken);
+
+        // At the first lease's end, where a lease timer not moved would fire; the heartbeat at 30 was handled once the
+        // one at 40 is armed.
+        clock.Advance(TimeSpan.FromSeconds(10));
+        await clock.WaitForTimersAsync(1, start + TimeSpan.FromSeconds(40), cancellationToken);
+        Assert.False(token.IsCancellationRequested);
+
+        await stop.CancelAsync();
+        await run.WaitAsync(cancellationToken);
+    }
+
+    // Two lanes, claimed 5 seconds apart; the heartbeats renew the first and skip the second, whose row another
+    // transaction locks. The heartbeat at 30 waits, as one that waits for a lock or a connection does, until its
+    // deadline, the end of the second's lease at 35. That end is no failure: the next heartbeat goes at once, without the
+    // second, and renews the first.
+    [Fact]
+    public async Task A_lease_that_ends_during_a_heartbeat_is_no_failure_and_the_next_heartbeat_renews_the_other_lease_at_once()
+    {
+        using CancellationTokenSource deadline = StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        var store = new HandOutWorkStore();
+        store.HandOut(Balances, itemId: 7);
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        var handler = new CancellableHandler();
+        var options = new WorkWorkerOptions { Lanes = 2 };
+        var worker = new WorkWorker(new WorkClient(store, signals, clock), Balances, handler, options);
+        int failures = 0;
+        worker.Failed += (_, _) => Interlocked.Increment(ref failures);
+        using var stop = new CancellationTokenSource();
+
+        Task run = worker.RunAsync(stop.Token);
+        CancellationToken first = await handler.StartedAsync(7, cancellationToken);
+        await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
+        clock.Advance(TimeSpan.FromSeconds(5));
+        store.HandOut(Balances, itemId: 8);
+        store.Lock(8);
+        await signals.SetAsync("moltaro.work.balances", cancellationToken);
+        await handler.StartedAsync(8, cancellationToken);
+
+        foreach (int seconds in new[] { 10, 20, 30 })
+        {
+            DateTimeOffset heartbeatAt = start + TimeSpan.FromSeconds(seconds);
+            await clock.WaitForTimersAsync(1, heartbeatAt, cancellationToken);
+            store.HeartbeatHangs = seconds == 30;
+            clock.Advance(heartbeatAt - clock.GetUtcNow());
+        }
+
+        // The heartbeat at 30 waits: its deadline and the second's lease timer, both at 35.
+        await clock.WaitForTimersAsync(2, start + TimeSpan.FromSeconds(35), cancellationToken);
+        store.HeartbeatHangs = false;
+        clock.Advance(TimeSpan.FromSeconds(5));
+
+        // The next heartbeat went at 35 and renewed the first, whose lease timer moves to 65.
+        await clock.WaitForTimersAsync(1, start + TimeSpan.FromSeconds(65), cancellationToken);
+        await handler.CancelledAsync(8, cancellationToken);
+        Assert.False(first.IsCancellationRequested);
+        Assert.Equal(0, Volatile.Read(ref failures));
+
+        await stop.CancelAsync();
+        await run.WaitAsync(cancellationToken);
+    }
+
+    // Moves the clock five seconds at a time and checks that the token is cancelled only when the lease's end is
+    // reached. Each step waits until a timer of the worker is armed by that end, which the attempt's lease timer always
+    // is, so the steps do not wait for the heartbeats.
     private static async Task AssertCancelledOnceTheLeaseCountsAsLostAsync(HandOutWorkStore store)
     {
         using CancellationTokenSource deadline = StartDeadline();

@@ -20,7 +20,8 @@ internal sealed class WorkLanes
     // When the last heartbeat began, by the client's clock, whether it sent a statement or not; null before the first.
     private DateTimeOffset? _lastHeartbeatAt;
 
-    // When a failed heartbeat is tried again; null while the last one did not fail.
+    // When the next heartbeat goes after one that did not renew: after a failure, or at once after one that the end of
+    // a lease ended; null otherwise, and once no attempt runs.
     private DateTimeOffset? _heartbeatRetryAt;
 
     public WorkLanes(WorkWorker worker, CancellationToken stoppingToken)
@@ -35,8 +36,9 @@ internal sealed class WorkLanes
     // When the next heartbeat is due, by the client's clock; null while no attempt runs. It is HeartbeatInterval after
     // the earliest renewal of the running attempts, or after the last heartbeat when that began later, so that an
     // attempt claimed between heartbeats is renewed in time and one that a heartbeat skipped does not make the next one
-    // due at once. After a failed heartbeat it is FailureDelay later, or the earliest end of a lease it renews when that
-    // comes first.
+    // due at once. After a failed heartbeat it is FailureDelay or HeartbeatInterval later, whichever is shorter, so that
+    // with an interval below half of the lease the next try comes before the end of a lease it renews; after a heartbeat
+    // that the end of a lease ended, it is at once.
     public DateTimeOffset? NextHeartbeatAt
     {
         get
@@ -82,6 +84,11 @@ internal sealed class WorkLanes
         _running.Remove(ended);
         _firstEnd = _running.Count > 0 ? Task.WhenAny(_running.Keys) : null;
 
+        if (_running.Count == 0)
+        {
+            _heartbeatRetryAt = null;
+        }
+
         if (ended.IsCanceled)
         {
             return null;
@@ -93,7 +100,8 @@ internal sealed class WorkLanes
     // One HeartbeatAsync for the attempts still renewed; cancels the handler of each that the fence refused; one neither
     // renewed nor refused keeps its last renewal, and its own lease timer cancels its handler once LeasePolicy counts the
     // lease as lost. The heartbeat ends at the earliest end of a lease it renews, so that one that waits for a connection
-    // or a lock does not hold the loop past it. The store's exception propagates.
+    // or a lock does not hold the loop past it; that end is no failure, and the next heartbeat goes at once, without
+    // the lease that ended. The store's exception propagates.
     public async Task HeartbeatAsync(CancellationToken cancellationToken)
     {
         TimeProvider clock = _worker.Client.TimeProvider;
@@ -113,12 +121,11 @@ internal sealed class WorkLanes
         }
 
         DateTimeOffset leaseEnd = renewing.Values.Min(attempt => attempt.RenewalSentAt) + _worker.LeaseDuration;
+        using var expiry = new CancellationTokenSource(TimerDelay.Until(leaseEnd, sentAt), clock);
+        using var heartbeatToken = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, expiry.Token);
 
         try
         {
-            using var expiry = new CancellationTokenSource(TimerDelay.Until(leaseEnd, sentAt), clock);
-            using var heartbeatToken = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, expiry.Token);
-
             WorkHeartbeatResult heartbeat = await _worker.Client.Store
                 .HeartbeatAsync([.. renewing.Keys], _worker.LeaseDuration, heartbeatToken.Token)
                 .ConfigureAwait(false);
@@ -133,12 +140,14 @@ internal sealed class WorkLanes
                 renewing[refused].LoseLease();
             }
         }
+        catch (OperationCanceledException) when (expiry.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            _heartbeatRetryAt = clock.GetUtcNow();
+        }
         catch (Exception)
         {
-            // The earliest lease end, unless it has passed meanwhile, as when it ended the heartbeat.
-            DateTimeOffset now = clock.GetUtcNow();
-            DateTimeOffset retryAt = now + _worker.FailureDelay;
-            _heartbeatRetryAt = leaseEnd > now && leaseEnd < retryAt ? leaseEnd : retryAt;
+            TimeSpan delay = _worker.FailureDelay < _worker.HeartbeatInterval ? _worker.FailureDelay : _worker.HeartbeatInterval;
+            _heartbeatRetryAt = clock.GetUtcNow() + delay;
 
             throw;
         }

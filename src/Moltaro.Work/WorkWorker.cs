@@ -154,10 +154,11 @@ public sealed class WorkWorker
     internal int RetentionBatchSize { get; }
 
     /// <summary>
-    /// Raised once for every statement of the worker that failed: a check of the database, a claim, a look or a
-    /// heartbeat, which the worker tries again after <see cref="WorkWorkerOptions.FailureDelay"/>; a write of an
-    /// outcome, which leaves its item to its lease; or a set of the queue's key that hands the signal on, which is not
-    /// tried again, because the idle bound covers it.
+    /// Raised once for every statement of the worker that failed: a check of the database, a claim or a look, which the
+    /// worker tries again after <see cref="WorkWorkerOptions.FailureDelay"/>; a heartbeat, which it tries again after
+    /// <see cref="WorkWorkerOptions.FailureDelay"/> or <see cref="WorkWorkerOptions.HeartbeatInterval"/>, whichever is
+    /// shorter; a write of an outcome, which leaves its item to its lease; or a set of the queue's key that hands the
+    /// signal on, which is not tried again, because the idle bound covers it.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -234,9 +235,13 @@ public sealed class WorkWorker
     /// heartbeat of the attempt, and once <see cref="WorkWorkerOptions.LeaseDuration"/> has passed, by the client's
     /// clock, since the last renewal of the attempt's lease was sent. Each attempt watches its lease with a timer of its
     /// own, so a worker that a slow subscriber, a slow statement or a failing database holds up still cancels the token
-    /// at the lease's end, when another worker may claim the item. Each heartbeat ends at the earliest end of a lease it
-    /// renews, and the next one is due a heartbeat interval after the earliest renewal of the running attempts, or
-    /// after the last heartbeat when that came later.
+    /// at the lease's end, when another worker may claim the item. A system timer can fire a few milliseconds late, so
+    /// another worker may already hold the item when the token is cancelled, and the fence then refuses this holder's
+    /// write. Each heartbeat ends at the earliest end of a lease it renews; that end is no failure, and the next
+    /// heartbeat goes at once, without the lease that ended. Otherwise the next one is due a heartbeat interval after the
+    /// earliest renewal of the running attempts, or after the last heartbeat when that came later, and one that failed
+    /// is tried again after <see cref="WorkWorkerOptions.FailureDelay"/> or
+    /// <see cref="WorkWorkerOptions.HeartbeatInterval"/>, whichever is shorter.
     /// </para>
     /// <para>
     /// Between passes it waits for its queue's signal, or until the earliest time the database says something is

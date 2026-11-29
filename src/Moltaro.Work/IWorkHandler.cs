@@ -36,7 +36,9 @@ public interface IWorkHandler
     /// Cancelled when the worker's stop begins, at the attempt's timeout, <see cref="WorkWorkerOptions.AttemptTimeout"/>,
     /// and when the lease of this attempt is lost: when the fence refuses its heartbeat, or once
     /// <see cref="WorkWorkerOptions.LeaseDuration"/> has passed, by the worker's clock, since the last renewal of the
-    /// lease was sent, whatever else the worker is doing then. After a stop began, an attempt that ends with anything
+    /// lease was sent, whatever else the worker is doing then. The token is cancelled when the lease's end is reached
+    /// by the worker's clock; a system timer can fire a few milliseconds late, so another worker may already hold the
+    /// item, and the fence then refuses this holder's write. After a stop began, an attempt that ends with anything
     /// but <see cref="WorkHandlerResult.Completed"/> is released: the item is waiting again at once, with the attempts
     /// it had before this claim; until the worker writes that release, the "Not implemented yet" remarks of
     /// <see cref="WorkWorker.RunAsync"/> apply. What becomes of an attempt after its timeout, the remarks of

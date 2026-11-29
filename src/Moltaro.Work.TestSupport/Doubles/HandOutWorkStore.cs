@@ -136,7 +136,8 @@ public sealed class HandOutWorkStore : IWorkStore
 
         if (HeartbeatHangs)
         {
-            return HangAsync(cancellationToken);
+            // A task that nothing completes: it ends only when its token is cancelled.
+            return new TaskCompletionSource<WorkHeartbeatResult>().Task.WaitAsync(cancellationToken);
         }
 
         WorkHeartbeatResult result;
@@ -206,13 +207,5 @@ public sealed class HandOutWorkStore : IWorkStore
     public Task<int> DeleteExpiredAsync(WorkQueue queue, int count, CancellationToken cancellationToken)
     {
         return Task.FromResult(0);
-    }
-
-    // A heartbeat that ends only when its token is cancelled, then cancelled.
-    private static async Task<WorkHeartbeatResult> HangAsync(CancellationToken cancellationToken)
-    {
-        await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
-
-        throw new OperationCanceledException(cancellationToken);
     }
 }
