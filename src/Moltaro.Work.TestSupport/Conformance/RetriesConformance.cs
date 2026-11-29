@@ -4,7 +4,8 @@ namespace Moltaro.Work.TestSupport.Conformance;
 
 // Retries, dead items and requeue (rules 7 and 8 of concept section 3): a retried item is due again after its delay, a
 // given-up item is dead until a requeue, and that state lives in the item, not in a store; the worker reports a retry,
-// a give-up and a release of each attempt, and an attempt that outlived its timeout is a failure.
+// a give-up and a release of each attempt, a failure after an attempt's timeout is recorded as the timeout, and a
+// handler that outlives its lease loses the item.
 public abstract class RetriesConformance
 {
     private readonly ConformanceDatabase _database;
@@ -101,9 +102,9 @@ public abstract class RetriesConformance
         Assert.Equal(1, next.Item.Attempt);
     }
 
-    // The handler ends when its token is cancelled at the timeout, and then claims success.
+    // The handler ends with a throw when its token is cancelled at the timeout.
     [Fact(Skip = SkipReason.NotImplemented)]
-    public async Task At_its_attempt_timeout_the_handler_is_cancelled_and_the_attempt_is_retried_whatever_it_returned()
+    public async Task A_handler_that_throws_after_its_attempt_timeout_is_retried_as_a_timeout()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -111,12 +112,7 @@ public abstract class RetriesConformance
         await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
         var handler = new DelegateHandler(async (_, token) =>
         {
-            var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-            using (token.Register(() => cancelled.TrySetResult()))
-            {
-                await cancelled.Task;
-            }
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
 
             return WorkHandlerResult.Completed;
         });
@@ -129,6 +125,53 @@ public abstract class RetriesConformance
         Assert.Contains(nameof(WorkWorkerOptions.AttemptTimeout), ended.Reason, StringComparison.Ordinal);
         TimeoutException timeout = Assert.IsType<TimeoutException>(ended.Exception);
         Assert.Contains(nameof(WorkWorkerOptions.AttemptTimeout), timeout.Message, StringComparison.Ordinal);
+    }
+
+    // The attempt timeout is far shorter than the lease, and the handler goes on after its token was cancelled.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task A_handler_that_ignores_its_token_after_the_attempt_timeout_loses_the_item_to_the_next_claim()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        var timedOut = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<WorkHandlerResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new DelegateHandler((_, token) =>
+        {
+            token.Register(() => timedOut.TrySetResult());
+
+            return release.Task;
+        });
+        var options = new WorkWorkerOptions
+        {
+            LeaseDuration = ConformanceDatabase.Lease,
+            AttemptTimeout = TimeSpan.FromMilliseconds(1),
+        };
+
+        await using var worker = ConformanceWorker.Start(store, queue, handler, options);
+        await timedOut.Task.WaitAsync(cancellationToken);
+
+        // No heartbeat renews the lease after the timeout: once it ended by the database's clock, the next claim takes
+        // the item, and that is an attempt.
+        await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
+        IWorkStore other = _database.CreateStore();
+        WorkClaim next;
+
+        try
+        {
+            next = Assert.Single(await other.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        }
+        finally
+        {
+            // The handler ends also when the claim's assertion failed, so that the stop does not wait for it for ever.
+            release.TrySetResult(WorkHandlerResult.Completed);
+        }
+
+        WorkAttemptEndedEventArgs ended = await worker.NextAttemptEndedAsync(cancellationToken);
+
+        Assert.Equal(2, next.Item.Attempt);
+        Assert.Equal(WorkAttemptOutcomeEnum.Refused, ended.Outcome);
     }
 
     [Fact(Skip = SkipReason.NotImplemented)]

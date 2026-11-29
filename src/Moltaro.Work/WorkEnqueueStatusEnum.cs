@@ -19,8 +19,8 @@ public enum WorkEnqueueStatusEnum
 
     /// <summary>
     /// A log or run item with the same key is active: waiting or held. Nothing was written, and the payload of this
-    /// enqueue was dropped. The result's <see cref="WorkEnqueueResult.ItemId"/> is the id of the active item. Once that
-    /// item finished or is dead, the key is free again.
+    /// enqueue was dropped. The result's <see cref="WorkEnqueueResult.ItemId"/> is the id of the active item. Once a
+    /// log item is deleted or dead, or a run is finished or dead, its key is free again.
     /// </summary>
     KeyActive = 3,
 }

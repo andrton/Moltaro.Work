@@ -13,8 +13,8 @@ INSERT INTO moltaro_work_schema (version) VALUES (1);
 -- state: 1 waiting, 2 held, 3 finished, 4 dead.
 -- MySQL has no partial index. The unique index over the nullable active_key admits any number of NULL, so it is one
 -- item per active key, the one mechanism of coalescing and of the keys of logs and runs. The waiting, held and ended
--- indexes lead with state, so that in the ended one the finished and the dead items each have a range of their own,
--- under the retention of their state.
+-- indexes begin with queue and then state, so that in the ended one the finished and the dead items each have a range
+-- of their own, under the retention of their state; without a partial index it is updated on every change of state.
 CREATE TABLE moltaro_work_item (
     id           bigint       NOT NULL AUTO_INCREMENT,
     queue        varchar(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,

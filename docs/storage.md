@@ -21,8 +21,8 @@ concurrently.
   store's own, at the isolation the provider names.
 - **Time.** Every time is the database's. Due times, lease ends and retention are compared with the
   database's clock, and no operation takes an instant from the caller. An enqueue takes a delay,
-  counted from the database's now, where `null` or zero means at once; "now plus the delay" below is
-  its due time.
+  counted from the database's now, where `null` or zero means at once; "now plus the enqueue's delay"
+  below is the due time it asks for. A retry takes a delay too, the backoff of its attempt.
 - **The fence.** A fenced write — heartbeat, complete, retry, give up, release — applies only to an
   item that is held with the claim's fence: held, and its fence is the one the claim was given.
   Otherwise it writes nothing and reports the refusal: `false`, or the claim among those
@@ -35,15 +35,15 @@ What each operation does to an item, all times by the database's clock:
 
 | Operation | Applies to | Effect |
 | --- | --- | --- |
-| Enqueue | No row with that active key | A waiting row; `due_at` now plus the delay |
-| | Coalescing, waiting | `due_at` the earlier of `due_at` and now plus the delay, unless it waits for a retry (attempts above zero) |
-| | Coalescing, held | `again_due_at` the earlier of `again_due_at` and now plus the delay |
-| | Coalescing, dead | Waiting, `due_at` now plus the delay, `attempts` 0, the reason kept |
+| Enqueue | No row with that active key | A waiting row; `due_at` now plus the enqueue's delay |
+| | Coalescing, waiting | `due_at` the earlier of `due_at` and now plus the enqueue's delay, unless it waits for a retry (attempts above zero) |
+| | Coalescing, held | `again_due_at` the earlier of `again_due_at` and now plus the enqueue's delay |
+| | Coalescing, dead | Waiting, `due_at` now plus the enqueue's delay, `attempts` 0, the reason kept |
 | | Log or run, active key | Nothing, and the payload is dropped; `KeyActive` |
 | Claim | Waiting with `due_at` reached, or held with `lease_until` reached | Held; `fence` and `attempts` plus one; `lease_until` now plus the lease; `claimed_at` now; at most one item per scope, with its scope row |
 | Heartbeat | Held, with the claim's fence | `lease_until` now plus the lease |
 | Complete | Held, with the claim's fence | Coalescing: deleted, or waiting at `again_due_at` with `attempts` 0; log: deleted; run: finished |
-| Retry | Held, with the claim's fence | Waiting at now plus the delay, with the reason |
+| Retry | Held, with the claim's fence | Waiting at now plus the retry's delay, the backoff, with the reason |
 | Give up | Held, with the claim's fence | Dead with the reason; a coalescing item with a mark is revived at once, as by an enqueue: waiting at `again_due_at`, `attempts` 0, the reason kept |
 | Release | Held, with the claim's fence | Waiting at now, with the attempts it had before the claim; a mark stays, as with a retry |
 | Requeue | Dead | Waiting at now, `attempts` 0, the reason kept |
@@ -303,9 +303,11 @@ CREATE TABLE moltaro_work_scope (
   is on.
 
 MySQL has no partial index. A unique index over the nullable `active_key` admits any number of
-`NULL`, which gives the same one item per active key. The waiting, held and ended indexes lead
-with `state`, which the partial indexes of the other databases filter on or, for the ended one, lead
-with as well.
+`NULL`, which gives the same one item per active key. The waiting, held and ended indexes begin
+with `queue` and then `state`, which the partial indexes of the other databases filter on or, for
+the ended one, have as their second column as well. Without a partial index the ended index holds
+every row, so it is updated on every change of an item's state, the price of a retention that reads
+a range of its own per state.
 `datetime(6)` keeps microseconds and holds UTC, because it has no time zone. The collations
 `ascii_bin` and `utf8mb4_0900_bin` compare bytes and code points, and `utf8mb4_0900_bin` does not
 pad:

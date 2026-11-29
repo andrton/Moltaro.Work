@@ -132,7 +132,8 @@ public sealed class WorkWorker
     public event EventHandler<WorkWorkerFailedEventArgs>? Failed;
 
     /// <summary>
-    /// Raised once for every attempt whose outcome the worker wrote, or whose write the fence refused, after that write.
+    /// Raised once for every attempt whose outcome the worker wrote, or whose write the fence refused, after that write,
+    /// until a raise in which a subscriber threw.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -169,6 +170,15 @@ public sealed class WorkWorker
     /// queue's attempt limit or for a <see cref="WorkHandlerResult.GiveUp"/>. After each write, or its refusal by the
     /// fence, it raises <see cref="AttemptEnded"/>. It deletes the queue's expired items in batches of
     /// <see cref="WorkWorkerOptions.RetentionBatchSize"/>.
+    /// </para>
+    /// <para>
+    /// Once an attempt has run for <see cref="WorkWorkerOptions.AttemptTimeout"/>, the worker cancels the handler's
+    /// token and renews the lease of that attempt no more; that is all the timeout does. The handler's result then
+    /// counts as usual: <see cref="WorkHandlerResult.Completed"/> completes the item while the fence still holds, a
+    /// retry retries and a give-up gives up. A failure after the timeout, a throw or a <see langword="null"/> result
+    /// alike, is recorded as the timeout: <see cref="WorkAttemptEndedEventArgs.Exception"/> is a
+    /// <see cref="TimeoutException"/>, and the reason written is that exception's text, which names
+    /// <c>AttemptTimeout</c>. After a stop began, the rule of the stop below applies, also after the timeout.
     /// </para>
     /// <para>
     /// Between passes it waits for its queue's signal, or until the earliest time the database says something is

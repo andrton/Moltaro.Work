@@ -190,9 +190,10 @@ here for the owner, with the sprint and the reason.
   item that cannot succeed nor say why it asked for a retry. S4B makes it; S7 and S9
   implement it.
 - **S4B, `WorkWorkerOptions.AttemptTimeout`.** One hour by default: at the timeout the
-  handler's token is cancelled, the attempt's lease is renewed no more, and the attempt is a
-  failure. The owner accepted it on 29 November 2026: a handler that hung kept its item
-  through its heartbeats for ever. S4B makes it; S7 implements it.
+  handler's token is cancelled and the attempt's lease is renewed no more; the handler's result
+  then counts as usual, and a failure after the timeout is recorded as the timeout. The owner
+  accepted it on 29 November 2026: a handler that hung kept its item through its heartbeats for
+  ever. S4B makes it; S7 implements it.
 - **S4B, a log or run item requires a payload.** `WorkTransaction.EnqueueAsync` refuses a
   `null` payload for a log or run queue; `""` is an item without data. The owner accepted it
   on 29 November 2026: a payload forgotten at the call is refused there, and
@@ -218,11 +219,11 @@ here for the owner, with the sprint and the reason.
   finished_at)`. The owner accepted it on 29 November 2026: a dead item waits for a fix and a
   requeue, which can take longer than a run's history is worth keeping. S4B makes it; S12
   implements it.
-- **S4B, the log lines of `AddWorkWorker`.** Warning for a handler that threw and whose item
-  is retried, Error for a dead item, Warning for a write the fence refused, Error for
-  `Failed`; completed, released and plain retried attempts write nothing. The owner accepted
-  it on 29 November 2026: a dead item and a lost lease left no line in the log. S4B makes it;
-  S8 implements it.
+- **S4B, the log lines of `AddWorkWorker`.** Warning for an attempt that failed and whose item
+  is retried: the handler threw, returned no result, or ran longer than its attempt timeout;
+  Error for a dead item; Warning for a write the fence refused; Error for `Failed`. Completed,
+  released and plain retried attempts write nothing. The owner accepted it on 29 November 2026:
+  a dead item and a lost lease left no line in the log. S4B makes it; S8 and S9 implement it.
 
 ## Open questions
 
@@ -1522,9 +1523,8 @@ Its contract is written before S5; the public contract of Stage 1 should carry i
   on after `FailureDelay`; of two subscribers to `Failed`, the second is called when the
   first throws, `Failed` is not raised again, and `RunAsync` then ends with the first one's
   exception, after the stop; a failing `WaitAsync` ends `RunAsync`; the cases of S4B in this
-  area: `AttemptEnded` with `Completed` and with `Refused`, and a handler that ignores its token
-  after its attempt timeout loses the item to the next claim. The samples `WorkerWithoutHost`
-  and `RecurringWork` (10) run to the end.
+  area: `AttemptEnded` with `Completed` and with `Refused`. The samples `WorkerWithoutHost` and
+  `RecurringWork` (10) run to the end.
 - **Out of scope.** Retries, hosting.
 
 ### S8 · The hosting package works
@@ -1539,7 +1539,10 @@ Its contract is written before S5; the public contract of Stage 1 should carry i
   found at the idle bound without a signal: a wake that was missing or came too early, or a
   signal host out of reach.
 - **Acceptance.** S4's tests of `Registration` pass, and those S4B changed and added, the log
-  lines read through a logger provider of the test. The sample `TwoProcesses` (08) runs to the
+  lines read through a logger provider of the test, but for three that need the retry and
+  give-up writes of S9 and pass there: the Error of a dead item, and the Warning of a retried
+  attempt whose handler threw or ran longer than its timeout. The Warning of a write the fence
+  refused and the Error of `Failed` pass in S8. The sample `TwoProcesses` (08) runs to the
   end. The hosting tests use PostgreSQL from here on, so the `windows` job
   runs `Moltaro.Work.Tests` only; S4's store double `HandOutWorkStore` and the job's step for
   `Moltaro.Work.Hosting.Tests` go then, unless S8's contract keeps them.
@@ -1572,9 +1575,11 @@ Its contract, with the metrics of S13, is written before S9.
   retry, give-up or release with a reclaimed fence is refused; a dead coalescing item, and
   one that ends dead after an enqueue while held, behave as PQ1 says; the cases of S4B in this
   area: `AttemptEnded` with `Retried`, `Dead` and `Released`, a handler that gives up makes its
-  item dead at once with its reason, and an attempt that outlives its timeout is retried
-  whatever its handler returned. The sample `RetriesAndRequeue`, over a coalescing queue and
-  waiting for `AttemptEnded`, runs to the end; it shows `GiveUp`.
+  item dead at once with its reason, a throw after the attempt's timeout is retried as a
+  timeout, and a handler that ignores its token after its attempt timeout loses the item to the
+  next claim. The three log-line tests of `Registration` that S8 leaves to S9 pass. The sample
+  `RetriesAndRequeue`, over a coalescing queue and waiting for `AttemptEnded`, runs to the end;
+  it shows `GiveUp`.
 - **Out of scope.** Logs, runs, scopes, retention.
 
 ### S10 · Logs and runs
@@ -1612,8 +1617,9 @@ Its contract, with the metrics of S13, is written before S9.
   than a batch holds are due earlier; after a completion the next item of the scope starts
   without waiting for an idle bound (W16); when a held item's lease ends, that item and no
   other of its scope is claimed; an item waiting behind a held scope costs no statement;
-  items without a scope are not serialized; no scope row remains once nothing is held. The
-  sample `ScopedItems` runs to the end.
+  items without a scope are not serialized; no scope row remains once nothing is held; an
+  item waiting for a retry lets the next item of its scope be claimed first. The sample
+  `ScopedItems` runs to the end.
 - **Out of scope.** Any order beyond the due time.
 
 ### S12 · Retention
@@ -1685,8 +1691,11 @@ Its contract is written before S14; the conformance suite does not change for a 
   The version-1 script writes its version row as its second statement, so the version row
   alone does not prove the tables exist: S15 creates each missing table, with `IF NOT EXISTS`
   or by checking each table.
-- **Acceptance.** As S14; besides, `Added` and `Coalesced` are told apart whatever the
-  caller's connection options are, MySqlConnector's `UseAffectedRows` included.
+- **Acceptance.** As S14; besides, `Added`, `Coalesced` and `KeyActive` are told apart
+  whatever the caller's connection options are, MySqlConnector's `UseAffectedRows` included.
+  The latency of claims and retries is measured with the index `moltaro_work_item_ended`,
+  which MySQL updates on every change of state, against the retention scan it saves; the index
+  stays only with that number.
 - **Out of scope.** MariaDB.
 
 ## Stage 5: measured, explained, released

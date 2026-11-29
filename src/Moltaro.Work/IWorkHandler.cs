@@ -13,9 +13,10 @@ namespace Moltaro.Work;
 /// The handler reports the outcome of its attempt as a <see cref="WorkHandlerResult"/>:
 /// <see cref="WorkHandlerResult.Completed"/>; <see cref="WorkHandlerResult.Retry"/> to ask for another attempt, with a
 /// reason or without one; or <see cref="WorkHandlerResult.GiveUp"/>, with a reason, when the item cannot succeed, so
-/// that it is dead at once. An exception it throws is a failure, and so is a <see langword="null"/> result. The reason
-/// kept with a failed attempt is the exception's <see cref="Exception.ToString"/>. Every reason is cut to at most 4000
-/// characters, never inside a surrogate pair. The worker writes the item's outcome after the handler returned; the
+/// that it is dead at once. An exception it throws is a failure, and so is a <see langword="null"/> result, which the
+/// worker records as an <see cref="InvalidOperationException"/> saying that the handler returned no result. The
+/// reason kept with a failed attempt is the <see cref="Exception.ToString"/> of its exception. Every reason is cut to
+/// at most 4000 characters, never inside a surrogate pair. The worker writes the item's outcome after the handler returned; the
 /// handler itself writes nothing of the item.
 /// </para>
 /// <para>
@@ -33,8 +34,8 @@ public interface IWorkHandler
     /// Cancelled when the worker stops, when the lease of this attempt is lost, or at the attempt's timeout,
     /// <see cref="WorkWorkerOptions.AttemptTimeout"/>. After a stop began, an attempt that ends with anything but
     /// <see cref="WorkHandlerResult.Completed"/> is released: the item is waiting again at once, with the attempts it
-    /// had before this claim. Otherwise, after the attempt's timeout, the attempt is a failure, whatever the handler
-    /// then returns.
+    /// had before this claim. What becomes of an attempt after its timeout, the remarks of
+    /// <see cref="WorkWorker.RunAsync"/> say.
     /// When another claim took the item after the lease was lost, the worker's write of the outcome is refused, because
     /// the item has a new holder.
     /// </param>

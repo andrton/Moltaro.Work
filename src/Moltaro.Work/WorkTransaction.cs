@@ -132,10 +132,10 @@ public sealed class WorkTransaction
     /// <paramref name="payload"/> is <see langword="null"/>; <paramref name="key"/> or <paramref name="scope"/> breaks
     /// the rule of a key; a <paramref name="scope"/> is given for a queue that is not <see cref="WorkQueue.Scoped"/>;
     /// <paramref name="payload"/> breaks its rule. The checks run in this order, after the checks of the transaction
-    /// and before the check of <paramref name="delay"/>. After them the provider refuses a transaction whose
-    /// connection is not one of its database, with the <see cref="ArgumentException.ParamName"/> <c>transaction</c>.
-    /// An argument error writes nothing and leaves the transaction open for further enqueues and for the application's
-    /// commit.
+    /// and before the check of <paramref name="delay"/>. After the check of <paramref name="delay"/>, the provider
+    /// refuses a transaction whose connection is not one of its database, with the
+    /// <see cref="ArgumentException.ParamName"/> <c>transaction</c>. An argument error writes nothing and leaves the
+    /// transaction open for further enqueues and for the application's commit.
     /// </exception>
     /// <exception cref="ArgumentOutOfRangeException">
     /// Thrown by the call: <paramref name="delay"/> is negative or above 3650 days. It writes nothing and leaves the

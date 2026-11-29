@@ -8,7 +8,8 @@ dead items, clean up by retention, wake at once with
 ## Status
 
 Contract stage. The [concept](docs/concept.md) is agreed. The core package `Moltaro.Work`
-exists as its public contract, documented: its types check their arguments and options,
+exists as its public contract, documented: its types check their arguments and options, the
+factories of `WorkHandlerResult` check their reason and return their result,
 `WorkClient.Join` and `WorkTransaction.EnqueueAsync` hand a checked enqueue to the provider,
 and every other entry point throws `NotSupportedException`. The providers
 `Moltaro.Work.PostgreSql`, `Moltaro.Work.SqlServer` and `Moltaro.Work.MySql` exist as their
@@ -108,12 +109,12 @@ handled, so every event becomes its own item.
 
 A run queue holds, like a log, one item per enqueue, with a payload. The difference is what
 remains: after success a run is kept, with its status, attempts, times and last error, for
-the queue's retention, so that an application can show its history. For example: "import
+the queue's finished retention, so that an application can show its history. For example: "import
 of file X: enqueued 10:00, 2 attempts, finished 10:03".
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/run-dark.svg">
-  <img alt="Run with the optional key nightly-import: an enqueue creates an item, which waits and then runs; a second enqueue with the same key while the item is active adds nothing; after success the item is kept with its outcome, completed, enqueued 10:00, finished 10:03, for the queue's retention." src="docs/images/run-light.svg">
+  <img alt="Run with the optional key nightly-import: an enqueue creates an item, which waits and then runs; a second enqueue with the same key while the item is active adds nothing; after success the item is kept with its outcome, completed, enqueued 10:00, finished 10:03, for the queue's finished retention." src="docs/images/run-light.svg">
 </picture>
 
 - **An optional key** keeps two runs with that key from being active at once. With the key
@@ -128,7 +129,7 @@ of file X: enqueued 10:00, 2 attempts, finished 10:03".
 | **Payload** | None; the handler reads the current state | Yes | Yes |
 | **A second enqueue while the first waits** | Adds nothing; the due time becomes the earlier of the two, unless it waits for a retry | A new item; with a key, nothing | A new item; with a key, nothing |
 | **An enqueue while the handler runs** | One mark: one more run after this one, not one per enqueue | A new item; with a key, nothing | A new item; with a key, nothing |
-| **After success** | Deleted, unless marked to run once more | Deleted | Kept with its outcome for the queue's retention |
+| **After success** | Deleted, unless marked to run once more | Deleted | Kept with its outcome for the queue's finished retention |
 
 ### Which one to choose
 

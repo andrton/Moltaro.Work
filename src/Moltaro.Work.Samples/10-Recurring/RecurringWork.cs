@@ -4,9 +4,9 @@ using Npgsql;
 namespace Moltaro.Work.Samples.Recurring;
 
 // Work that recurs, in the frame of 03, over a coalescing queue: the handler of every run enqueues its own key with a
-// delay, so that the mark to run again brings the next run. The application seeds the key at its start, which is
-// harmless: when the item exists already, as a former run of the application left it, the enqueue coalesces into it.
-// The sample ends after two runs, half a second apart.
+// delay, so that the mark to run again brings the next run. The application seeds the key at its start, with the same
+// delay, which is harmless: when the item exists already, as a former run of the application left it, the enqueue
+// coalesces into it. The sample ends after two runs, half a second apart.
 internal static class RecurringWork
 {
     // The time from one run to the next: half a second here, a day in an application.
@@ -52,12 +52,18 @@ internal static class RecurringWork
                 }
             };
 
-            // The seed, at the start of the application: a new item due at once, or the enqueue coalesces.
+            // The seed, at the start of the application, carries the delay too. An item that a former run left waiting
+            // keeps its due time, which is earlier than now plus the delay, so a restart does not bring the next run
+            // forward; a new item, and so the first run, waits one interval.
             await using (NpgsqlConnection connection = await dataSource.OpenConnectionAsync(token))
             await using (NpgsqlTransaction transaction = await connection.BeginTransactionAsync(token))
             {
                 WorkTransaction work = client.Join(transaction);
-                WorkEnqueueResult seeded = await work.EnqueueAsync(Queues.DailyReports, key: "sales-report", cancellationToken: token);
+                WorkEnqueueResult seeded = await work.EnqueueAsync(
+                    Queues.DailyReports,
+                    key: "sales-report",
+                    delay: NextRun,
+                    cancellationToken: token);
                 await transaction.CommitAsync(token);
                 await work.WakeAsync(token);
 
