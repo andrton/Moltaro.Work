@@ -288,7 +288,8 @@ Writing code:
 - **The contract and the tests come before the implementation.** On the full track of the
   [development process](docs/work/process.md), the implementer commits the contract of a
   sprint, then its tests, then the implementation, as three commits. An independent
-  reviewer checks the result. A committed test changes its assertion only with the
+  reviewer checks the result, and on a sprint that changes behavior a breaker writes probe
+  tests of its own against its guarantees. A committed test changes its assertion only with the
   coordinator's agreement, and the commit says why.
 - **Samples and README code.** Every sample runs to the end with `dotnet run`. Code shown in
   `README.md` must compile against the current contract.
