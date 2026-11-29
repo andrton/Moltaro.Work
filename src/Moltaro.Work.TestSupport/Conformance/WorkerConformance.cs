@@ -152,6 +152,10 @@ public abstract class WorkerConformance
         await clock.WaitForTimerAsync(start + TimeSpan.FromSeconds(30), cancellationToken);
         Assert.False(started.Task.IsCompleted);
 
+        // The deadline is the 30 seconds that the database counted, less the moments between the enqueue and the look,
+        // rounded up to a millisecond: it lies within the last second before them, and no timer is armed earlier.
+        Assert.False(clock.IsTimerDueBy(start + TimeSpan.FromSeconds(29)));
+
         await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(30), cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(30));
 
@@ -291,8 +295,16 @@ public abstract class WorkerConformance
             Task<SignalWaitResultEnum> woken = other.WaitAsync(null, cancellationToken).AsTask();
             long wakes = sets.Value;
 
-            await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(30), cancellationToken);
-            clock.Advance(TimeSpan.FromSeconds(30));
+            // Both clocks move one heartbeat at a time: the heartbeats before the due time hand nothing on.
+            for (int beat = 1; beat <= 3; beat++)
+            {
+                await clock.WaitForTimersAsync(1, start + (options.HeartbeatInterval * beat), cancellationToken);
+                Assert.False(woken.IsCompleted);
+                Assert.Equal(wakes, sets.Value);
+
+                await _database.MoveClockAsync(queue, options.HeartbeatInterval, cancellationToken);
+                clock.Advance(options.HeartbeatInterval);
+            }
 
             Assert.Equal(SignalWaitResultEnum.Signaled, await woken.WaitAsync(cancellationToken));
             Assert.Equal(wakes + 1, sets.Value);
@@ -392,7 +404,7 @@ public abstract class WorkerConformance
 
     // W7: an open transaction enqueues the key of the due item and keeps its row locked. The worker's claims skip the
     // row, and after a second look that returns zero it waits for its signal or its idle bound, with no timer that would
-    // wake it sooner, so it sends no statement; the commit and its wake start the item.
+    // wake it sooner, so it sends no statement; the commit and its wake start the item, at the cost of its claim alone.
     [Fact]
     public async Task A_due_item_locked_by_an_open_transaction_costs_no_statement_until_that_transaction_ends()
     {
@@ -400,13 +412,21 @@ public abstract class WorkerConformance
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
-        IWorkStore store = _database.CreateStore();
+        var statements = new StatementCount();
+        IWorkStore store = _database.CreateStore(statements);
         WorkEnqueueResult enqueued = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
         var client = new WorkClient(store, signals, clock);
         var started = new TaskCompletionSource<WorkItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<WorkHandlerResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new DelegateHandler((item, _) =>
+        {
+            started.TrySetResult(item);
+
+            return release.Task;
+        });
         var options = new WorkWorkerOptions();
 
         await using DbConnection connection = await _database.OpenConnectionAsync(cancellationToken);
@@ -414,16 +434,140 @@ public abstract class WorkerConformance
         WorkTransaction work = client.Join(transaction);
         await work.EnqueueAsync(queue, key: "invoice-7", cancellationToken: cancellationToken);
 
-        await using var worker = ConformanceWorker.Start(client, queue, StartingHandler(started), options);
-        await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
+        await using var worker = ConformanceWorker.Start(client, queue, handler, options);
 
-        Assert.False(clock.IsTimerDueBy(start + options.IdleBound - TimeSpan.FromTicks(1)));
-        Assert.False(started.Task.IsCompleted);
+        try
+        {
+            await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
+            int waiting = statements.Value;
 
-        await transaction.CommitAsync(cancellationToken);
-        await work.WakeAsync(cancellationToken);
+            Assert.False(clock.IsTimerDueBy(start + options.IdleBound - TimeSpan.FromTicks(1)));
+            Assert.False(started.Task.IsCompleted);
 
-        Assert.Equal(enqueued.ItemId, (await started.Task.WaitAsync(cancellationToken)).Id);
+            await transaction.CommitAsync(cancellationToken);
+            await work.WakeAsync(cancellationToken);
+
+            Assert.Equal(enqueued.ItemId, (await started.Task.WaitAsync(cancellationToken)).Id);
+            Assert.Equal(waiting + 1, statements.Value);
+        }
+        finally
+        {
+            release.TrySetResult(WorkHandlerResult.Completed);
+        }
+    }
+
+    // W7: the idle bound covers a rollback, which wakes nobody. The worker waits with no timer before its idle bound
+    // and sends no statement until then; at the idle bound it looks, finds the item due and claims it.
+    [Fact]
+    public async Task A_due_item_locked_by_a_transaction_that_rolls_back_starts_at_the_idle_bound_and_costs_no_statement_before_it()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        using CancellationTokenSource deadline = StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        var statements = new StatementCount();
+        IWorkStore store = _database.CreateStore(statements);
+        WorkEnqueueResult enqueued = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        var client = new WorkClient(store, signals, clock);
+        var started = new TaskCompletionSource<WorkItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<WorkHandlerResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new DelegateHandler((item, _) =>
+        {
+            started.TrySetResult(item);
+
+            return release.Task;
+        });
+        var options = new WorkWorkerOptions();
+
+        await using DbConnection connection = await _database.OpenConnectionAsync(cancellationToken);
+        await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await store.EnqueueAsync(transaction, queue, "invoice-7", null, null, null, cancellationToken);
+
+        await using var worker = ConformanceWorker.Start(client, queue, handler, options);
+
+        try
+        {
+            await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
+            await transaction.RollbackAsync(cancellationToken);
+            int waiting = statements.Value;
+
+            Assert.False(clock.IsTimerDueBy(start + options.IdleBound - TimeSpan.FromTicks(1)));
+            Assert.False(started.Task.IsCompleted);
+
+            clock.Advance(options.IdleBound);
+
+            Assert.Equal(enqueued.ItemId, (await started.Task.WaitAsync(cancellationToken)).Id);
+            Assert.Equal(waiting + 2, statements.Value);
+        }
+        finally
+        {
+            release.TrySetResult(WorkHandlerResult.Completed);
+        }
+    }
+
+    // Rule 3: the idle bound counts from the worker's last look, so the heartbeats of its other lane's long handler do
+    // not move it. The item committed without a wake starts at the idle bound, which both clocks reach one heartbeat at
+    // a time.
+    [Fact]
+    public async Task An_item_committed_without_a_wake_starts_at_the_idle_bound_while_another_lane_runs_a_long_handler()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        using CancellationTokenSource deadline = StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-long", null, cancellationToken);
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        var client = new WorkClient(store, signals, clock);
+        var longStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var unwoken = new TaskCompletionSource<WorkItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<WorkHandlerResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new DelegateHandler((item, _) =>
+        {
+            if (item.Key == "invoice-long")
+            {
+                longStarted.TrySetResult();
+
+                return release.Task;
+            }
+
+            unwoken.TrySetResult(item);
+
+            return Task.FromResult(WorkHandlerResult.Completed);
+        });
+        var options = new WorkWorkerOptions { Lanes = 2 };
+
+        await using var worker = ConformanceWorker.Start(client, queue, handler, options);
+
+        try
+        {
+            await longStarted.Task.WaitAsync(cancellationToken);
+            await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
+            await _database.EnqueueCommittedAsync(store, queue, "invoice-unwoken", null, cancellationToken);
+
+            for (int heartbeat = 1; heartbeat <= 5; heartbeat++)
+            {
+                await clock.WaitForTimersAsync(1, start + (options.HeartbeatInterval * heartbeat), cancellationToken);
+                Assert.False(unwoken.Task.IsCompleted);
+                clock.Advance(options.HeartbeatInterval);
+            }
+
+            // The heartbeat at 50 was handled once the one at 60, with the idle bound, is armed.
+            await clock.WaitForTimersAsync(2, start + options.IdleBound, cancellationToken);
+            Assert.False(unwoken.Task.IsCompleted);
+            clock.Advance(options.HeartbeatInterval);
+
+            Assert.Equal("invoice-unwoken", (await unwoken.Task.WaitAsync(cancellationToken)).Key);
+        }
+        finally
+        {
+            release.TrySetResult(WorkHandlerResult.Completed);
+        }
     }
 
     // Each handler waits until the case lets one end; the fourth starts only once one of the first three has ended.

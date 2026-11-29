@@ -30,7 +30,7 @@ internal sealed class WorkWorkerService : BackgroundService
     private static readonly Action<ILogger, string, Exception?> FailedWorker = LoggerMessage.Define<string>(
         LogLevel.Error,
         new EventId(4, "FailedWorker"),
-        "The worker of the queue {Queue} failed, and tries again after its failure delay.");
+        "The worker of the queue {Queue} failed.");
 
     private readonly WorkWorker _worker;
 

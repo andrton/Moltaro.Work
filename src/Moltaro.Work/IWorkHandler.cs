@@ -17,7 +17,9 @@ namespace Moltaro.Work;
 /// worker records as an <see cref="InvalidOperationException"/> saying that the handler returned no result. The
 /// reason kept with a failed attempt is the <see cref="Exception.ToString"/> of its exception. Every reason is cut to
 /// at most 4000 characters, never inside a surrogate pair. The worker writes the item's outcome after the handler returned; the
-/// handler itself writes nothing of the item.
+/// handler itself writes nothing of the item. Until the worker writes the outcomes other than
+/// <see cref="WorkHandlerResult.Completed"/>, such an outcome leaves the item to its lease, as the "Not implemented
+/// yet" remarks of <see cref="WorkWorker.RunAsync"/> say.
 /// </para>
 /// <para>
 /// The worker may run several handlers at once, one per lane, so one handler object may be called from several
@@ -31,10 +33,13 @@ public interface IWorkHandler
     /// </summary>
     /// <param name="item">The item, as it was claimed for this attempt.</param>
     /// <param name="cancellationToken">
-    /// Cancelled when the worker stops, when the lease of this attempt is lost, or at the attempt's timeout,
-    /// <see cref="WorkWorkerOptions.AttemptTimeout"/>. After a stop began, an attempt that ends with anything but
-    /// <see cref="WorkHandlerResult.Completed"/> is released: the item is waiting again at once, with the attempts it
-    /// had before this claim. What becomes of an attempt after its timeout, the remarks of
+    /// Cancelled when the worker's stop begins, at the attempt's timeout, <see cref="WorkWorkerOptions.AttemptTimeout"/>,
+    /// and when the lease of this attempt is lost: when the fence refuses its heartbeat, or once
+    /// <see cref="WorkWorkerOptions.LeaseDuration"/> has passed, by the worker's clock, since the last renewal of the
+    /// lease was sent, whatever else the worker is doing then. After a stop began, an attempt that ends with anything
+    /// but <see cref="WorkHandlerResult.Completed"/> is released: the item is waiting again at once, with the attempts
+    /// it had before this claim; until the worker writes that release, the "Not implemented yet" remarks of
+    /// <see cref="WorkWorker.RunAsync"/> apply. What becomes of an attempt after its timeout, the remarks of
     /// <see cref="WorkWorker.RunAsync"/> say.
     /// When another claim took the item after the lease was lost, the worker's write of the outcome is refused, because
     /// the item has a new holder.

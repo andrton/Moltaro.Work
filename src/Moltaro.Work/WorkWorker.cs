@@ -52,11 +52,13 @@ public sealed class WorkWorker
     // No claim and no look before this time, after a claim, a look or a write failed (W12).
     private DateTimeOffset? _passNotBefore;
 
-    // When the next heartbeat is due, while an attempt runs.
-    private DateTimeOffset? _nextHeartbeatAt;
+    // The now of the last look, by the client's clock, from which the idle bound counts (rule 3); the start of the passes
+    // before the first look. A round that a heartbeat or an attempt's end ends does not move it.
+    private DateTimeOffset _lookedAt;
 
-    // How the last wait ended: the kind of its deadline, or null at a signal, so that S12 counts the items claimed after
-    // an IdleBound deadline.
+    // How the wait that began the current run of passes ended: the kind of its deadline, or null at a signal or an
+    // attempt's end. The Claimable deadline of a look that returned zero, reached at once, keeps it, so that a claim after
+    // a look at the idle bound counts as one at the idle bound, as S12 counts the items claimed at the idle bound.
     private WaitDeadlineEnum? _waitEndedAt;
 
     /// <summary>
@@ -152,13 +154,16 @@ public sealed class WorkWorker
     internal int RetentionBatchSize { get; }
 
     /// <summary>
-    /// Raised once for every statement of the worker that failed, before the worker waits
-    /// <see cref="WorkWorkerOptions.FailureDelay"/> and tries again.
+    /// Raised once for every statement of the worker that failed: a check of the database, a claim, a look or a
+    /// heartbeat, which the worker tries again after <see cref="WorkWorkerOptions.FailureDelay"/>; a write of an
+    /// outcome, which leaves its item to its lease; or a set of the queue's key that hands the signal on, which is not
+    /// tried again, because the idle bound covers it.
     /// </summary>
     /// <remarks>
     /// <para>
     /// It is raised on the worker's loop, never while the worker holds a lock, so a subscriber delays the worker while
-    /// it runs.
+    /// it runs, its heartbeats included: a slow subscriber can make the worker lose leases. The token of a handler
+    /// whose lease ended is still cancelled at the lease's end, as the remarks of <see cref="RunAsync"/> say.
     /// </para>
     /// <para>
     /// Every subscriber is called on its own, in the order of subscription, also when an earlier one threw.
@@ -180,9 +185,9 @@ public sealed class WorkWorker
     /// <remarks>
     /// <para>
     /// It is raised on the worker's loop, never while the worker holds a lock, so a subscriber delays the worker while
-    /// it runs. Its subscribers follow the rules of <see cref="Failed"/>: every subscriber is called on its own, in the
-    /// order of subscription, also when an earlier one threw, and a raise in which a subscriber threw ends the run as
-    /// the remarks of <see cref="Failed"/> say.
+    /// it runs, its heartbeats included, as the remarks of <see cref="Failed"/> say. Its subscribers follow the rules of
+    /// <see cref="Failed"/>: every subscriber is called on its own, in the order of subscription, also when an earlier
+    /// one threw, and a raise in which a subscriber threw ends the run as the remarks of <see cref="Failed"/> say.
     /// </para>
     /// <para>
     /// A write of the outcome that fails with a database error raises <see cref="Failed"/>, not this event: the item is
@@ -225,6 +230,15 @@ public sealed class WorkWorker
     /// well.
     /// </para>
     /// <para>
+    /// The token of a handler is cancelled when the stop begins, at the attempt's timeout, when the fence refuses a
+    /// heartbeat of the attempt, and once <see cref="WorkWorkerOptions.LeaseDuration"/> has passed, by the client's
+    /// clock, since the last renewal of the attempt's lease was sent. Each attempt watches its lease with a timer of its
+    /// own, so a worker that a slow subscriber, a slow statement or a failing database holds up still cancels the token
+    /// at the lease's end, when another worker may claim the item. Each heartbeat ends at the earliest end of a lease it
+    /// renews, and the next one is due a heartbeat interval after the earliest renewal of the running attempts, or
+    /// after the last heartbeat when that came later.
+    /// </para>
+    /// <para>
     /// Between passes it waits for its queue's signal, or until the earliest time the database says something is
     /// claimable or expired, bounded by <see cref="WorkWorkerOptions.IdleBound"/>; it sends no statement while it
     /// waits. It does not wait for lease ends, which heartbeats keep moving: an item whose holder died is claimed by
@@ -232,7 +246,10 @@ public sealed class WorkWorker
     /// nothing is followed by a look. When that claim came at once after a look that said an item is claimable now,
     /// and the new look says so again, a transaction keeps that item locked, and its end wakes a worker: a commit and
     /// its <see cref="WorkTransaction.WakeAsync"/>, or another worker's write. The worker then waits for its signal or
-    /// its idle bound, not for that time, and the idle bound covers a rollback.
+    /// its idle bound, not for that time, and the idle bound covers a rollback. So, while a transaction keeps a due item
+    /// locked, an item of another key that falls due meanwhile waits until that transaction ends and wakes the
+    /// workers, or until the idle bound. The idle bound counts from the worker's last look, and the heartbeats and the
+    /// ends of attempts between looks do not move it.
     /// </para>
     /// <para>
     /// Because a set of a signal wakes one member of the group, a worker that knows of claimable work it does not take
@@ -366,6 +383,8 @@ public sealed class WorkWorker
         // Whether the claim to come is the one at once after a look that returned zero (W7).
         bool claimAfterZeroLook = false;
 
+        _lookedAt = Client.TimeProvider.GetUtcNow();
+
         while (!stopToken.IsCancellationRequested)
         {
             DateTimeOffset now = Client.TimeProvider.GetUtcNow();
@@ -401,10 +420,11 @@ public sealed class WorkWorker
             }
 
             // A pass that a failure delays has no deadline of the policy: the worker waits for the end of the delay, and
-            // a signal meanwhile stays pending for its next wait.
+            // a signal meanwhile stays pending for its next wait. The idle bound counts from the last look, so that the
+            // rounds that heartbeats end do not move it.
             WaitDeadline? deadline = claim || look
                 ? null
-                : WaitPolicy.GetDeadline(now, _claimableAt, IdleBound, lanes.Free > 0, _afterEmptyClaim);
+                : WaitPolicy.GetDeadline(_lookedAt, _claimableAt, IdleBound, lanes.Free > 0, _afterEmptyClaim);
 
             using var round = CancellationTokenSource.CreateLinkedTokenSource(stopToken);
             Task<SignalWaitResultEnum>? signal = deadline is { Kind: not WaitDeadlineEnum.HandOn } signalUntil
@@ -412,9 +432,8 @@ public sealed class WorkWorker
                 : null;
             Task? handOn = deadline is { Kind: WaitDeadlineEnum.HandOn } handOnAt ? DelayUntilAsync(handOnAt.At, round.Token) : null;
             Task? delayed = _passNotBefore is { } notBefore ? DelayUntilAsync(notBefore, round.Token) : null;
-            bool running = lanes.Free < Lanes;
-            Task<WorkAttemptEndedEventArgs?>? ended = running ? lanes.WaitForEndAsync(round.Token) : null;
-            Task? heartbeat = running && _nextHeartbeatAt is { } beatAt ? DelayUntilAsync(beatAt, round.Token) : null;
+            Task<WorkAttemptEndedEventArgs?>? ended = lanes.Free < Lanes ? lanes.WaitForEndAsync(round.Token) : null;
+            Task? heartbeat = lanes.NextHeartbeatAt is { } beatAt ? DelayUntilAsync(beatAt, round.Token) : null;
             Task stopped = Task.Delay(Timeout.InfiniteTimeSpan, round.Token);
 
             await WaitForFirstAsync(round, signal, handOn, delayed, ended, heartbeat, stopped).ConfigureAwait(false);
@@ -426,10 +445,7 @@ public sealed class WorkWorker
                     _passNotBefore = Client.TimeProvider.GetUtcNow() + FailureDelay;
                 }
 
-                if (lanes.Free == Lanes)
-                {
-                    _nextHeartbeatAt = null;
-                }
+                _waitEndedAt = null;
 
                 // The freed lane takes what the write made claimable (W16).
                 if (_moreClaimable)
@@ -456,15 +472,19 @@ public sealed class WorkWorker
             {
                 if (signal.Result == SignalWaitResultEnum.DeadlineReached)
                 {
-                    _waitEndedAt = deadline!.Value.Kind;
-
-                    if (_waitEndedAt == WaitDeadlineEnum.Claimable)
+                    if (deadline!.Value.Kind == WaitDeadlineEnum.Claimable)
                     {
                         claimAfterZeroLook = !claim && _lookReturnedZero;
                         claim = true;
+
+                        if (!claimAfterZeroLook)
+                        {
+                            _waitEndedAt = WaitDeadlineEnum.Claimable;
+                        }
                     }
                     else
                     {
+                        _waitEndedAt = WaitDeadlineEnum.IdleBound;
                         look = true;
                     }
                 }
@@ -515,11 +535,6 @@ public sealed class WorkWorker
             lanes.Start(claim, sentAt);
         }
 
-        if (claimed.Claims.Count > 0)
-        {
-            _nextHeartbeatAt ??= sentAt + HeartbeatInterval;
-        }
-
         _moreClaimable = claimed.MoreClaimable;
         _emptyClaimAfterZeroLook = claimed.Claims.Count == 0 && afterZeroLook;
 
@@ -552,6 +567,7 @@ public sealed class WorkWorker
         // earlier than the database's due time (W6).
         DateTimeOffset now = Client.TimeProvider.GetUtcNow();
 
+        _lookedAt = now;
         _claimableAt = next.UntilClaimable is { } untilClaimable ? now + untilClaimable : null;
         _lookReturnedZero = next.UntilClaimable == TimeSpan.Zero;
         _afterEmptyClaim = _emptyClaimAfterZeroLook;
@@ -575,21 +591,17 @@ public sealed class WorkWorker
         }
     }
 
-    // Renews the leases of the running attempts. A heartbeat that failed is reported and tried again after FailureDelay
-    // (W12). The stop does not cancel it: the leases are kept until every attempt has ended (W9).
+    // Renews the leases of the running attempts. A heartbeat that failed is reported, and the lanes try it again as their
+    // NextHeartbeatAt says (W12). The stop does not cancel it: the leases are kept until every attempt has ended (W9).
     private async Task HeartbeatAsync(WorkLanes lanes)
     {
-        DateTimeOffset startedAt = Client.TimeProvider.GetUtcNow();
-
         try
         {
             await lanes.HeartbeatAsync(CancellationToken.None).ConfigureAwait(false);
-            _nextHeartbeatAt = startedAt + HeartbeatInterval;
         }
         catch (Exception exception)
         {
             RaiseFailed(exception);
-            _nextHeartbeatAt = Client.TimeProvider.GetUtcNow() + FailureDelay;
         }
     }
 
@@ -602,7 +614,7 @@ public sealed class WorkWorker
         {
             using var round = new CancellationTokenSource();
             Task<WorkAttemptEndedEventArgs?> ended = lanes.WaitForEndAsync(round.Token);
-            Task? heartbeat = _nextHeartbeatAt is { } beatAt ? DelayUntilAsync(beatAt, round.Token) : null;
+            Task? heartbeat = lanes.NextHeartbeatAt is { } beatAt ? DelayUntilAsync(beatAt, round.Token) : null;
 
             await WaitForFirstAsync(round, ended, heartbeat).ConfigureAwait(false);
 
@@ -690,16 +702,11 @@ public sealed class WorkWorker
         _ = _stop!.CancelAsync();
     }
 
-    // A timer of the client's clock until at, rounded up to whole milliseconds, because Task.Delay counts whole
-    // milliseconds and would otherwise end early; one further away than the longest timer of TimeProvider ends at that
-    // bound, and the loop then waits again.
+    // A timer of the client's clock until at, as TimerDelay rounds it; one that ends early, at the longest timer of
+    // TimeProvider, has the loop wait again.
     private Task DelayUntilAsync(DateTimeOffset at, CancellationToken cancellationToken)
     {
-        long ticks = (at - Client.TimeProvider.GetUtcNow()).Ticks;
-        long milliseconds = ticks <= 0 ? 0 : (ticks + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond;
-        TimeSpan delay = TimeSpan.FromMilliseconds(Math.Min(milliseconds, (long)WorkChecks.LongestTimer.TotalMilliseconds));
-
-        return Task.Delay(delay, Client.TimeProvider, cancellationToken);
+        return Task.Delay(TimerDelay.Until(at, Client.TimeProvider.GetUtcNow()), Client.TimeProvider, cancellationToken);
     }
 
     // The wait for the queue's signal, as a task that reports a failure of the call itself too, such as a subscription

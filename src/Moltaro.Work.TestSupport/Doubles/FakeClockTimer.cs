@@ -7,7 +7,7 @@ internal sealed class FakeClockTimer(FakeClock clock, ITimer timer) : ITimer
     {
         bool changed = timer.Change(dueTime, period);
 
-        clock.Arm(this, dueTime, period);
+        clock.Arm(this, dueTime);
 
         return changed;
     }

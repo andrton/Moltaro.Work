@@ -15,8 +15,8 @@ public sealed class FakeClock : FakeTimeProvider
     // Guards _armed and _waits. FakeTimeProvider is never called under it.
     private readonly Lock _lock = new();
 
-    // Every armed timer: when it is first due, and its period.
-    private readonly Dictionary<ITimer, (DateTimeOffset DueAt, TimeSpan Period)> _armed = [];
+    // Every armed timer and when it is due. The code under test arms one-shot timers only.
+    private readonly Dictionary<ITimer, DateTimeOffset> _armed = [];
 
     private readonly List<(DateTimeOffset From, DateTimeOffset To, int Count, TaskCompletionSource Armed)> _waits = [];
 
@@ -50,13 +50,13 @@ public sealed class FakeClock : FakeTimeProvider
     {
         var timer = new FakeClockTimer(this, base.CreateTimer(callback, state, dueTime, period));
 
-        Arm(timer, dueTime, period);
+        Arm(timer, dueTime);
 
         return timer;
     }
 
     // Called after the timer of FakeTimeProvider was armed, so that a wait completes only once advancing fires it.
-    internal void Arm(ITimer timer, TimeSpan dueTime, TimeSpan period)
+    internal void Arm(ITimer timer, TimeSpan dueTime)
     {
         DateTimeOffset now = GetUtcNow();
 
@@ -68,7 +68,7 @@ public sealed class FakeClock : FakeTimeProvider
             }
             else
             {
-                _armed[timer] = (now + dueTime, period);
+                _armed[timer] = now + dueTime;
             }
 
             for (int index = _waits.Count - 1; index >= 0; index--)
@@ -112,38 +112,20 @@ public sealed class FakeClock : FakeTimeProvider
         return armed.Task.WaitAsync(cancellationToken);
     }
 
-    // The armed timers whose next due instant lies from "from" to "to", both included.
+    // The armed timers that have not fired and are due from "from" to "to", both included.
     private int CountDue(DateTimeOffset from, DateTimeOffset to, DateTimeOffset now)
     {
         int count = 0;
 
-        foreach ((DateTimeOffset dueAt, TimeSpan period) in _armed.Values)
+        // A timer whose due instant has come has fired, because FakeTimeProvider fires timers as the time passes them.
+        foreach (DateTimeOffset dueAt in _armed.Values)
         {
-            if (NextDue(dueAt, period, now) is { } next && next >= from && next <= to)
+            if (dueAt > now && dueAt >= from && dueAt <= to)
             {
                 count++;
             }
         }
 
         return count;
-    }
-
-    // A timer whose due instant has come has fired, because FakeTimeProvider fires timers as the time passes them. A
-    // one-shot timer is then due no more; a periodic one is due at the next multiple of its period.
-    private static DateTimeOffset? NextDue(DateTimeOffset dueAt, TimeSpan period, DateTimeOffset now)
-    {
-        if (dueAt > now)
-        {
-            return dueAt;
-        }
-
-        if (period == TimeSpan.Zero || period == Timeout.InfiniteTimeSpan)
-        {
-            return null;
-        }
-
-        long periodsPassed = (now - dueAt).Ticks / period.Ticks;
-
-        return dueAt + (period * (periodsPassed + 1));
     }
 }

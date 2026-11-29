@@ -63,8 +63,12 @@ internal static class GenericHostWorker
             Console.WriteLine($"Committed price list 3: {enqueued.Status}, item {enqueued.ItemId}.");
         }
 
-        // The handler stops the application once it has handled the item.
-        await app.WaitForShutdownAsync(cancellationToken);
+        // The handler stops the application once it has handled the item. The sample waits at most 30 seconds for it,
+        // far more than it needs, so that it never hangs.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+
+        await app.WaitForShutdownAsync(deadline.Token);
 
         Console.WriteLine("The application stopped, and its worker with it.");
     }

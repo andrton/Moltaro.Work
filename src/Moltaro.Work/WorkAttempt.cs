@@ -1,10 +1,13 @@
+using Moltaro.Work.Policy;
+
 namespace Moltaro.Work;
 
 // One claim on a lane: the handler with a token of its own, which the stop, the attempt's timeout and a lost lease
 // cancel, then the outcome written with the claim's fence.
 //
 // The worker's loop creates the attempt, reads Renewing and RenewalSentAt and calls Renewed and LoseLease; RunAsync runs
-// on the thread pool. The timeout fires on a timer of the client's clock.
+// on the thread pool. The timeout and the lease timer fire on timers of the client's clock, so that neither waits for
+// the loop: a lease counts as lost at its end, whatever the loop is doing.
 internal sealed class WorkAttempt
 {
     private readonly WorkWorker _worker;
@@ -13,49 +16,89 @@ internal sealed class WorkAttempt
     // starts at once.
     private readonly CancellationTokenSource _timeout;
 
-    // The token of the handler: the stop and the timeout are linked into it, and LoseLease cancels it.
+    // The token of the handler: the stop and the timeout are linked into it, and a lost lease cancels it.
     private readonly CancellationTokenSource _handlerToken;
 
-    // Guards _ended against LoseLease, so that the token is never cancelled after RunAsync disposed it.
+    // Fires at the end of the lease, RenewalSentAt plus the lease duration, and asks LeasePolicy whether the lease is
+    // lost; a renewal moves it.
+    private readonly ITimer _leaseTimer;
+
+    // Guards the fields below, which the loop, the lease timer and the end of RunAsync reach, so that the token is never
+    // cancelled after RunAsync disposed it.
     private readonly Lock _lock = new();
 
-    private bool _ended;
+    private DateTimeOffset _renewalSentAt;
 
-    // Read and written on the worker's loop only.
     private bool _leaseLost;
+
+    private bool _ended;
 
     public WorkAttempt(WorkWorker worker, WorkClaim claim, DateTimeOffset claimSentAt, CancellationToken stoppingToken)
     {
         _worker = worker;
         _timeout = new CancellationTokenSource(worker.AttemptTimeout, worker.Client.TimeProvider);
         _handlerToken = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, _timeout.Token);
+        _renewalSentAt = claimSentAt;
         Claim = claim;
-        RenewalSentAt = claimSentAt;
+
+        _leaseTimer = worker.Client.TimeProvider.CreateTimer(
+            static state => ((WorkAttempt)state!).CheckLease(),
+            this,
+            LeaseTimerDelay(claimSentAt),
+            Timeout.InfiniteTimeSpan);
     }
 
     // The claim of the attempt.
     public WorkClaim Claim { get; }
 
     // When the last renewal of the lease was sent, by the client's clock.
-    public DateTimeOffset RenewalSentAt { get; private set; }
+    public DateTimeOffset RenewalSentAt
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return _renewalSentAt;
+            }
+        }
+    }
 
     // Until the timeout came or the lease was lost.
-    public bool Renewing => !_leaseLost && !_timeout.IsCancellationRequested;
+    public bool Renewing
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return !_leaseLost && !_timeout.IsCancellationRequested;
+            }
+        }
+    }
 
-    // A heartbeat sent at sentAt renewed the lease.
+    // A heartbeat sent at sentAt renewed the lease, whose end moves with it.
     public void Renewed(DateTimeOffset sentAt)
     {
-        RenewalSentAt = sentAt;
+        lock (_lock)
+        {
+            if (_ended || _leaseLost)
+            {
+                return;
+            }
+
+            _renewalSentAt = sentAt;
+        }
+
+        _leaseTimer.Change(LeaseTimerDelay(sentAt), Timeout.InfiniteTimeSpan);
     }
 
     // Cancels the handler's token; the lease is renewed no more. The handler's callbacks run on the thread pool, not on
-    // the worker's loop.
+    // the thread that loses the lease.
     public void LoseLease()
     {
-        _leaseLost = true;
-
         lock (_lock)
         {
+            _leaseLost = true;
+
             if (!_ended)
             {
                 _ = _handlerToken.CancelAsync();
@@ -90,6 +133,7 @@ internal sealed class WorkAttempt
                 _ended = true;
             }
 
+            await _leaseTimer.DisposeAsync().ConfigureAwait(false);
             _handlerToken.Dispose();
             _timeout.Dispose();
         }
@@ -106,5 +150,38 @@ internal sealed class WorkAttempt
         {
             return null;
         }
+    }
+
+    // The lease timer's callback, on a timer's thread. A renewal sent meanwhile moved the lease's end, and the timer
+    // with it.
+    private void CheckLease()
+    {
+        DateTimeOffset now = _worker.Client.TimeProvider.GetUtcNow();
+        DateTimeOffset renewalSentAt;
+
+        lock (_lock)
+        {
+            if (_ended || _leaseLost)
+            {
+                return;
+            }
+
+            renewalSentAt = _renewalSentAt;
+        }
+
+        if (LeasePolicy.IsLost(now, renewalSentAt, _worker.LeaseDuration))
+        {
+            LoseLease();
+        }
+        else
+        {
+            // A timer that fired early, at the longest timer of TimeProvider, or for a renewal that has moved since.
+            _leaseTimer.Change(LeaseTimerDelay(renewalSentAt), Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    private TimeSpan LeaseTimerDelay(DateTimeOffset renewalSentAt)
+    {
+        return TimerDelay.Until(renewalSentAt + _worker.LeaseDuration, _worker.Client.TimeProvider.GetUtcNow());
     }
 }

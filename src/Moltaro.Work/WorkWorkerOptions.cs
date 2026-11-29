@@ -72,7 +72,8 @@ public sealed class WorkWorkerOptions
     /// </summary>
     /// <remarks>
     /// A failure of the database, such as an unreachable server, never stops the worker: it is reported through
-    /// <see cref="WorkWorker.Failed"/>, and the worker goes on after this delay.
+    /// <see cref="WorkWorker.Failed"/>, and the worker goes on after this delay. A failed heartbeat is tried again
+    /// sooner when a lease it renews would end first.
     /// </remarks>
     public TimeSpan FailureDelay { get; set; } = TimeSpan.FromSeconds(5);
 

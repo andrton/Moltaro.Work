@@ -26,28 +26,21 @@ internal static class RetriesAndRequeue
         var exportHandler = new InvoiceExportHandler();
         var webhookHandler = new WebhookHandler();
 
-        try
-        {
-            await WorkerWithoutHost.RunWorkerAsync(
-                dataSource,
-                Queues.InvoiceExports,
-                _ => exportHandler,
-                options: null,
-                ExportAsync,
-                cancellationToken);
+        await WorkerWithoutHost.RunWorkerAsync(
+            dataSource,
+            Queues.InvoiceExports,
+            _ => exportHandler,
+            options: null,
+            ExportAsync,
+            cancellationToken);
 
-            await WorkerWithoutHost.RunWorkerAsync(
-                dataSource,
-                Queues.WebhookDeliveries,
-                _ => webhookHandler,
-                options: null,
-                DeliverAsync,
-                cancellationToken);
-        }
-        catch (NotSupportedException exception)
-        {
-            Console.WriteLine($"Stops here: {exception.Message}");
-        }
+        await WorkerWithoutHost.RunWorkerAsync(
+            dataSource,
+            Queues.WebhookDeliveries,
+            _ => webhookHandler,
+            options: null,
+            DeliverAsync,
+            cancellationToken);
 
         // Invoice 42 is exported at its second attempt; invoice 43 is given up at its first.
         async Task ExportAsync(WorkClient client, WorkWorker worker, CancellationToken token)

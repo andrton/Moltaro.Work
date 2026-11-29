@@ -61,9 +61,6 @@ public sealed class ConformanceWorker : IAsyncDisposable
         return new ConformanceWorker(client, queue, handler, options, signals: null);
     }
 
-    // The task of the worker's run.
-    public Task Run => _run;
-
     // The next attempt that ended, in the order the worker reported them.
     public async Task<WorkAttemptEndedEventArgs> NextAttemptEndedAsync(CancellationToken cancellationToken)
     {
