@@ -54,8 +54,6 @@ An entry is a table:
 | **Since** | Epic 1, S1; for `AttemptEnded`, S4B |
 | **Until** | Epic 1, S7, which raises both events and removes the pragma |
 
-## Approved, not in force yet
-
 ### X3. Shared conformance cases skipped by provider until S15
 
 | | |
@@ -67,6 +65,10 @@ An entry is a table:
 | **Approved** | Proposed by the coordinator on 29 November 2026, after round 1 of the review of the contract of Stage 2; approved by the owner with that contract the same day |
 | **Since** | Epic 1, S5 |
 | **Until** | Epic 1, S15, which removes the property and its calls |
+
+## Approved, not in force yet
+
+None.
 
 ## Ended
 

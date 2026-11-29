@@ -19,15 +19,27 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
     // The connection string of the server, to create and drop the database; null until the run has created it.
     private string? _serverConnectionString;
 
+    // The connection string of the database, password included, which the data source no longer shows; null until the
+    // run has created it.
+    private string? _connectionString;
+
     private NpgsqlDataSource? _dataSource;
 
     private NpgsqlDataSource DataSource =>
         _dataSource ?? throw new InvalidOperationException("The database of the run has not been created.");
 
+    // The PostgreSQL store is the first to be implemented, sprint by sprint.
+    public override bool StoreImplemented => true;
+
+    // The connection string of the database, for a test that needs a data source of its own, such as one of a single
+    // connection.
+    public string ConnectionString =>
+        _connectionString ?? throw new InvalidOperationException("The database of the run has not been created.");
+
     public async ValueTask InitializeAsync()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-        await CreateAsync(cancellationToken);
+        await CreateAsync("UTF8", cancellationToken);
 
         // The script runs in one transaction, so that a failure leaves no half of the schema behind.
         await using NpgsqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
@@ -58,8 +70,15 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
 
     public override async Task<ConformanceDatabase> CreateEmptyDatabaseAsync(CancellationToken cancellationToken)
     {
+        return await CreateEmptyDatabaseAsync("UTF8", cancellationToken);
+    }
+
+    // An empty database of its own in the given encoding, for a case of a database that is not in UTF8. The test
+    // disposes it, which drops it.
+    public async Task<PostgreSqlDatabase> CreateEmptyDatabaseAsync(string encoding, CancellationToken cancellationToken)
+    {
         var empty = new PostgreSqlDatabase();
-        await empty.CreateAsync(cancellationToken);
+        await empty.CreateAsync(encoding, cancellationToken);
 
         return empty;
     }
@@ -95,8 +114,9 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    // Creates the database empty, without the schema, and the data source over it.
-    private async Task CreateAsync(CancellationToken cancellationToken)
+    // Creates the database empty, without the schema, with its encoding, and the data source over it. An encoding other
+    // than UTF8 has to fit the server's locale, as SQL_ASCII fits every locale.
+    private async Task CreateAsync(string encoding, CancellationToken cancellationToken)
     {
         string? serverConnectionString = Environment.GetEnvironmentVariable(VariableName);
 
@@ -111,7 +131,7 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
             await server.OpenAsync(cancellationToken);
 
             await using var create = new NpgsqlCommand(
-                $"CREATE DATABASE \"{_name}\" TEMPLATE template0 ENCODING 'UTF8'",
+                $"CREATE DATABASE \"{_name}\" TEMPLATE template0 ENCODING '{encoding}'",
                 server);
             await create.ExecuteNonQueryAsync(cancellationToken);
         }
@@ -119,6 +139,7 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
         _serverConnectionString = serverConnectionString;
 
         var builder = new NpgsqlConnectionStringBuilder(serverConnectionString) { Database = _name };
+        _connectionString = builder.ConnectionString;
         _dataSource = NpgsqlDataSource.Create(builder);
     }
 }

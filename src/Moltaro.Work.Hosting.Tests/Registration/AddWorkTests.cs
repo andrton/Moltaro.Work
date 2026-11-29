@@ -19,7 +19,7 @@ public sealed class AddWorkTests
         var store = new HandOutWorkStore();
         int storesMade = 0;
         var services = new ServiceCollection();
-        services.AddSignalHost(LoopbackSignals.Configure);
+        services.AddSignalHost(LoopbackSignalHost.Configure);
         services.AddWork(_ =>
         {
             storesMade++;

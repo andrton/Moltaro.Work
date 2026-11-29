@@ -5,6 +5,7 @@ using Moltaro.Signals;
 using Moltaro.Signals.Hosting;
 using Moltaro.Work.Hosting.Tests.Doubles;
 using Moltaro.Work.TestSupport;
+using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Hosting.Tests.Registration;
 
@@ -29,7 +30,7 @@ public sealed class AddWorkWorkerTests
         store.HandOut(Balances, itemId: 7);
         var handled = new HandledItems();
         HostApplicationBuilder builder = Host.CreateEmptyApplicationBuilder(settings: null);
-        builder.Services.AddSignalHost(LoopbackSignals.Configure);
+        builder.Services.AddSignalHost(LoopbackSignalHost.Configure);
         builder.Services.AddSingleton(provider => new WorkClient(store, provider.GetRequiredService<ISignals>()));
         builder.Services.AddSingleton(handled);
         builder.Services.AddWorkWorker<CompletingHandler>(Balances);
@@ -213,7 +214,7 @@ public sealed class AddWorkWorkerTests
     private static HostApplicationBuilder CreateBuilder(HandOutWorkStore store, HandledItems handled)
     {
         HostApplicationBuilder builder = Host.CreateEmptyApplicationBuilder(settings: null);
-        builder.Services.AddSignalHost(LoopbackSignals.Configure);
+        builder.Services.AddSignalHost(LoopbackSignalHost.Configure);
         builder.Services.AddWork(_ => store);
         builder.Services.AddSingleton(handled);
 

@@ -11,6 +11,11 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     // database's clock.
     public static readonly TimeSpan Lease = TimeSpan.FromSeconds(30);
 
+    // Whether the provider's store is implemented beyond its checks. A shared case of the sprints that implement the
+    // store on PostgreSQL first begins with Assert.SkipUnless(StoreImplemented, SkipReason.NotImplemented), so that it
+    // runs where the store is implemented and is skipped elsewhere (exception X3 of docs/work/exceptions.md).
+    public abstract bool StoreImplemented { get; }
+
     // A new store of the provider over the run's database, as another process would create it.
     public abstract IWorkStore CreateStore();
 
