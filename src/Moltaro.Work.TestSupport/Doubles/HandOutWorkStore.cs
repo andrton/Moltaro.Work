@@ -55,7 +55,6 @@ public sealed class HandOutWorkStore : IWorkStore
     // The completions asked for so far, also those that failed or were refused.
     public int Completions => Volatile.Read(ref _completions);
 
-    // From now on every heartbeat neither renews nor refuses the claims of the item with id itemId.
     // The next heartbeat waits until its token is cancelled; the call of that heartbeat consumes it, so that a test that
     // asks for it before the heartbeat starts cannot take it back too early.
     public void HangNextHeartbeat()
@@ -66,6 +65,7 @@ public sealed class HandOutWorkStore : IWorkStore
         }
     }
 
+    // From now on every heartbeat neither renews nor refuses the claims of the item with id itemId.
     public void Lock(long itemId)
     {
         lock (_lock)

@@ -2,15 +2,17 @@ using Moltaro.Work.Policy;
 
 namespace Moltaro.Work;
 
-// The attempts on a worker's lanes and their leases; its members are called on the worker's loop only.
+// The attempts on a worker's lanes and their leases. Its members are called on the worker's loop only, and none while a
+// task of WaitForEndAsync or HeartbeatAsync is pending: their continuations change _running, _firstEnd,
+// _heartbeatRetryAt and _heartbeatCutAt off the loop.
 internal sealed class WorkLanes
 {
     private readonly WorkWorker _worker;
 
     private readonly CancellationToken _stoppingToken;
 
-    // The run of each attempt on a lane, with its attempt. Only the worker's loop reads and changes it: the loop awaits
-    // WaitForEndAsync and HeartbeatAsync to their end before it calls another member.
+    // The run of each attempt on a lane, with its attempt. Start adds a run on the worker's loop; the continuation of
+    // WaitForEndAsync takes an ended one out off the loop, while the loop calls no member, as the header says.
     private readonly Dictionary<Task<WorkAttemptEndedEventArgs?>, WorkAttempt> _running = [];
 
     // The first end among the runs of _running, made again only when an attempt starts or an end is taken out, so that

@@ -440,7 +440,8 @@ public sealed class WorkWorker
             Task? heartbeat = lanes.NextHeartbeatAt is { } beatAt ? DelayUntilAsync(beatAt, round.Token) : null;
 
             // Started after every other read of the lanes: an attempt that ends meanwhile is taken out of them by the
-            // wait's continuation, on another thread, until the round has awaited it.
+            // wait's continuation on another thread, so the round reads nothing of the lanes until it has awaited that
+            // wait.
             Task<WorkAttemptEndedEventArgs?>? ended = lanes.Free < Lanes ? lanes.WaitForEndAsync(round.Token) : null;
             Task stopped = Task.Delay(Timeout.InfiniteTimeSpan, round.Token);
 
