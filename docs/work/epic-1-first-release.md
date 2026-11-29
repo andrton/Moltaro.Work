@@ -1,9 +1,9 @@
 # Epic 1: First release
 
-**Status:** approved by the owner on 27 November 2026, with the contract of Stage 1; S1 to
-S4 done, and the architect's review of Stage 1; S4A done, after the owner's reading of
-samples 01 and 02; S4B, the API review of 29 November 2026, done; the owner's approval
-of the samples next.
+**Status:** approved by the owner on 27 November 2026, with the contract of Stage 1; Stage 1,
+S1 to S4B, done and approved by the owner with its samples on 29 November 2026; the contract
+of Stage 2, written with the owner's decisions of that day, waits for its review and the
+owner's approval.
 
 ## Standing permission
 
@@ -93,9 +93,9 @@ acceptance. "Today" is the state on 26 November 2026: no code exists.
 
 | # | Requirement | From | Level | Today | Sprints |
 | --- | --- | --- | --- | --- | --- |
-| R1 | An item is written through the caller's `DbTransaction` and exists only if it commits; the library opens no transaction around the caller's write | Rule 1, D1, principle 1 | Must | Absent | S1, S5, S10, S14, S15 |
+| R1 | An item is written through the caller's `DbTransaction` and exists only if it commits; the library opens no transaction around the caller's write | Rule 1, D1, principle 1 | Must | Absent | S1, S5, S9, S14, S15 |
 | R2 | After the application committed its transaction, one call sets the signal of every queue it enqueued into; the library never commits or rolls back the application's transaction | Rule 2 | Must | Absent | S1, S4A, S5 |
-| R3 | The three shapes, as the concept's table of shapes and W2–W4 say | Concept §3, D2 | Must | Absent | S1, S5, S10 |
+| R3 | The three shapes, as the concept's table of shapes and W2–W4 say | Concept §3, D2 | Must | Absent | S1, S5, S9 |
 | R4 | A claim takes due items in a batch; each claimed item gets a new fence; two holders never hold an item; every holder write presents the fence, and a refused one is reported | Rules 4, 5, 9, D3 | Must | Absent | S6, S9, S14, S15 |
 | R5 | A heartbeat keeps a lease; an item whose lease ends without a completion is due again, and that was an attempt | Rule 6 | Must | Absent | S6, S7 |
 | R6 | Failure and a requested retry make the item due after a backoff; after the attempt limit it is dead with its reason; an explicit requeue puts it back; all of it lives in the item | Rules 7, 8, D5 | Must | Absent | S9 |
@@ -108,11 +108,11 @@ acceptance. "Today" is the state on 26 November 2026: no code exists.
 | R13 | The provider contract, and one provider per database with its best SQL, its versioned schema script, which it applies where it is missing, its minimum version and the isolation it needs | Concept §4, D8, D11 | Must | Absent | S1–S3, S4A, S5–S12, S14, S15 |
 | R14 | One conformance suite, written once against the provider contract, run by each provider's test project on its real database in CI, with the concurrency cases of `AGENTS.md` | Concept §4, §9; `AGENTS.md` | Must | Absent | S2, S3, S5–S12, S14, S15 |
 | R15 | A pure decision component with deterministic tests; every rule of concept §3 held by a deterministic test as PQ3 decides | D10, principle 8, concept §9 | Must | Absent | S7, S9, S12 |
-| R16 | The hosting package: a store and workers in a .NET generic host, connected to a Moltaro.Signals `ISignals`; lanes; graceful stop; log lines | Concept §5, D12 | Must | Absent | S4, S8 |
+| R16 | The hosting package: a store and workers in a .NET generic host, connected to a Moltaro.Signals `ISignals`; lanes; graceful stop; log lines | Concept §5, D12 | Must | Absent | S4, S7 |
 | R17 | Samples of intended use that run to the end with `dotnet run` | `AGENTS.md` | Must | Absent | S1, S2, S4, later sprints |
-| R18 | Metrics per queue through `System.Diagnostics.Metrics`: depth, age of the oldest due item, claims, completions, retries, dead items | Concept §9 | Release | Absent | S13 |
+| R18 | Metrics per queue through `System.Diagnostics.Metrics`: depth, age of the oldest due item, claims, completions, retries, dead items | Concept §9 | Release | Absent | S12 |
 | R19 | The measurement program and the figures of concept §9 per provider | Concept §9, principle 13 | Release | Absent | S16 |
-| R20 | The explanations of S17, as Markdown and as HTML | `AGENTS.md`, "Documentation" | Release | Absent | S17 |
+| R20 | The explanations of S16, as Markdown and as HTML | `AGENTS.md`, "Documentation" | Release | Absent | S16 |
 | R21 | Five packages, each depending only on what principle 12 allows, published together from a version tag through Trusted Publishing | D13, D15, principle 12 | Release | The workflows exist; no package | S1–S4, S18 |
 | R22 | `README.md`, the concept, `docs/storage.md` and the explanations say what exists after every sprint | `AGENTS.md`, "Documentation" | Release | Holds: nothing exists and they say so | Every sprint |
 
@@ -193,11 +193,12 @@ here for the owner, with the sprint and the reason.
   handler's token is cancelled and the attempt's lease is renewed no more; the handler's result
   then counts as usual, and a failure after the timeout is recorded as the timeout. The owner
   accepted it on 29 November 2026: a handler that hung kept its item through its heartbeats for
-  ever. S4B makes it; S7 implements it.
+  ever. S4B makes it; S7 implements the cancellation and the end of the renewals, and S9 the
+  record of a failure as the timeout.
 - **S4B, a log or run item requires a payload.** `WorkTransaction.EnqueueAsync` refuses a
   `null` payload for a log or run queue; `""` is an item without data. The owner accepted it
   on 29 November 2026: a payload forgotten at the call is refused there, and
-  `WorkItem.Payload` is `null` only for a coalescing item. S4B makes the check; S10 stores it.
+  `WorkItem.Payload` is `null` only for a coalescing item. S4B makes the check; S9 stores it.
 - **S4B, `delay` replaces `dueAt`.** `WorkTransaction.EnqueueAsync` and
   `IWorkStore.EnqueueAsync` take a `TimeSpan?` counted from the database's now, zero to
   3650 days. The owner accepted it on 29 November 2026: an instant of the application's clock
@@ -212,7 +213,7 @@ here for the owner, with the sprint and the reason.
   has reports `KeyActive`; `Coalesced` is for coalescing alone, and "idempotent" no longer
   describes such a key. The owner accepted it on 29 November 2026: such an enqueue drops its
   payload, which `Coalesced` hid, and the key keeps a second item out only while the first is
-  active. S4B makes it; S10 implements it.
+  active. S4B makes it; S9 implements it.
 - **S4B, `FinishedRetention` and `DeadRetention`.** `Retention` of `WorkQueueOptions` and
   `WorkQueue` becomes `FinishedRetention`, 7 days by default, and `DeadRetention`, 30 days,
   is new; the retention index of the three version-1 scripts becomes `(queue, state,
@@ -223,7 +224,20 @@ here for the owner, with the sprint and the reason.
   is retried: the handler threw, returned no result, or ran longer than its attempt timeout;
   Error for a dead item; Warning for a write the fence refused; Error for `Failed`. Completed,
   released and plain retried attempts write nothing. The owner accepted it on 29 November 2026:
-  a dead item and a lost lease left no line in the log. S4B makes it; S8 and S9 implement it.
+  a dead item and a lost lease left no line in the log. S4B makes it; S7 and S9 implement it.
+- **S6, `ClaimAsync` reports whether more is claimable.** `IWorkStore.ClaimAsync` returns
+  `WorkClaimResult(IReadOnlyList<WorkClaim> Claims, bool MoreClaimable)` instead of the list
+  alone. The owner decided it on 29 November 2026 (Q3): a worker whose claim filled its free
+  lanes hands the signal on only when more is claimable, so that one lane, the default, does
+  not cost a claim and a look for nothing with every item. S6 makes it.
+- **S7, a failed wait ends the raises.** After a wait for the signal that failed, the worker
+  raises neither `Failed` nor `AttemptEnded` during its stop, as after a subscriber that threw,
+  and `RunAsync` ends with the wait's exception alone. The planner's answer to Q5, with the
+  contract of Stage 2. S7 makes it.
+- **S11, the next claimable time of a scoped queue.** `WorkNextDue.UntilClaimable` leaves out a
+  waiting item whose scope is held. The owner decided it on 29 November 2026 (Q2), so that a
+  due item behind a held scope does not hide the later due times of the other scopes. S11
+  makes it.
 
 ## Open questions
 
@@ -260,7 +274,7 @@ a run: kept with its state, attempts and times.
 - **(b) An option `WorkQueueOptions.KeepFinished`,** valid for a log queue only.
 
 **Recommended: (a)**: one shape for one need, and no option whose meaning depends on the
-shape. Briefs: S1, S10; with (b), `KeepFinished` joins S1's contract.
+shape. Briefs: S1, S9; with (b), `KeepFinished` joins S1's contract.
 
 ### PQ3. Where each rule of section 3 is tested
 
@@ -294,7 +308,7 @@ its id. The concept names no read operation among the provider's operations (§4
   operation.
 
 **Recommended: (a)**, as concept §7 leaves "an administration API for dead items beyond
-requeue" for later. Briefs: S2, S3, S10.
+requeue" for later. Briefs: S2, S3, S9.
 
 ### PQ5. The connection strings of the CI service containers
 
@@ -388,11 +402,15 @@ owner with this plan. Briefs point to these entries; the contract of Stage 1 car
 - **W7. Lease ends are not wake-ups.** A worker does not wait for lease ends, which
   heartbeats keep moving, so that no member wakes for nothing. An item whose holder died is
   claimed again by the next claim of any worker after its lease ended, at the latest at an
-  idle bound, as rule 3 bounds a lost signal; `UntilClaimable` is zero once a lease has ended
-  and is never a future lease end. A claim or a delete that takes nothing although the
-  database said something was due waits for the signal or the idle bound, not for that
-  time: the row is locked by a transaction or a holder whose end wakes a worker (W16), and
-  the idle bound covers a rollback.
+  idle bound, as rule 3 bounds a lost signal. `UntilClaimable` is zero once a lease has ended
+  and is never a future lease end; it leaves out a waiting item whose scope is held, which
+  the end of that hold makes claimable (W16). A claim that takes nothing is followed by a
+  look, except a claim made at once after a look that returned zero: that item is locked by
+  a transaction whose end wakes a worker — a commit and its `WakeAsync`, another worker's
+  claim or write (W16) — so the worker waits for the signal or the idle bound, not for that
+  time, and the idle bound covers a rollback. A delete that takes nothing after a look that
+  said something had expired waits in the same way. The owner's answer to Q2 of 29 November
+  2026 added the held scope and the look after a claim that took nothing.
 - **W8. Requeue.** A requeue makes a dead item waiting at once, with attempts counted from
   zero; its last reason stays until the next failure. It runs on the store's own connection
   in a transaction of its own, then sets the queue's signal. It is refused with a status of
@@ -428,11 +446,16 @@ owner with this plan. Briefs point to these entries; the contract of Stage 1 car
   because SQL Server ignores trailing spaces when it compares.
 - **W16. Handing on.** A set wakes one member of a group (W11), so a worker that knows of
   claimable work it does not take sets the queue's key itself: after a claim that filled its
-  free lanes, when a due time it knows is reached while no lane is free, once for that time,
-  and after a write of its own that makes an item waiting at once — a completion that
-  applies a mark, a release, the end of a hold in a scoped queue. After a write that makes
-  an item waiting later, its next deadline is at most that delay. A worker woken for nothing
-  costs one claim.
+  free lanes and reported more claimable work, when a due time it knows is reached while no
+  lane is free, once for that time, and after it released an item at its stop. After any
+  other write of its own that ends an attempt, it takes what that write made claimable on
+  the lane the write freed: it claims again when its last claim reported more, and otherwise
+  looks, which finds an item that the write made waiting at once — a completion that applies
+  a mark, the end of a hold in a scoped queue. After a retry, its next deadline is at most
+  the retry's delay. While no lane is free it does not wait for its signal, which a set then
+  hands to another member or leaves pending for its next wait. A worker woken for nothing
+  costs a claim and a look. The owner's answer to Q3 of 29 November 2026 made the claim
+  report whether more is claimable.
 
 ### Rules and their tests
 
@@ -464,13 +487,13 @@ tested in `Moltaro.Work.Tests`; "conformance" is the suite on each real database
   on the full and the refactoring track, `docs/` or `chore/` on the light one.
 - **Models and effort.** Every agent is Opus 5.5 (`claude-opus-5-5`), at the effort of
   [Models and effort](process.md#models-and-effort); each brief names its implementer's.
-- **The architect's review** follows every merged sprint, as the next coordinator's first
-  task, and reads the whole code base after a stage's last sprint. A refactoring sprint
-  (S7R after S7) exists only when an entry of its list was taken; it has a refactorer at
-  `high`, and its brief says that KISS holds there as everywhere. In Stage 1, by the owner's
-  decision of 27 November 2026, S4 runs beside S3, each in a checkout of its own and merged
-  in turn, and one architect's review of the whole code base follows S4 instead of one
-  after S3.
+- **The architect's review** runs once per stage, after its last sprint is merged, as the
+  first task of the next stage's coordinator, and reads the whole code base (the owner,
+  29 November 2026; in Stage 1 it followed S1 and S4). A refactoring sprint named after that
+  sprint (S7R after S7) exists only when an entry of its list was taken; it has a refactorer
+  at `high`, and its brief says that KISS holds there as everywhere. In Stage 1, by the
+  owner's decision of 27 November 2026, S4 ran beside S3, each in a checkout of its own and
+  merged in turn.
 - **Stages and their contracts.** The contract of Stage 1 is written out below and is
   approved with this plan. For a later stage the briefs say what the sprint must achieve and
   the cases that prove it, not how its SQL or its loop is built; before the stage begins,
@@ -521,7 +544,7 @@ tested in `Moltaro.Work.Tests`; "conformance" is the suite on each real database
   | `05-Retries` | `RetriesAndRequeue` | Over two coalescing queues, waiting for `AttemptEnded`: a handler that asks for a retry with a reason and gives an item up with one, a handler that throws until its item is dead after its attempt limit, and its requeue | S4, S4A, S4B |
   | `06-LogsAndRuns` | `LogsAndRuns` | A log item with its payload, a run with a key enqueued twice, the second reporting `KeyActive`, and the run kept finished | S4, S4B |
   | `07-Scopes` | `ScopedItems` | A scoped run queue: one import per customer at a time, two of one customer one after another in no promised order, one of another customer beside them | S4, S4B |
-  | `08-Deployment` | `TwoProcesses` | Two generic hosts as two processes: a worker service with the one reachable `AddSignalHost`, `AddWork` and `AddWorkWorker`, and a web application with `AddSignalClient` and `AddWork` that enqueues | S4B; runs in S8 |
+  | `08-Deployment` | `TwoProcesses` | Two generic hosts as two processes: a worker service with the one reachable `AddSignalHost`, `AddWork` and `AddWorkWorker`, and a web application with `AddSignalClient` and `AddWork` that enqueues | S4B; runs in S7 |
   | `09-EfCore` | `EnqueueWithEfCore` | An EF Core `DbContext` with an execution strategy: a unit of work that begins its transaction, joins it once, passes the `WorkTransaction` along, saves, enqueues, commits and wakes | S4B; runs in S5 |
   | `10-Recurring` | `RecurringWork` | A coalescing queue whose handler enqueues its own key with a delay, so that the mark to run again brings the next run | S4B; runs in S7 |
 - **Documents.** In the documents step the coordinator brings `README.md`, the concept,
@@ -533,18 +556,21 @@ tested in `Moltaro.Work.Tests`; "conformance" is the suite on each real database
 ### Order
 
 ```text
-Stage 1 (contract)      S1 core ── S2 PostgreSQL schema ── S3 SQL Server and MySQL schemas ── S4 hosting, samples ── S4A commit, schema
-Stage 2 (thinnest path) S5 coalescing enqueue ── S6 claim, lease, fence ── S7 worker ── S8 hosting
-Stage 3 (widen)         S9 retries ── S10 logs and runs ── S11 scopes ── S12 retention ── S13 metrics
+Stage 1 (contract)      S1 core ── S2 PostgreSQL schema ── S3 SQL Server and MySQL schemas ── S4 hosting, samples ── S4A commit, schema ── S4B API review
+Stage 2 (thinnest path) S5 coalescing enqueue ── S6 claim, lease, fence ── S7 worker and hosting
+Stage 3 (widen)         S9 retries, logs and runs ── S11 scopes ── S12 retention and metrics
 Stage 4 (providers)     S14 SQL Server ── S15 MySQL
-Stage 5 (release)       S16 measurements ── S17 explanations ── S18 release 0.1.0
+Stage 5 (release)       S16 measurements and explanations ── S18 release 0.1.0
 ```
 
 Stage 1 is split by package, each schema with its provider, so that a schema is reviewed
 with the facts of its database. Stage 2 is split by zone: the write in the caller's
-transaction, the claim and its fence, the loop on top of them. Stage 3 widens on PostgreSQL
-alone, so that each mechanism is designed and reviewed once before Stage 4 writes it for
-two more databases against a finished conformance suite.
+transaction, the claim and its fence, the loop on top of them with its hosting. Stage 3
+widens on PostgreSQL alone, so that each mechanism is designed and reviewed once before
+Stage 4 writes it for two more databases against a finished conformance suite. By the
+owner's decision of 29 November 2026, S8, S10, S13 and S17 are merged into the sprint before
+each; their numbers stay in the Status table, so that a reference to them leads to that
+sprint. From Stage 2 on, the architect's review follows the last sprint of each stage.
 
 ### Status
 
@@ -559,17 +585,17 @@ two more databases against a finished conformance suite.
 | S4B | The API review: outcomes, results, timeouts, keys and samples | Full | Done, in two review rounds |
 | S5 | Coalescing enqueue, the wake and the schema, on PostgreSQL | Full | Not started |
 | S6 | Claim, lease, heartbeat and fenced completion | Full | Not started |
-| S7 | The worker: lanes, waking and stop | Full | Not started |
-| S8 | The hosting package works | Full | Not started |
-| S9 | Retries, dead items, release and requeue | Full | Not started |
-| S10 | Logs and runs | Full | Not started |
+| S7 | The worker and its hosting | Full | Not started |
+| S8 | Merged into S7 | — | — |
+| S9 | Retries, dead items, release and requeue; logs and runs | Full | Not started |
+| S10 | Merged into S9 | — | — |
 | S11 | Scopes | Full | Not started |
-| S12 | Retention | Full | Not started |
-| S13 | Metrics | Full | Not started |
+| S12 | Retention and metrics | Full | Not started |
+| S13 | Merged into S12 | — | — |
 | S14 | The SQL Server provider | Full | Not started |
 | S15 | The MySQL provider | Full | Not started |
-| S16 | The measurements | Light | Not started |
-| S17 | The explanations | Light | Not started |
+| S16 | The measurements and the explanations | Light | Not started |
+| S17 | Merged into S16 | — | — |
 | S18 | The release of 0.1.0 | Light | Not started |
 
 A sprint of Stages 2–5 starts only once its stage's contract is approved.
@@ -967,13 +993,13 @@ Opus 5.5, `high` · **Needs:** S1.
     are not `NpgsqlConnection` → `ArgumentException` (it creates one connection to see,
     opens nothing, and disposes it). It keeps the data source, which the application owns
     and disposes.
-  - `SchemaScript` returns the text of version 1, as below, from the first sprint on.
+  - `SchemaScript` returns the text of version 1 from the first sprint on.
   - Each member of `IWorkStore` throws `NotSupportedException` until its sprint:
-    `EnqueueAsync` S5 for a coalescing queue, S10 for a log or run queue, S11 with a scope;
+    `EnqueueAsync` S5 for a coalescing queue, S9 for a log or run queue, S11 with a scope;
     `ClaimAsync` S6, S11 for a scoped queue; `HeartbeatAsync` S6; `CompleteAsync` S6 for a
-    coalescing item, S10 for a log or run item; `CheckDatabaseAsync` and `GetNextDueAsync`
-    S7; `RetryAsync`, `GiveUpAsync`, `ReleaseAsync` and `RequeueAsync` S9;
-    `DeleteExpiredAsync` S12.
+    coalescing item, S9 for a log or run item; `CheckDatabaseAsync` S5; `GetNextDueAsync` S7,
+    S11 for a scoped queue; `RetryAsync`, `GiveUpAsync`, `ReleaseAsync` and `RequeueAsync`
+    S9; `DeleteExpiredAsync` S12.
   - Its members of `IWorkStore` carry `/// <inheritdoc/>`, and the type documents only the
     provider's own facts: PostgreSQL 15 or later, the oldest release supported on
     26 November 2026, with a database encoding of UTF8, which `CheckDatabaseAsync` checks
@@ -983,102 +1009,20 @@ Opus 5.5, `high` · **Needs:** S1.
     (40001), and any enqueue may fail with `deadlock_detected` (40P01), both as
     `PostgresException` (W10).
 - **In `Moltaro.Work`**, from the architect's review after S1. The `<returns>` of the five
-  fenced writes of `IWorkStore` say "held, with the claim's fence", as its remarks and the
-  table below do. `WorkTransaction.EnqueueAsync` no longer catches what
+  fenced writes of `IWorkStore` say "held, with the claim's fence", as its remarks and
+  `docs/storage.md` do. `WorkTransaction.EnqueueAsync` no longer catches what
   `IWorkStore.EnqueueAsync` throws by the call: only an enqueue whose task faulted or was
   cancelled closes the transaction, as S1's brief says, and the provider's
   `ArgumentException` for a connection of another database, which it now documents, leaves
   the transaction open, as the core's own argument errors do. S2 lists this under
   [Changes of the contract](#changes-of-the-contract).
-- **The schema, version 1.** The text of `Schema/version-1.sql`, which the implementer
-  writes as it stands here, apart from comments:
-
-  ```sql
-  -- Moltaro.Work schema version 1, PostgreSQL 15 or later.
-  CREATE TABLE moltaro_work_schema (
-      version integer NOT NULL
-  );
-
-  INSERT INTO moltaro_work_schema (version) VALUES (1);
-
-  CREATE TABLE moltaro_work_item (
-      id           bigint       GENERATED ALWAYS AS IDENTITY,
-      queue        varchar(100) COLLATE "C" NOT NULL,
-      state        smallint     NOT NULL,
-      item_key     varchar(200) COLLATE "C",
-      active_key   varchar(200) COLLATE "C",
-      scope        varchar(200) COLLATE "C",
-      payload      text,
-      due_at       timestamptz  NOT NULL,
-      again_due_at timestamptz,
-      lease_until  timestamptz,
-      fence        bigint       NOT NULL DEFAULT 0,
-      attempts     integer      NOT NULL DEFAULT 0,
-      enqueued_at  timestamptz  NOT NULL,
-      claimed_at   timestamptz,
-      finished_at  timestamptz,
-      reason       text,
-      CONSTRAINT moltaro_work_item_pk PRIMARY KEY (id),
-      CONSTRAINT moltaro_work_item_state CHECK (state BETWEEN 1 AND 4),
-      CONSTRAINT moltaro_work_item_lease CHECK ((state = 2) = (lease_until IS NOT NULL)),
-      CONSTRAINT moltaro_work_item_finished CHECK ((state >= 3) = (finished_at IS NOT NULL))
-  );
-
-  CREATE UNIQUE INDEX moltaro_work_item_active_key ON moltaro_work_item (queue, active_key)
-      WHERE active_key IS NOT NULL;
-  CREATE INDEX moltaro_work_item_waiting ON moltaro_work_item (queue, due_at, id) WHERE state = 1;
-  CREATE INDEX moltaro_work_item_held ON moltaro_work_item (queue, lease_until) WHERE state = 2;
-  CREATE INDEX moltaro_work_item_ended ON moltaro_work_item (queue, finished_at) WHERE state IN (3, 4);
-
-  CREATE TABLE moltaro_work_scope (
-      queue   varchar(100) COLLATE "C" NOT NULL,
-      scope   varchar(200) COLLATE "C" NOT NULL,
-      item_id bigint       NOT NULL,
-      CONSTRAINT moltaro_work_scope_pk PRIMARY KEY (queue, scope)
-  );
-  ```
-
-  What the schema means, which `docs/storage.md` says once for all three databases:
-  - `state`: 1 waiting, 2 held, 3 finished, 4 dead. A coalescing item is never finished:
-    it is deleted.
-  - `active_key` reserves a key: for a coalescing item it is `item_key` in every state
-    (one row per key, W3); for a log or run item it is `item_key` while waiting or held and
-    `NULL` otherwise (W2). Its unique index is the one mechanism of "one per key" in every
-    provider.
-  - `due_at` is when a waiting item may be claimed; `lease_until` when a held item's lease
-    ends; `again_due_at` the mark "run again" of W3; `fence` grows by one with every claim
-    and is never reset (W1); `attempts` counts claims since the item was added, revived or
-    requeued, less those a release gave back; `enqueued_at`, `claimed_at` (the last claim)
-    and `finished_at` (finished or dead) are the times of a run's history; `reason` the last
-    failure, at most 4000 characters.
-  - A row of `moltaro_work_scope` exists exactly while an item of that scope is held, and
-    names it; its primary key is the scope rule without advisory locks (D9, S11).
-  - The schema's version is the one row of `moltaro_work_schema`; a later version comes
-    with a script that changes the tables and that row.
-  - No foreign key, because `READPAST` and skip-locked reads still wait on them.
-- **`docs/storage.md`.** Written by this sprint: what each operation of `IWorkStore` does
-  to an item, per state and shape, as this table says; the meaning of the schema above;
-  for PostgreSQL its script, minimum version, isolation and the errors of an enqueue. It
-  carries the schema version. PQ4 (a) makes it the contract an application reads runs by.
-
-  | Operation | Applies to | Effect, all times by the database's clock |
-  | --- | --- | --- |
-  | Enqueue | No row with that active key | A waiting row; `due_at` the later of the due time and now (W5) |
-  | | Coalescing, waiting | `due_at` the earlier of the two, unless it waits for a retry (PQ8) |
-  | | Coalescing, held | `again_due_at` the earlier of the two |
-  | | Coalescing, dead | Waiting, `due_at` as a new one, `attempts` 0 (PQ1) |
-  | | Log or run, active key | Nothing; `Coalesced` |
-  | Claim | Waiting with `due_at` reached, or held with `lease_until` reached | Held; `fence` and `attempts` plus one; `lease_until` now plus the lease; `claimed_at` now; at most one item per scope, with its scope row |
-  | Heartbeat | Held, with the claim's fence | `lease_until` now plus the lease |
-  | Complete | Held, with the claim's fence | Coalescing: deleted, or waiting at `again_due_at` with `attempts` 0; log: deleted; run: finished |
-  | Retry | Held, with the claim's fence | Waiting at now plus the delay, with the reason |
-  | Give up | Held, with the claim's fence | Dead with the reason; a coalescing item with a mark as PQ1 says |
-  | Release | Held, with the claim's fence | Waiting at now, with the attempts it had before the claim (PQ7); a mark stays, as with a retry |
-  | Requeue | Dead | Waiting at now, `attempts` 0 (W8) |
-  | Delete expired | Finished or dead, `finished_at` older than the retention | Deleted, at most the batch, oldest first |
-
-  A fenced write that ends a hold also deletes the item's scope row. A finished or dead
-  log or run item gives up its `active_key`.
+- **The schema, version 1.** `Schema/version-1.sql`, the one copy of the schema by the
+  owner's decision of 29 November 2026; [`docs/storage.md`](../storage.md#the-schema-version-1)
+  says what it means, once for all three databases.
+- **`docs/storage.md`.** Written by this sprint: what each operation of `IWorkStore` does to an
+  item, per state and shape; what the schema means; for PostgreSQL its script, minimum
+  version, isolation and the errors of an enqueue. It carries the schema version. PQ4 (a)
+  makes it the contract an application reads runs by.
 - **To read.** [The study](#the-study) and this plan's W1–W16; the PostgreSQL documentation
   of `INSERT … ON CONFLICT`, partial indexes, `SELECT … FOR UPDATE SKIP LOCKED` and its
   date and time functions.
@@ -1182,110 +1126,9 @@ Opus 5.5, `xhigh` · **Needs:** S2.
     any isolation, concurrent enqueues of one key in callers' transactions can deadlock
     (1213) or wait out `innodb_lock_wait_timeout` (1205), as `MySqlException` (W10), as the
     review of S3 corrected.
-- **The schemas, version 1.** `Schema/version-1.sql` of each, written as it stands here,
-  with the primary key of `moltaro_work_schema` that "Changes of the contract" adds to all
-  three scripts.
-
-  ```sql
-  -- Moltaro.Work schema version 1, SQL Server 2019 or later. Needs READ_COMMITTED_SNAPSHOT ON.
-  SET ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL, QUOTED_IDENTIFIER ON;
-  SET NUMERIC_ROUNDABORT OFF;
-
-  CREATE TABLE moltaro_work_schema (
-      version int NOT NULL
-  );
-
-  INSERT INTO moltaro_work_schema (version) VALUES (1);
-
-  CREATE TABLE moltaro_work_item (
-      id           bigint         IDENTITY(1, 1) NOT NULL,
-      queue        varchar(100)   COLLATE Latin1_General_100_BIN2 NOT NULL,
-      state        tinyint        NOT NULL,
-      item_key     nvarchar(200)  COLLATE Latin1_General_100_BIN2 NULL,
-      active_key   nvarchar(200)  COLLATE Latin1_General_100_BIN2 NULL,
-      scope        nvarchar(200)  COLLATE Latin1_General_100_BIN2 NULL,
-      payload      nvarchar(max)  NULL,
-      due_at       datetime2(6)   NOT NULL,
-      again_due_at datetime2(6)   NULL,
-      lease_until  datetime2(6)   NULL,
-      fence        bigint         NOT NULL CONSTRAINT moltaro_work_item_fence_default DEFAULT 0,
-      attempts     int            NOT NULL CONSTRAINT moltaro_work_item_attempts_default DEFAULT 0,
-      enqueued_at  datetime2(6)   NOT NULL,
-      claimed_at   datetime2(6)   NULL,
-      finished_at  datetime2(6)   NULL,
-      reason       nvarchar(4000) NULL,
-      CONSTRAINT moltaro_work_item_pk PRIMARY KEY CLUSTERED (id),
-      CONSTRAINT moltaro_work_item_state CHECK (state BETWEEN 1 AND 4),
-      CONSTRAINT moltaro_work_item_lease
-          CHECK ((state = 2 AND lease_until IS NOT NULL) OR (state <> 2 AND lease_until IS NULL)),
-      CONSTRAINT moltaro_work_item_finished
-          CHECK ((state >= 3 AND finished_at IS NOT NULL) OR (state < 3 AND finished_at IS NULL))
-  );
-
-  CREATE UNIQUE INDEX moltaro_work_item_active_key ON moltaro_work_item (queue, active_key)
-      WHERE active_key IS NOT NULL;
-  CREATE INDEX moltaro_work_item_waiting ON moltaro_work_item (queue, due_at, id) WHERE state = 1;
-  CREATE INDEX moltaro_work_item_held ON moltaro_work_item (queue, lease_until) WHERE state = 2;
-  CREATE INDEX moltaro_work_item_ended ON moltaro_work_item (queue, finished_at) WHERE state IN (3, 4);
-  ALTER TABLE moltaro_work_item SET (LOCK_ESCALATION = DISABLE);
-
-  CREATE TABLE moltaro_work_scope (
-      queue   varchar(100)  COLLATE Latin1_General_100_BIN2 NOT NULL,
-      scope   nvarchar(200) COLLATE Latin1_General_100_BIN2 NOT NULL,
-      item_id bigint        NOT NULL,
-      CONSTRAINT moltaro_work_scope_pk PRIMARY KEY CLUSTERED (queue, scope)
-  );
-  ```
-
-  ```sql
-  -- Moltaro.Work schema version 1, MySQL 8.4 or later, InnoDB. Times are UTC.
-  CREATE TABLE moltaro_work_schema (
-      version int NOT NULL
-  ) ENGINE = InnoDB;
-
-  INSERT INTO moltaro_work_schema (version) VALUES (1);
-
-  CREATE TABLE moltaro_work_item (
-      id           bigint       NOT NULL AUTO_INCREMENT,
-      queue        varchar(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-      state        tinyint      NOT NULL,
-      item_key     varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
-      active_key   varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
-      scope        varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
-      payload      longtext     CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
-      due_at       datetime(6)  NOT NULL,
-      again_due_at datetime(6)  NULL,
-      lease_until  datetime(6)  NULL,
-      fence        bigint       NOT NULL DEFAULT 0,
-      attempts     int          NOT NULL DEFAULT 0,
-      enqueued_at  datetime(6)  NOT NULL,
-      claimed_at   datetime(6)  NULL,
-      finished_at  datetime(6)  NULL,
-      reason       text         CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
-      CONSTRAINT moltaro_work_item_pk PRIMARY KEY (id),
-      CONSTRAINT moltaro_work_item_state CHECK (state BETWEEN 1 AND 4),
-      CONSTRAINT moltaro_work_item_lease CHECK ((state = 2) = (lease_until IS NOT NULL)),
-      CONSTRAINT moltaro_work_item_finished CHECK ((state >= 3) = (finished_at IS NOT NULL)),
-      UNIQUE INDEX moltaro_work_item_active_key (queue, active_key),
-      INDEX moltaro_work_item_waiting (queue, state, due_at, id),
-      INDEX moltaro_work_item_held (queue, state, lease_until),
-      INDEX moltaro_work_item_ended (queue, finished_at)
-  ) ENGINE = InnoDB;
-
-  CREATE TABLE moltaro_work_scope (
-      queue   varchar(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
-      scope   varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
-      item_id bigint       NOT NULL,
-      CONSTRAINT moltaro_work_scope_pk PRIMARY KEY (queue, scope)
-  ) ENGINE = InnoDB;
-  ```
-
-  The differences: SQL Server's filtered indexes stand for PostgreSQL's partial ones, and
-  its checks are spelled out. MySQL has no partial index: a unique index over a nullable
-  `active_key` admits any number of `NULL`, which gives the same "one per active key"; its
-  waiting and held indexes lead with `state`, and the ended one needs none, because the
-  checks set `finished_at` exactly for ended rows. `datetime2(6)` and `datetime(6)` keep
-  microseconds; the binary collations keep W15, and `utf8mb4_0900_bin` does not pad.
+- **The schemas, version 1.** `Schema/version-1.sql` of each, meaning what S2's does, with the
+  primary key of `moltaro_work_schema` that "Changes of the contract" adds to all three
+  scripts; [`docs/storage.md`](../storage.md) says where each database differs.
 - **To read.** S2's brief and `docs/storage.md` as S2 left it.
 - **Acceptance.** For each of the two, as S2's: the script applies and records 1, the
   constructor's checks, the references (`Microsoft.Data.SqlClient` or `MySqlConnector`),
@@ -1332,7 +1175,7 @@ Opus 5.5, `xhigh` · **Needs:** S2.
   ```
 
   - Both: a `null` argument that is not optional → `ArgumentNullException`; then
-    `NotSupportedException` until S8.
+    `NotSupportedException` until S7.
   - `AddWork` documents: it registers the `IWorkStore` that `createStore` makes, once, and
     a `WorkClient` over it and the container's `ISignals`, both singletons; the client's
     clock is `TimeProvider.System`, the default clock of `Moltaro.Signals.Hosting` 0.1.0,
@@ -1349,7 +1192,7 @@ Opus 5.5, `xhigh` · **Needs:** S2.
     every item it creates a scope of its own and resolves `THandler` in it. The worker runs
     from the start of the application until it stops, bounded by the host's shutdown
     timeout (W9). A second worker of a queue with the same name in one
-    container → `ArgumentException` (`queue`), from S8. It writes these log lines through
+    container → `ArgumentException` (`queue`), from S7. It writes these log lines through
     the container's `ILoggerFactory`, with the named values as structured properties and a
     message text that is not part of the contract: category `Moltaro.Work.WorkWorker`,
     Warning, when a handler threw, with `Queue`, `ItemId`, `Attempt` and the exception;
@@ -1421,12 +1264,14 @@ Opus 5.5, `xhigh` · **Needs:** S4A and the owner's acceptance of the API review
 
 ## Stage 2: the thinnest path on PostgreSQL
 
-Its contract is written before S5; the public contract of Stage 1 should carry it.
+Its contract is written out below, with the owner's decisions of 29 November 2026. Its public
+changes, `WorkClaimResult` (S6) and sentences of documentation (S6, S7), are listed under
+[Changes of the contract](#changes-of-the-contract).
 
 ### S5 · Coalescing enqueue, the wake and the schema, on PostgreSQL
 
 **Track:** full · **Branch:** `epic-1/sprint-05-coalescing-enqueue` · **Implementer:** Opus
-5.5, `xhigh` · **Needs:** S4A and the approval of Stage 2's contract.
+5.5, `xhigh` · **Needs:** S4B and the approval of Stage 2's contract.
 
 - **Goal.** A coalescing item enqueued in the caller's transaction on PostgreSQL exists only
   if that transaction commits, and `WakeAsync` after the commit sets its queue's signal; the
@@ -1443,6 +1288,9 @@ Its contract is written before S5; the public contract of Stage 1 should carry i
   comes from the driver. From S4B: the enqueue's `delay`, counted from the database's now; the
   check of `Join`'s connection, which S5 holds on Npgsql, whose transaction objects are
   recycled.
+- **CI** (the architect's entry 5 after Stage 1): one step of the `build` job runs the samples
+  after the tests, `dotnet run --project Moltaro.Work.Samples -c Release --no-build`. A sample
+  that stops at a refusal says where and the program goes on, so it still exits 0.
 - **Acceptance.** Conformance, area `Enqueue`: a second enqueue of a committed key reports
   `Coalesced` with the first's id, and after a rollback `Added`; two transactions that
   enqueue one key at once leave one item: at REPEATABLE READ the second either fails with
@@ -1453,7 +1301,7 @@ Its contract is written before S5; the public contract of Stage 1 should carry i
   Conformance, area `Schema`, which S4A wrote: where the schema is missing `ApplySchemaAsync`
   creates it, a second call changes nothing, another version is refused, and two calls at
   once both end with the schema in place. The samples `EnqueueInTransaction` and
-  `EnqueueWithEfCore` (09) run to the end.
+  `EnqueueWithEfCore` (09) run to the end, in CI as well.
 - **Out of scope.** Claims, logs, runs, scopes.
 
 ### S6 · Claim, lease, heartbeat and fenced completion
@@ -1465,7 +1313,45 @@ Its contract is written before S5; the public contract of Stage 1 should carry i
   heartbeats, claimed again by the next claim after its lease ended, with no rescuer
   process, and completed only by its current holder.
 - **Contract.** `ClaimAsync` for an unscoped queue, `HeartbeatAsync`, and `CompleteAsync`
-  for a coalescing item.
+  for a coalescing item. In `Moltaro.Work`, in the contract commit, the change of Q3:
+
+  ```csharp
+  public readonly record struct WorkClaimResult(IReadOnlyList<WorkClaim> Claims, bool MoreClaimable);
+
+  // IWorkStore, instead of Task<IReadOnlyList<WorkClaim>>:
+  Task<WorkClaimResult> ClaimAsync(WorkQueue queue, int count, TimeSpan lease, CancellationToken cancellationToken);
+  ```
+
+  - `WorkClaimResult` is documented as `WorkEnqueueResult` is: `Claims` holds at most the
+    count asked for, empty when nothing was claimable; `MoreClaimable` says that the claim
+    found a claimable item beyond those it took, one that a larger count would have taken,
+    so it is never `true` with fewer claims than asked for, and another claim may take that
+    item first; a `default` value has no list, which no claim returns.
+  - Each provider knows it in the claim's own statement: the claim reads one candidate more
+    than `count`, skipping locked rows, and takes `count` — PostgreSQL in the CTE of its
+    `UPDATE … RETURNING`, SQL Server with `TOP` under `UPDLOCK, READPAST`, MySQL in the
+    `SELECT … FOR UPDATE SKIP LOCKED` that begins its claim. No statement more: one row more
+    is read and locked until the claim's transaction ends, and the worker that saw it hands
+    the signal on.
+  - Edits that state nothing new, in the same commit: the three stores' `ClaimAsync`, SQL
+    Server's and MySQL's still refusing; the doubles `RecordingWorkStore` and
+    `HandOutWorkStore`, the second reporting `MoreClaimable` while it has claims left; the
+    conformance cases, which read `Claims`.
+  - Sentences of documentation: `HeartbeatAsync` returns the refused claims as the objects of
+    `claims` themselves (the architect's entry 6 after Stage 1); `docs/storage.md` says that
+    a claim reports whether it left a claimable item.
+- **Counting statements,** written once for S6, S7, S14 and S15 (the architect's entry 3
+  after Stage 1). In TestSupport, folder `Conformance`, `public sealed class StatementCount`
+  with `public int Value { get; }`, readable while the store runs, and `public void Add()`,
+  called once for each command that the driver traces; in `ConformanceDatabase`,
+  `public abstract IWorkStore CreateStore(StatementCount statements)`, a store as
+  `CreateStore()` makes one, over a data source of its own whose commands, and no other
+  store's, add to `statements`. `PostgreSqlDatabase` counts through the tracing that such a
+  data source configures for itself (`NpgsqlDataSourceBuilder.ConfigureTracing`) and disposes
+  those data sources with the run. `SqlServerDatabase` and `MySqlDatabase` throw
+  `NotSupportedException` until S14 and S15, which count through Microsoft.Data.SqlClient's
+  `DiagnosticListener` and MySqlConnector's `ActivitySource`, telling the store's commands
+  apart by a name of its data source, such as the application name of its connection string.
 - **Acceptance.** Conformance, area `Claims`: a committed item is claimable (rule 1); many
   claimers at once never return one item twice and together return all; a claim returns
   at most `count`; an item due later by the database's clock, S4B's case of an enqueue with a
@@ -1477,94 +1363,186 @@ Its contract is written before S5; the public contract of Stage 1 should carry i
   completion while an enqueue of the key is uncommitted waits for it, then makes the item
   waiting again with attempts from zero if it committed and deletes it if it rolled back,
   and is never refused with a current fence; a transaction that keeps one held item locked
-  delays no heartbeat of the other claims. Statements per item for claim and completion
-  are reported.
+  delays no heartbeat of the other claims; a claim of two of three claimable items reports
+  `MoreClaimable`, and one that takes the last claimable item, or leaves only an item due
+  later or one that an open transaction keeps locked, does not. The statements per item of
+  the claim and the completion of a batch, counted with `StatementCount`, are written to the
+  test's output.
 - **Out of scope.** The worker loop, retries, scopes.
 
-### S7 · The worker: lanes, waking and stop
+### S7 · The worker and its hosting
 
-**Track:** full · **Branch:** `epic-1/sprint-07-worker` · **Implementer:** Opus 5.5,
-`xhigh` · **Needs:** S6.
+**Track:** full · **Branch:** `epic-1/sprint-07-worker-and-hosting` · **Implementer:** Opus
+5.5, `xhigh` · **Needs:** S6.
 
 - **Goal.** The thinnest path end to end: a committed coalescing item is handled by a
-  `WorkWorker` woken through Moltaro.Signals; due times wake it on the database's clock
-  (W6); the idle bound limits a lost signal.
-- **Contract.** `WorkWorker.RunAsync`; `GetNextDueAsync` of PostgreSQL, whose
-  `CheckDatabaseAsync` S5 implements; the decision component, folder and namespace
-  `Moltaro.Work.Policy`, depending on nothing of the library, for the wait of W6 and for
-  when a lease counts as lost, its internal types named with the stage's contract. The
-  stage's contract also names the internal types of the loop, so that `WorkWorker` does not
-  hold every responsibility of it. No lock is held across the await of a handler, and each
-  claim's lease is judged by its own heartbeats. Until S9 a failed
-  handler's item is left to its lease, and the refusal of `RetryAsync` is reported through
-  `Failed`. `Failed` is raised by a loop over its invocation list
-  (`Delegate.EnumerateInvocationList`), one subscriber at a time, and so is `AttemptEnded`,
-  after every write of an outcome or its refusal by the fence; the
-  `#pragma warning disable CS0067` of `WorkWorker.cs` is removed for both events, which ends
-  exception X2. From S4B also: `AttemptTimeout`, and the worker's side of
-  `WorkHandlerResult`, `GiveUp` and a `null` result included.
-  If one agent and one review cannot carry S7, the stage's contract splits it:
-  the decision component with the waking, then the lanes with heartbeats and stop.
-- **Acceptance.** Policy tests of the wait and of lease loss at their edges. Conformance,
-  area `Worker`, whose class S2 left empty and S7 fills, with an in-process `SignalHost`
-  and one `FakeTimeProvider` for host and client, which `LoopbackSignalHost` takes as a
-  parameter: a commit and its `WakeAsync` start the handler without moving a clock; an item
-  due in 30 seconds starts once both clocks moved; an idle worker sends no statement before
-  its idle bound and one then, counted through the driver's tracing; two workers of one
-  lane each share a commit of three items without waiting for an idle bound, and a due time
-  reached while one worker's lanes are busy, or a completion that applies a mark, wakes the
-  other (W16); a due item locked by an open transaction costs no statement until that
-  transaction ends or the idle bound (W7); with three lanes at most three handlers run at
-  once; a handler that outlives the lease keeps its item; one whose item was claimed again,
-  by another worker or on another lane of its own, has its token cancelled and its
-  completion refused; a stop cancels the handlers and `RunAsync` completes after they ended;
-  a wrong schema version, or a database not in UTF8, ends `RunAsync` with
-  `InvalidOperationException`; an unreachable database raises `Failed` and the worker goes
-  on after `FailureDelay`; of two subscribers to `Failed`, the second is called when the
-  first throws, `Failed` is not raised again, and `RunAsync` then ends with the first one's
-  exception, after the stop; a failing `WaitAsync` ends `RunAsync`; the cases of S4B in this
-  area: `AttemptEnded` with `Completed` and with `Refused`. The samples `WorkerWithoutHost` and
-  `RecurringWork` (10) run to the end.
-- **Out of scope.** Retries, hosting.
+  `WorkWorker` woken through Moltaro.Signals, without a host and in a generic host; due
+  times wake it on the database's clock (W6); the idle bound limits a lost signal. It
+  carries S8, the hosting package, which the owner merged into it on 29 November 2026.
+- **Contract, public.** `WorkWorker.RunAsync`; `AddWork` and `AddWorkWorker` as S4
+  documents them, the refusal of a second worker of one queue included; `GetNextDueAsync`
+  of PostgreSQL for an unscoped queue, S11 for a scoped one. Sentences of documentation, in
+  the commit that carries what they describe: the remarks of `RunAsync` on handing on and
+  on waiting say what W16 and W7 now say; Q5 ends the summary of `AttemptEnded` with "…until
+  a raise in which a subscriber threw, or a wait for the signal that failed", and adds to the
+  sentence of `RunAsync` on a failed wait "and raises neither event during that stop"; the
+  remarks name what is not implemented yet: the write of an attempt that did not complete
+  (S9) and the deletes of expired items (S12). The `#pragma warning disable CS0067` of
+  `WorkWorker.cs` goes, which ends exception X2.
+- **Contract, internal: the decision component,** folder and namespace
+  `Moltaro.Work.Policy`, which depends on nothing of the library; its tests are in
+  `Moltaro.Work.Tests`, folder `Policy`.
 
-### S8 · The hosting package works
+  ```csharp
+  namespace Moltaro.Work.Policy;
 
-**Track:** full · **Branch:** `epic-1/sprint-08-hosting` · **Implementer:** Opus 5.5,
-`high` · **Needs:** S7.
+  internal static class WaitPolicy      // rule 3, W6, W7
+  {
+      // now plus untilClaimable, at most idleBound, by the client's clock; untilClaimable is null when nothing waits,
+      // and after a look that returned zero and a claim that took nothing (W7).
+      public static DateTimeOffset GetDeadline(DateTimeOffset now, TimeSpan? untilClaimable, TimeSpan idleBound);
+  }
 
-- **Goal.** `AddWork` and `AddWorkWorker` work as S4 documents them, the check of a second
-  worker included; the sample `GenericHostWorker` runs to the end.
-- **Contract**, from S4B: the log lines of the remarks of `WorkServiceCollectionExtensions`,
-  written from `AttemptEnded` and `Failed`. S8 also designs a Warning for the items that a claim
-  found at the idle bound without a signal: a wake that was missing or came too early, or a
-  signal host out of reach.
-- **Acceptance.** S4's tests of `Registration` pass, and those S4B changed and added, the log
-  lines read through a logger provider of the test, but for three that need the retry and
-  give-up writes of S9 and pass there: the Error of a dead item, and the Warning of a retried
-  attempt whose handler threw or ran longer than its timeout. The Warning of a write the fence
-  refused and the Error of `Failed` pass in S8. The sample `TwoProcesses` (08) runs to the
-  end. The hosting tests use PostgreSQL from here on, so the `windows` job
-  runs `Moltaro.Work.Tests` only; S4's store double `HandOutWorkStore` and the job's step for
-  `Moltaro.Work.Hosting.Tests` go then, unless S8's contract keeps them.
-- **Out of scope.** What the worker does beyond S7.
+  internal static class LeasePolicy     // rule 6
+  {
+      // Lost once leaseDuration has passed, by the client's clock, since the last claim or heartbeat that renewed the
+      // lease was sent: the database counted the lease from its own now after that instant.
+      public static bool IsLost(DateTimeOffset renewalSentAt, TimeSpan leaseDuration, DateTimeOffset now);
+  }
+  ```
+
+  The attempt's timeout is no decision of the policy, whose decisions principle 8 names: it
+  is one duration from the start of the handler, which a `CancellationTokenSource` of the
+  client's clock keeps exactly; what a failure after it records is decided with the outcomes
+  in S9.
+- **Contract, internal: the worker's loop,** in the root folder, because it uses the root's
+  types and the root uses it (principle 12). `WorkWorker` keeps the public surface, the
+  events and the passes of `RunAsync`; its validated options, client and handler become
+  internal get-only properties for the two types below. Their private members are the
+  implementer's.
+
+  ```csharp
+  namespace Moltaro.Work;
+
+  // The attempts on a worker's lanes and their leases; its members are called on the worker's loop only.
+  internal sealed class WorkLanes
+  {
+      public WorkLanes(WorkWorker worker, CancellationToken stoppingToken);
+      public int Free { get; }                                          // the lanes that run no attempt
+      public void Start(WorkClaim claim, DateTimeOffset claimSentAt);   // claimSentAt by the client's clock
+      // Completes when an attempt has ended, its lane free again, as its RunAsync completed.
+      public Task<WorkAttemptEndedEventArgs?> WaitForEndAsync(CancellationToken cancellationToken);
+      // One HeartbeatAsync for the attempts still renewed; cancels the handler of each that the fence refused or whose
+      // lease LeasePolicy counts as lost. The store's exception propagates.
+      public Task HeartbeatAsync(CancellationToken cancellationToken);
+  }
+
+  // One claim on a lane: the handler with a token of its own, which the stop, the attempt's timeout and a lost lease
+  // cancel, then the outcome written with the claim's fence.
+  internal sealed class WorkAttempt
+  {
+      public WorkAttempt(WorkWorker worker, WorkClaim claim, DateTimeOffset claimSentAt, CancellationToken stoppingToken);
+      public WorkClaim Claim { get; }
+      public DateTimeOffset RenewalSentAt { get; }   // when the last renewal of the lease was sent, by the client's clock
+      public bool Renewing { get; }                  // until the timeout came or the lease was lost
+      public void Renewed(DateTimeOffset sentAt);
+      public void LoseLease();                       // cancels the handler's token; the lease is renewed no more
+      // The arguments of AttemptEnded once the write was done or refused; null when nothing is written; faulted with
+      // the store's exception when the write failed.
+      public Task<WorkAttemptEndedEventArgs?> RunAsync();
+  }
+  ```
+- **The passes,** as W6, W7 and W16 decide them. After `Joined` or `Signaled`, and at the
+  deadline of a claimable time it knew, the worker claims for its free lanes; at the deadline
+  of its idle bound it looks. After a claim that filled its free lanes it hands the signal on
+  when the claim reported `MoreClaimable`, and does not look; after one that took fewer it
+  looks, unless the claim took nothing at once after a look that returned zero, when it waits
+  as W7 says. After a look it claims when `UntilClaimable` is zero, and otherwise waits until
+  the deadline of `WaitPolicy`. When an attempt's end frees a lane, it claims if its last
+  claim reported `MoreClaimable`, and otherwise looks. While no lane is free it does not wait
+  for its signal, only for an attempt's end, a due time it knows (W16) and the stop. It
+  sends a heartbeat every `HeartbeatInterval` while an attempt runs, the stop included; a
+  heartbeat that fails raises `Failed`, and the next follows at its interval. No lock is held
+  across the await of a handler.
+- **Events.** `Failed` and `AttemptEnded` are raised on the worker's loop only, one at a time,
+  each by a loop over its invocation list (`Delegate.EnumerateInvocationList`), with the rules
+  of their documentation. Q5: a wait for the signal that fails ends the raises as a subscriber
+  that threw does, so `RunAsync` ends with the exception of whichever came first, alone.
+- **Until a later sprint.** An attempt that ends with anything but `Completed` writes nothing
+  and leaves its item to its lease, until S9 decides its outcome and writes it. The worker
+  leaves `UntilExpired` out of its deadline and calls no `DeleteExpiredAsync`, which
+  PostgreSQL refuses until S12, which adds both.
+- **Hosting,** from S8: the log lines of the remarks of `WorkServiceCollectionExtensions`,
+  written from `AttemptEnded` and `Failed` (S4B). The hosting tests keep their store double
+  `HandOutWorkStore`, which needs no database, and the `windows` job keeps their step. The
+  Warning for items that a claim found at the idle bound without a signal, which the plan
+  gave S8 to design, is not built: the hosting package sees only the public events, so it
+  would need a public member of the core that no decision asks for.
+- **To read.** `ISignalSubscription.WaitAsync` of Moltaro.Signals 0.1.0: a member is busy from
+  a return to its next wait, and a set meanwhile stays pending unless another member waits.
+- **Acceptance.**
+  - Policy tests of `WaitPolicy` and `LeasePolicy` at their edges.
+  - `Moltaro.Work.Tests`, area `Workers`, over doubles of the store and the signals and a
+    `FakeTimeProvider`: a handler's token is cancelled once its lease counts as lost while
+    its heartbeats fail; a wait for the signal that fails, followed by a write that fails
+    during the stop, ends `RunAsync` with the wait's exception and raises no `Failed` (Q5).
+  - Conformance, area `Worker`, with an in-process `SignalHost` and one `FakeTimeProvider`
+    for host and client, which `LoopbackSignalHost` takes as a parameter, and the worker's
+    statements counted by `StatementCount`, to which S7 adds `Task WaitForAsync(int value,
+    CancellationToken cancellationToken)`, complete once `Value` has reached `value`. A
+    commit and its `WakeAsync` start the handler without moving a clock; an item due in 30
+    seconds starts once both clocks moved; an idle worker sends no statement before its idle
+    bound and one then; two workers of one lane each share a commit of three items without
+    waiting for an idle bound, and a due time reached while one worker's lanes are busy wakes
+    the other (W16); a completion that applies a mark starts the item again without a
+    signal; an item due after one that another store claimed first starts at its own due time
+    (Q2); a due item locked by an open transaction costs no statement until that transaction
+    ends or the idle bound (W7); with three lanes at most three handlers run at once; a
+    handler that outlives the lease keeps its item; one whose item was claimed again, by
+    another worker or on another lane of its own, has its token cancelled and its completion
+    refused; at its `AttemptTimeout` an attempt's token is cancelled and its lease is renewed
+    no more; a stop cancels the handlers and `RunAsync` completes after they ended; a wrong
+    schema version, or a database not in UTF8, ends `RunAsync` with
+    `InvalidOperationException`; an unreachable database raises `Failed` and the worker goes
+    on after `FailureDelay`; of two subscribers to `Failed`, the second is called when the
+    first throws, `Failed` is not raised again, and `RunAsync` then ends with the first one's
+    exception, after the stop; a failing `WaitAsync` ends `RunAsync` with its exception;
+    S4B's cases, `AttemptEnded` with `Completed` and with `Refused`. The statements per item
+    of one worker of one lane, and of two workers that share a burst, are written to the
+    test's output (Q3).
+  - Hosting: S4's tests of `Registration` pass, and those S4B changed and added, the log
+    lines read through a logger provider of the test, except three that need S9's writes and
+    pass there: the Error of a dead item, and the Warning of a retried attempt whose handler
+    threw or ran longer than its timeout.
+  - The samples `WorkerWithoutHost` (03), `GenericHostWorker` (04), `TwoProcesses` (08) and
+    `RecurringWork` (10) run to the end.
+- **Out of scope.** Retries, giving up, releases and requeue (S9); scopes (S11); retention
+  and metrics (S12); options bound from configuration; health checks.
 
 ## Stage 3: hardening and widening on PostgreSQL
 
-Its contract, with the metrics of S13, is written before S9.
+Its contract, with the metrics of S12, is written before S9.
 
-### S9 · Retries, dead items, release and requeue
+### S9 · Retries, dead items, release and requeue; logs and runs
 
-**Track:** full · **Branch:** `epic-1/sprint-09-retries` · **Implementer:** Opus 5.5,
-`xhigh` · **Needs:** S8 and the approval of Stage 3's contract.
+**Track:** full · **Branch:** `epic-1/sprint-09-retries-logs-runs` · **Implementer:** Opus
+5.5, `xhigh` · **Needs:** S7, the architect's review of Stage 2 with its refactoring sprint
+if one is taken, and the approval of Stage 3's contract.
 
 - **Goal.** A failed or retried attempt is due again after its backoff; after the attempt
   limit the item is dead with its reason; a requeue puts it back; a stop releases what runs.
+  Log and run queues on PostgreSQL: payloads, keys while active (W2), log items deleted
+  after success (PQ2), runs kept with their outcome. It carries S10, which the owner merged
+  into it on 29 November 2026.
 - **Contract.** `RetryAsync`, `GiveUpAsync`, `ReleaseAsync` and `RequeueAsync` of
-  PostgreSQL; `WorkClient.RequeueAsync`; PQ1 in the enqueue. The decision component decides
-  an attempt: after a claim, run or give up; after it ended — completed, retry asked,
-  failed, stopped — complete, retry after which delay, give up or release (W9, W13); the
+  PostgreSQL; `WorkClient.RequeueAsync`; PQ1 in the enqueue; `EnqueueAsync`, `CompleteAsync`,
+  `GiveUpAsync` and `RequeueAsync` for log and run items. The decision component decides an
+  attempt: after a claim, run or give up; after it ended — completed, retry asked, given
+  up, failed, stopped — complete, retry after which delay, give up or release (W9, W13); the
   delay of attempt *n* is `RetryDelay` doubled *n − 1* times, at most `MaxRetryDelay`,
-  without overflow.
+  without overflow. From S4B: the worker's side of `Retry`, `GiveUp` and a `null` result,
+  which S7 leaves to the lease; a failure after the attempt's timeout recorded as the
+  timeout; `KeyActive`, and the payload that every log or run item carries.
 - **Acceptance.** Policy tests of each rule at its edges. Conformance, area `Retries`: a
   failing handler's item is due again after the backoff by the database's clock, with the
   next attempt, and starts then without a signal (W16); after `AttemptLimit` failures it is
@@ -1577,62 +1555,62 @@ Its contract, with the metrics of S13, is written before S9.
   area: `AttemptEnded` with `Retried`, `Dead` and `Released`, a handler that gives up makes its
   item dead at once with its reason, a throw after the attempt's timeout is retried as a
   timeout, and a handler that ignores its token after its attempt timeout loses the item to the
-  next claim. The three log-line tests of `Registration` that S8 leaves to S9 pass. The sample
-  `RetriesAndRequeue`, over a coalescing queue and waiting for `AttemptEnded`, runs to the end;
-  it shows `GiveUp`.
-- **Out of scope.** Logs, runs, scopes, retention.
-
-### S10 · Logs and runs
-
-**Track:** full · **Branch:** `epic-1/sprint-10-logs-runs` · **Implementer:** Opus 5.5,
-`xhigh` · **Needs:** S9.
-
-- **Goal.** Log and run queues on PostgreSQL: payloads, keys while active (W2), log items
-  deleted after success (PQ2), runs kept with their outcome.
-- **Contract.** `EnqueueAsync`, `CompleteAsync`, `GiveUpAsync` and `RequeueAsync` for log
-  and run items. From S4B: `KeyActive`, and the payload that every log or run item carries.
-- **Acceptance.** Conformance, area `Shapes`: a log item's payload reaches its handler; two
+  next claim. Conformance, area `Shapes`: a log item's payload reaches its handler; two
   enqueues without a key are two items; with an active item's key the second is `KeyActive`
-  with its id, S4B's case of area `Enqueue`, and once the first completed a new one is `Added`; a log item is deleted
-  after success; a run is kept finished with its attempts and times; a dead run gives up its
-  key; a requeue of a dead run whose key is active, also one enqueued at that moment,
-  reports `KeyActive`. The sample `LogsAndRuns` runs to the end; `docs/storage.md` says how
-  an application reads its runs (PQ4).
+  with its id, S4B's case of area `Enqueue`, and once the first completed a new one is
+  `Added`; a log item is deleted after success; a run is kept finished with its attempts and
+  times; a dead run gives up its key; a requeue of a dead run whose key is active, also one
+  enqueued at that moment, reports `KeyActive`. The three log-line tests of `Registration`
+  that S7 leaves to S9 pass. The samples `RetriesAndRequeue`, over a coalescing queue and
+  waiting for `AttemptEnded`, which shows `GiveUp`, and `LogsAndRuns` run to the end;
+  `docs/storage.md` says how an application reads its runs (PQ4).
 - **Out of scope.** Scopes, retention.
 
 ### S11 · Scopes
 
 **Track:** full · **Branch:** `epic-1/sprint-11-scopes` · **Implementer:** Opus 5.5,
-`xhigh` · **Needs:** S10.
+`xhigh` · **Needs:** S9.
 
 - **Goal.** In a scoped queue on PostgreSQL no item is claimed while another of its scope
   is held, kept by the plain table `moltaro_work_scope` and its primary key, without
   advisory locks (rule 10, D9).
-- **Contract.** `EnqueueAsync` with a scope, `ClaimAsync` for a scoped queue, and the
-  fenced writes that end a hold.
+- **Contract.** `EnqueueAsync` with a scope, `ClaimAsync` and `GetNextDueAsync` for a scoped
+  queue, and the fenced writes that end a hold. From Q2: the `UntilClaimable` of a scoped
+  queue leaves out the waiting items whose scope is held (W7); `WorkNextDue.UntilClaimable`,
+  `IWorkStore.GetNextDueAsync` and `docs/storage.md` say so, as
+  [Changes of the contract](#changes-of-the-contract) lists it.
 - **Acceptance.** Conformance, area `Scopes`: two items of one scope are never held at once,
   also under many concurrent claimers over many scopes, which never fail with a deadlock; a
   batch takes at most one item per scope, and items of several scopes together; a held scope
   keeps no item of another scope from being claimed, even when more of its own waiting items
-  than a batch holds are due earlier; after a completion the next item of the scope starts
-  without waiting for an idle bound (W16); when a held item's lease ends, that item and no
-  other of its scope is claimed; an item waiting behind a held scope costs no statement;
-  items without a scope are not serialized; no scope row remains once nothing is held; an
-  item waiting for a retry lets the next item of its scope be claimed first. The sample
-  `ScopedItems` runs to the end.
+  than a batch holds are due earlier; an item of another scope that falls due while a held
+  scope's item waits starts at its due time (Q2); after a completion the next item of the
+  scope starts without waiting for an idle bound (W16); when a held item's lease ends, that
+  item and no other of its scope is claimed; an item waiting behind a held scope costs no
+  statement; items without a scope are not serialized; no scope row remains once nothing is
+  held; an item waiting for a retry lets the next item of its scope be claimed first. The
+  sample `ScopedItems` runs to the end.
 - **Out of scope.** Any order beyond the due time.
 
-### S12 · Retention
+### S12 · Retention and metrics
 
-**Track:** full · **Branch:** `epic-1/sprint-12-retention` · **Implementer:** Opus 5.5,
-`xhigh` · **Needs:** S11.
+**Track:** full · **Branch:** `epic-1/sprint-12-retention-metrics` · **Implementer:** Opus
+5.5, `xhigh` · **Needs:** S11.
 
 - **Goal.** Dead items and finished runs are deleted after their retentions, in bounded
-  batches, by the worker, at the expiry the database tells it, without a signal.
+  batches, by the worker, at the expiry the database tells it, without a signal. Each worker
+  reports concept §9's metrics through `System.Diagnostics.Metrics`, adding no statement. It
+  carries S13, which the owner merged into it on 29 November 2026.
 - **Contract.** `DeleteExpiredAsync` of PostgreSQL; the worker deletes in batches of
-  `RetentionBatchSize` until a batch is not full. From S4B: the two retentions,
-  `FinishedRetention` for finished runs and `DeadRetention` for dead items, in
-  `DeleteExpiredAsync` and `GetNextDueAsync`, over the index `(queue, state, finished_at)`.
+  `RetentionBatchSize` until a batch is not full, and its deadline includes `UntilExpired`,
+  which S7 leaves out of `WaitPolicy`. From S4B: the two retentions, `FinishedRetention` for
+  finished runs and `DeadRetention` for dead items, in `DeleteExpiredAsync` and
+  `GetNextDueAsync`, over the index `(queue, state, finished_at)`. The metrics, fixed before
+  Stage 3: a meter `Moltaro.Work`, its name a public constant; per queue, tagged
+  `moltaro.work.queue`: counters `moltaro.work.claims`, `moltaro.work.completions`,
+  `moltaro.work.retries` and `moltaro.work.dead` in `{item}`; gauges `moltaro.work.depth`
+  (`{item}`, waiting items) and `moltaro.work.oldest_due_age` (`s`), as of the worker's last
+  look. If they need values in `WorkNextDue`, the owner approves that change with the stage.
 - **Acceptance.** Conformance, area `Retention`: a dead item and a finished run are deleted
   after their retention by the database's clock, and not before; a delete removes at most
   its batch, oldest first; a waiting or held item is never deleted, and a delete neither
@@ -1640,25 +1618,10 @@ Its contract, with the metrics of S13, is written before S9.
   costs no statement until that transaction ends or the idle bound (W7); a worker
   deletes expired items at their expiry without a signal; S4B's case: a finished run and a
   dead item are each deleted after their own retention. Policy: the wait with an expiry
-  before the next due time.
-- **Out of scope.** A retention of waiting or held items, which are never deleted.
-
-### S13 · Metrics
-
-**Track:** full · **Branch:** `epic-1/sprint-13-metrics` · **Implementer:** Opus 5.5,
-`high` · **Needs:** S12.
-
-- **Goal.** Each worker reports concept §9's metrics through `System.Diagnostics.Metrics`,
-  adding no statement.
-- **Contract, fixed before Stage 3.** A meter `Moltaro.Work`, its name a public constant;
-  per queue, tagged `moltaro.work.queue`: counters `moltaro.work.claims`,
-  `moltaro.work.completions`, `moltaro.work.retries` and `moltaro.work.dead` in `{item}`;
-  gauges `moltaro.work.depth` (`{item}`, waiting items) and `moltaro.work.oldest_due_age`
-  (`s`), as of the worker's last look. If they need values in `WorkNextDue`, the owner
-  approves that change with the stage.
-- **Acceptance.** A `MeterListener` in area `Worker` sees each instrument with its tag after
-  the event it counts; the idle statement count of S7 is unchanged.
-- **Out of scope.** Tracing; log lines beyond S4's.
+  before the next due time. A `MeterListener` in area `Worker` sees each instrument with its
+  tag after the event it counts; the idle statement count of S7 is unchanged.
+- **Out of scope.** A retention of waiting or held items, which are never deleted; tracing;
+  log lines beyond S4's.
 
 ## Stage 4: the other providers
 
@@ -1667,13 +1630,16 @@ Its contract is written before S14; the conformance suite does not change for a 
 ### S14 · The SQL Server provider
 
 **Track:** full · **Branch:** `epic-1/sprint-14-sqlserver` · **Implementer:** Opus 5.5,
-`xhigh` · **Needs:** S13 and the approval of Stage 4's contract.
+`xhigh` · **Needs:** S12, the architect's review of Stage 3 with its refactoring sprint if
+one is taken, and the approval of Stage 4's contract.
 
 - **Goal.** `SqlServerWorkStore` implements every operation with the SQL of SQL Server, and
   the whole conformance suite passes on SQL Server 2019 in CI.
 - **Contract.** Every member of `SqlServerWorkStore`, with the facts of S3's brief: claims
   that skip locked rows under READ_COMMITTED_SNAPSHOT, and the enqueue of W10;
   `ApplySchemaAsync` in one transaction, all or nothing, as S4A documents it.
+  `SqlServerDatabase.CreateStore(StatementCount)` counts through the `DiagnosticListener` of
+  Microsoft.Data.SqlClient (S6).
 - **Acceptance.** Every conformance case passes; statements per item for claim and
   completion are reported.
 - **Out of scope.** Versions before 2019.
@@ -1690,7 +1656,12 @@ Its contract is written before S14; the conformance suite does not change for a 
   fails halfway leaves tables behind and is completed by the next call, as S4A documents it.
   The version-1 script writes its version row as its second statement, so the version row
   alone does not prove the tables exist: S15 creates each missing table, with `IF NOT EXISTS`
-  or by checking each table.
+  or by checking each table. `CheckDatabaseAsync` checks binary logging in the statement that
+  reads the schema version: where `@@log_bin` is on, the store's session must log in `ROW`
+  format (`@@binlog_format`), or it refuses, naming the setting, because a read that skips
+  locked rows is unsafe for statement-based replication (the architect's entry 8 after
+  Stage 1). `MySqlDatabase.CreateStore(StatementCount)` counts through the `ActivitySource` of
+  MySqlConnector (S6).
 - **Acceptance.** As S14; besides, `Added`, `Coalesced` and `KeyActive` are told apart
   whatever the caller's connection options are, MySqlConnector's `UseAffectedRows` included.
   The latency of claims and retries is measured with the index `moltaro_work_item_ended`,
@@ -1702,38 +1673,34 @@ Its contract is written before S14; the conformance suite does not change for a 
 
 The planner completes these briefs from what the epic taught; they have no public contract.
 
-### S16 · The measurements
+### S16 · The measurements and the explanations
 
-**Track:** light · **Branch:** `chore/epic-1-measurements` · **Author:** Opus 5.5, `high` ·
-**Needs:** S15.
+**Track:** light · **Branch:** `chore/epic-1-measurements-explanations` · **Author:** Opus 5.5,
+`high`, an agent with no other role in the epic · **Needs:** S15, and the architect's review
+of Stage 4 with its refactoring sprint if one is taken.
 
 - **Goal.** The figures of concept §9 per provider, from `Moltaro.Work.Measurements`, a
-  console program on the public API, not packed and not a test project, started by hand.
+  console program on the public API, not packed and not a test project, started by hand; and
+  in `docs/explanations`, as Markdown and as a self-contained HTML page each: E1 "How an item
+  is claimed, leased and fenced" and E2 "How a worker wakes without polling" and E3 "The
+  three shapes", animated, playing on their own and stepped through with a caption per step;
+  E4 "How the library is built", a still figure of the packages and their dependencies. It
+  carries S17, which the owner merged into it on 29 November 2026.
 - **Measured.** Statements per item for claim and completion in a batch, through the
   drivers' tracing; from a due time, and from a commit and its `WakeAsync`, to the start of
   the handler (targets: one second, one wake-up); statements of an idle queue (target: one
   per idle bound); an item whose holder died starts within an idle bound, not a second (W7).
   Each figure names the processor, the system and the versions, never a host; the
   coordinator records them in `README.md`.
+- **Acceptance.** The figures, as "Measured" says. Both forms of each explanation say the
+  same and agree with the code; the reviewer checks them against the concept and
+  `docs/storage.md`.
 - **Out of scope.** Gating tests on figures.
-
-### S17 · The explanations
-
-**Track:** light · **Branch:** `docs/epic-1-explanations` · **Author:** Opus 5.5, `high`,
-an agent with no other role in the epic · **Needs:** S16.
-
-- **Goal.** In `docs/explanations`, as Markdown and as a self-contained HTML page each:
-  E1 "How an item is claimed, leased and fenced" and E2 "How a worker wakes without
-  polling" and E3 "The three shapes", animated, playing on their own and stepped through
-  with a caption per step; E4 "How the library is built", a still figure of the packages
-  and their dependencies.
-- **Acceptance.** Both forms say the same and agree with the code; the reviewer checks
-  them against the concept and `docs/storage.md`.
 
 ### S18 · The release of 0.1.0
 
 **Track:** light · **Branch:** `chore/release-0.1.0` · **Author:** Opus 5.5, `high` ·
-**Needs:** S17.
+**Needs:** S16.
 
 - **Goal.** Everything the owner needs to tag `v0.1.0`, as
   [branches and releases](branches.md#releases) says.
