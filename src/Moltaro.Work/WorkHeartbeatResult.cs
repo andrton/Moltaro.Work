@@ -4,7 +4,8 @@ namespace Moltaro.Work;
 /// The outcome of a heartbeat: the claims whose leases it renewed, and the claims it refused.
 /// </summary>
 /// <param name="Renewed">
-/// The claims whose items are held with the claim's fence: their leases end at the database's now plus the lease.
+/// The claims whose items are held with the claim's fence and not locked by another transaction: their leases end at
+/// the database's now plus the lease.
 /// </param>
 /// <param name="Refused">
 /// The claims whose items are not held with the claim's fence, or are gone, as for a holder whose lease was

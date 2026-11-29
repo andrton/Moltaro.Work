@@ -130,6 +130,23 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
         return await DataSource.OpenConnectionAsync(cancellationToken);
     }
 
+    // Asks at once, again and again, whether a session of the server waits for a lock of blocker's backend, until one
+    // does: pg_blocking_pids names the backends that hold a lock a session waits for, or are ahead of it in the lock's
+    // queue.
+    public override async Task WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken)
+    {
+        int blockerProcessId = ((NpgsqlConnection)blocker).ProcessID;
+        await using NpgsqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
+        await using var blocked = new NpgsqlCommand(
+            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE @blocker = ANY (pg_blocking_pids(pid)))",
+            connection);
+        blocked.Parameters.Add(new NpgsqlParameter<int>("blocker", blockerProcessId));
+
+        while (!(bool)(await blocked.ExecuteScalarAsync(cancellationToken))!)
+        {
+        }
+    }
+
     // The one statement of this project that moves the database's clock: every time of the queue's items, NULL
     // staying NULL, is shifted back.
     public override async Task MoveClockAsync(WorkQueue queue, TimeSpan by, CancellationToken cancellationToken)

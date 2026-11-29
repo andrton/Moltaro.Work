@@ -33,6 +33,11 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     // An open connection to the run's database, for a transaction of the caller. The caller disposes it.
     public abstract Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken);
 
+    // Completes once a session waits for a lock that the transaction of blocker holds, so that a case knows that an
+    // operation it started has reached that lock before the case goes on. It observes the wait and never sleeps; the
+    // case's token bounds it.
+    public abstract Task WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken);
+
     // Moves the database's clock forward for one queue, so that a test never waits for a due time, a lease end or a
     // retention: one statement shifts every time of the queue's items back by "by".
     public abstract Task MoveClockAsync(WorkQueue queue, TimeSpan by, CancellationToken cancellationToken);

@@ -83,6 +83,12 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
         return await DataSource.OpenConnectionAsync(cancellationToken);
     }
 
+    // S15 reads the sessions that wait for a lock of blocker's session from the server's own views.
+    public override Task WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("Waiting until a session of MySQL is blocked is not implemented yet.");
+    }
+
     // The one statement of this project that moves the database's clock: every time of the queue's items, NULL
     // staying NULL, is shifted back.
     public override async Task MoveClockAsync(WorkQueue queue, TimeSpan by, CancellationToken cancellationToken)
