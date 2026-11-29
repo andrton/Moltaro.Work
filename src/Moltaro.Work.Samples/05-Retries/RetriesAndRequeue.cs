@@ -3,38 +3,15 @@ using Npgsql;
 
 namespace Moltaro.Work.Samples.Retries;
 
-// Failures, in the frame of 03, over two coalescing queues: a handler that asks for a retry and completes at its next
-// attempt; and a handler that throws until its item is dead after the queue's attempt limit, kept with its reason, and
-// the requeue that puts the dead item back once the cause is fixed.
+// Failures, in the frame of 03, over two coalescing queues, each watched through the AttemptEnded event of its worker:
+// a handler that asks for a retry with its reason and completes at its next attempt, and that gives up an item that
+// cannot succeed; and a handler that throws until its item is dead after the queue's attempt limit, kept with its
+// reason, and the requeue that puts the dead item back once the cause is fixed.
 internal static class RetriesAndRequeue
 {
-    // The state of a dead item in the table moltaro_work_item, as docs/storage.md gives it.
-    private const short DeadState = 4;
-
-    // How often the sample reads the row of an item that is not dead yet.
-    private static readonly TimeSpan ReadInterval = TimeSpan.FromMilliseconds(100);
-
     public static async Task RunAsync(string connectionString, CancellationToken cancellationToken)
     {
         await using NpgsqlDataSource dataSource = NpgsqlDataSource.Create(connectionString);
-
-        // One item per invoice to export; a retry waits 200 milliseconds, then twice as long after each failure, up to
-        // a second.
-        var exports = new WorkQueue(
-            "invoice-exports",
-            WorkShapeEnum.Coalescing,
-            new WorkQueueOptions { RetryDelay = TimeSpan.FromMilliseconds(200), MaxRetryDelay = TimeSpan.FromSeconds(1) });
-
-        // One item per order whose state a partner's webhook receives, dead after three failed attempts.
-        var webhooks = new WorkQueue(
-            "webhook-deliveries",
-            WorkShapeEnum.Coalescing,
-            new WorkQueueOptions
-            {
-                AttemptLimit = 3,
-                RetryDelay = TimeSpan.FromMilliseconds(200),
-                MaxRetryDelay = TimeSpan.FromSeconds(1),
-            });
 
         var exportHandler = new InvoiceExportHandler();
         var webhookHandler = new WebhookHandler();
@@ -43,16 +20,16 @@ internal static class RetriesAndRequeue
         {
             await WorkerWithoutHost.RunWorkerAsync(
                 dataSource,
-                exports,
-                exportHandler,
+                Queues.InvoiceExports,
+                _ => exportHandler,
                 options: null,
                 ExportAsync,
                 cancellationToken);
 
             await WorkerWithoutHost.RunWorkerAsync(
                 dataSource,
-                webhooks,
-                webhookHandler,
+                Queues.WebhookDeliveries,
+                _ => webhookHandler,
                 options: null,
                 DeliverAsync,
                 cancellationToken);
@@ -62,32 +39,71 @@ internal static class RetriesAndRequeue
             Console.WriteLine($"Stops here: {exception.Message}");
         }
 
-        async Task ExportAsync(WorkClient client, CancellationToken token)
+        // Invoice 42 is exported at its second attempt; invoice 43 is given up at its first.
+        async Task ExportAsync(WorkClient client, WorkWorker worker, CancellationToken token)
         {
-            await EnqueueAsync(dataSource, client, exports, "invoice-42", token);
+            var exported = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var givenUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            WorkItem exported = await exportHandler.Completed.WaitAsync(token);
+            // Raised on the worker's loop once the outcome of an attempt is written, so a subscriber does little.
+            worker.AttemptEnded += (_, ended) =>
+            {
+                Print(ended);
 
-            Console.WriteLine($"Item {exported.Id} completed at attempt {exported.Attempt}, after its backoff.");
+                if (ended.Outcome == WorkAttemptOutcomeEnum.Completed)
+                {
+                    exported.TrySetResult();
+                }
+
+                if (ended.Outcome == WorkAttemptOutcomeEnum.Dead)
+                {
+                    givenUp.TrySetResult();
+                }
+            };
+
+            await EnqueueAsync(dataSource, client, Queues.InvoiceExports, "invoice-42", token);
+            await EnqueueAsync(dataSource, client, Queues.InvoiceExports, "invoice-43", token);
+
+            await Task.WhenAll(exported.Task, givenUp.Task).WaitAsync(token);
         }
 
-        async Task DeliverAsync(WorkClient client, CancellationToken token)
+        async Task DeliverAsync(WorkClient client, WorkWorker worker, CancellationToken token)
         {
-            long deliveryId = await EnqueueAsync(dataSource, client, webhooks, "order-18", token);
+            var dead = new TaskCompletionSource<WorkAttemptEndedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var delivered = new TaskCompletionSource<WorkAttemptEndedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
 
-            await WaitUntilDeadAsync(dataSource, deliveryId, token);
+            worker.AttemptEnded += (_, ended) =>
+            {
+                Print(ended);
+
+                if (ended.Outcome == WorkAttemptOutcomeEnum.Dead)
+                {
+                    dead.TrySetResult(ended);
+                }
+
+                if (ended.Outcome == WorkAttemptOutcomeEnum.Completed)
+                {
+                    delivered.TrySetResult(ended);
+                }
+            };
+
+            long deliveryId = await EnqueueAsync(dataSource, client, Queues.WebhookDeliveries, "order-18", token);
+
+            WorkAttemptEndedEventArgs given = await dead.Task.WaitAsync(token);
+
+            Console.WriteLine($"Item {deliveryId} is dead after {given.Item.Attempt} attempts, with its reason kept.");
 
             // The receiver is fixed; the dead item is put back and delivered. A dead item is never claimed, so no
             // handler runs while the receiver comes up.
             webhookHandler.ReceiverIsUp = true;
 
-            WorkRequeueStatusEnum requeued = await client.RequeueAsync(webhooks, deliveryId, token);
+            WorkRequeueStatusEnum requeued = await client.RequeueAsync(Queues.WebhookDeliveries, deliveryId, token);
 
             Console.WriteLine($"Requeued item {deliveryId}: {requeued}.");
 
-            WorkItem delivered = await webhookHandler.Delivered.WaitAsync(token);
+            WorkAttemptEndedEventArgs done = await delivered.Task.WaitAsync(token);
 
-            Console.WriteLine($"Item {delivered.Id} was delivered at attempt {delivered.Attempt}, counted from zero again.");
+            Console.WriteLine($"Item {deliveryId} was delivered at attempt {done.Item.Attempt}, counted from zero again.");
         }
     }
 
@@ -112,42 +128,21 @@ internal static class RetriesAndRequeue
         return enqueued.ItemId;
     }
 
-    // Waits until the item is dead, then prints it. Nothing tells an application when a worker gave an item up: it sees
-    // a dead item in the table, which it reads with its own SQL, because there is no read API. So the sample reads the
-    // item's row until it is dead, at most until the deadline of the token that the frame of 03 gives it.
-    private static async Task WaitUntilDeadAsync(NpgsqlDataSource dataSource, long itemId, CancellationToken cancellationToken)
+    // One line per attempt, as AttemptEnded reports it. A reason that is the text of an exception has many lines, of
+    // which the first is printed.
+    private static void Print(WorkAttemptEndedEventArgs ended)
     {
-        using var timer = new PeriodicTimer(ReadInterval);
+        string outcome = $"Attempt {ended.Item.Attempt} of {ended.Item.Key}: {ended.Outcome}";
 
-        (short state, int attempts, string? reason) = await ReadItemAsync(dataSource, itemId, cancellationToken);
-
-        while (state != DeadState)
+        if (ended.Reason is null)
         {
-            await timer.WaitForNextTickAsync(cancellationToken);
-            (state, attempts, reason) = await ReadItemAsync(dataSource, itemId, cancellationToken);
+            Console.WriteLine($"{outcome}.");
+
+            return;
         }
 
-        // The reason is the last failure: the exception's text, whose first line is printed here.
-        string firstLine = reason!.ReplaceLineEndings("\n").Split('\n')[0];
+        string firstLine = ended.Reason.ReplaceLineEndings("\n").Split('\n')[0];
 
-        Console.WriteLine($"Item {itemId} is dead after {attempts} attempts, with the reason \"{firstLine}\".");
-    }
-
-    // The state, attempts and reason of an item of a coalescing queue, whose row stays until the item succeeded.
-    private static async Task<(short State, int Attempts, string? Reason)> ReadItemAsync(
-        NpgsqlDataSource dataSource,
-        long itemId,
-        CancellationToken cancellationToken)
-    {
-        await using NpgsqlCommand read = dataSource.CreateCommand(
-            "SELECT state, attempts, reason FROM moltaro_work_item WHERE id = @id");
-        read.Parameters.AddWithValue("id", itemId);
-
-        await using NpgsqlDataReader reader = await read.ExecuteReaderAsync(cancellationToken);
-        await reader.ReadAsync(cancellationToken);
-
-        string? reason = await reader.IsDBNullAsync(2, cancellationToken) ? null : reader.GetString(2);
-
-        return (reader.GetInt16(0), reader.GetInt32(1), reason);
+        Console.WriteLine($"{outcome}, \"{firstLine}\".");
     }
 }

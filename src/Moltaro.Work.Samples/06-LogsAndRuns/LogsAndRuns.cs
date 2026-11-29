@@ -4,21 +4,13 @@ using Npgsql;
 namespace Moltaro.Work.Samples.LogsAndRuns;
 
 // The two shapes with a payload, in the frame of 03: a log item, deleted once handled; and a run, enqueued twice with
-// one key while it is active, so that it runs once, and kept finished with its history for the queue's retention.
+// one key while it is active, so that the second enqueue reports KeyActive and it runs once, and kept finished with its
+// history for the queue's finished retention.
 internal static class LogsAndRuns
 {
     public static async Task RunAsync(string connectionString, CancellationToken cancellationToken)
     {
         await using NpgsqlDataSource dataSource = NpgsqlDataSource.Create(connectionString);
-
-        // Every mail is its own item.
-        var orderMails = new WorkQueue("order-mails", WorkShapeEnum.Log);
-
-        // Every import is a run whose history is shown for a month.
-        var imports = new WorkQueue(
-            "nightly-imports",
-            WorkShapeEnum.Run,
-            new WorkQueueOptions { FinishedRetention = TimeSpan.FromDays(30) });
 
         var mailHandler = new OrderMailHandler();
         var importHandler = new ImportHandler();
@@ -29,8 +21,8 @@ internal static class LogsAndRuns
         {
             await WorkerWithoutHost.RunWorkerAsync(
                 dataSource,
-                orderMails,
-                mailHandler,
+                Queues.OrderMails,
+                _ => mailHandler,
                 options: null,
                 SendMailAsync,
                 cancellationToken);
@@ -40,8 +32,8 @@ internal static class LogsAndRuns
 
             await WorkerWithoutHost.RunWorkerAsync(
                 dataSource,
-                imports,
-                importHandler,
+                Queues.NightlyImports,
+                _ => importHandler,
                 options: null,
                 ImportAsync,
                 cancellationToken);
@@ -53,7 +45,7 @@ internal static class LogsAndRuns
             Console.WriteLine($"Stops here: {exception.Message}");
         }
 
-        async Task SendMailAsync(WorkClient client, CancellationToken token)
+        async Task SendMailAsync(WorkClient client, WorkWorker worker, CancellationToken token)
         {
             await using NpgsqlConnection connection = await dataSource.OpenConnectionAsync(token);
             await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(token);
@@ -61,7 +53,7 @@ internal static class LogsAndRuns
             // The payload is the application's own serialization of the event, usually JSON.
             WorkTransaction work = client.Join(transaction);
             WorkEnqueueResult mail = await work.EnqueueAsync(
-                orderMails,
+                Queues.OrderMails,
                 payload: """{"order":17,"mail":"confirmation"}""",
                 cancellationToken: token);
             await transaction.CommitAsync(token);
@@ -73,20 +65,21 @@ internal static class LogsAndRuns
             await mailHandler.Sent.WaitAsync(token);
         }
 
-        async Task ImportAsync(WorkClient client, CancellationToken token)
+        async Task ImportAsync(WorkClient client, WorkWorker worker, CancellationToken token)
         {
             await using NpgsqlConnection connection = await dataSource.OpenConnectionAsync(token);
             await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(token);
 
-            // Two requests of the same night's import: while the first is active, the key adds no second run.
+            // Two requests of the same night's import: while the first is active, the key adds no second run, and the
+            // second enqueue reports KeyActive with the id of the first; its payload is dropped.
             WorkTransaction work = client.Join(transaction);
             WorkEnqueueResult first = await work.EnqueueAsync(
-                imports,
+                Queues.NightlyImports,
                 key: "import-2026-11-27",
                 payload: """{"file":"prices-2026-11-27.csv"}""",
                 cancellationToken: token);
             WorkEnqueueResult second = await work.EnqueueAsync(
-                imports,
+                Queues.NightlyImports,
                 key: "import-2026-11-27",
                 payload: """{"file":"prices-2026-11-27.csv"}""",
                 cancellationToken: token);

@@ -16,9 +16,6 @@ internal static class GenericHostWorker
 {
     public static async Task RunAsync(string connectionString, CancellationToken cancellationToken)
     {
-        // One item per price list, however often its prices change; the handler reads the list's current prices.
-        var priceLists = new WorkQueue("price-lists", WorkShapeEnum.Coalescing);
-
         HostApplicationBuilder builder = Host.CreateApplicationBuilder();
 
         // Keeps the output of the sample to its own lines and to the log lines of the libraries.
@@ -38,7 +35,7 @@ internal static class GenericHostWorker
             builder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
 
             // One worker of the queue, with two handlers at once; each item gets a scope and a handler of its own.
-            builder.Services.AddWorkWorker<PriceListHandler>(priceLists, options => options.Lanes = 2);
+            builder.Services.AddWorkWorker<PriceListHandler>(Queues.PriceLists, options => options.Lanes = 2);
 
             using IHost app = builder.Build();
 
@@ -59,7 +56,7 @@ internal static class GenericHostWorker
             {
                 WorkTransaction work = client.Join(transaction);
                 WorkEnqueueResult enqueued = await work.EnqueueAsync(
-                    priceLists,
+                    Queues.PriceLists,
                     key: "price-list-3",
                     cancellationToken: cancellationToken);
                 await transaction.CommitAsync(cancellationToken);

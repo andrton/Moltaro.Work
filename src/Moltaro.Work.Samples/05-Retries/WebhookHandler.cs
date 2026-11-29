@@ -5,14 +5,9 @@ namespace Moltaro.Work.Samples.Retries;
 // after the queue's attempt limit the item is dead. Once the receiver is up, a delivery completes.
 internal sealed class WebhookHandler : IWorkHandler
 {
-    private readonly TaskCompletionSource<WorkItem> _delivered = new(TaskCreationOptions.RunContinuationsAsynchronously);
-
     // Set by the sample once the receiver is fixed, while the item is dead: a dead item is never claimed, so no handler
     // runs then.
     public bool ReceiverIsUp { get; set; }
-
-    // Completes with the item once a delivery completed it.
-    public Task<WorkItem> Delivered => _delivered.Task;
 
     public Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken)
     {
@@ -24,8 +19,6 @@ internal sealed class WebhookHandler : IWorkHandler
         }
 
         Console.WriteLine($"Delivering {item.Key}, attempt {item.Attempt}: delivered.");
-
-        _delivered.TrySetResult(item);
 
         return Task.FromResult(WorkHandlerResult.Completed);
     }

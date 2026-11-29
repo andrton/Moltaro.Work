@@ -4,7 +4,8 @@ namespace Moltaro.Work.Hosting.Tests.Doubles;
 
 // The provider of the hosting tests, which touches no database. It records the transactions of its enqueues and hands
 // out the claims a test gave it, each once; every fenced write succeeds, and nothing falls due later. With
-// ClaimException set, every claim fails with it, as a claim on an unreachable database does.
+// ClaimException set, every claim fails with it, as a claim on an unreachable database does; with RefusesWrites set,
+// every fenced write is refused, as for a holder whose lease was reclaimed.
 internal sealed class HandOutWorkStore : IWorkStore
 {
     // Guards _claims and Enqueues, which the lanes of a worker and the test reach at once.
@@ -15,6 +16,8 @@ internal sealed class HandOutWorkStore : IWorkStore
     private readonly List<DbTransaction> _enqueues = [];
 
     public Exception? ClaimException { get; set; }
+
+    public bool RefusesWrites { get; set; }
 
     // The transactions of the enqueues so far, in order.
     public IReadOnlyList<DbTransaction> Enqueues
@@ -95,27 +98,27 @@ internal sealed class HandOutWorkStore : IWorkStore
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        return Task.FromResult<IReadOnlyList<WorkClaim>>([]);
+        return Task.FromResult(RefusesWrites ? claims : []);
     }
 
     public Task<bool> CompleteAsync(WorkClaim claim, CancellationToken cancellationToken)
     {
-        return Task.FromResult(true);
+        return Task.FromResult(!RefusesWrites);
     }
 
     public Task<bool> RetryAsync(WorkClaim claim, TimeSpan delay, string reason, CancellationToken cancellationToken)
     {
-        return Task.FromResult(true);
+        return Task.FromResult(!RefusesWrites);
     }
 
     public Task<bool> GiveUpAsync(WorkClaim claim, string reason, CancellationToken cancellationToken)
     {
-        return Task.FromResult(true);
+        return Task.FromResult(!RefusesWrites);
     }
 
     public Task<bool> ReleaseAsync(WorkClaim claim, CancellationToken cancellationToken)
     {
-        return Task.FromResult(true);
+        return Task.FromResult(!RefusesWrites);
     }
 
     public Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)

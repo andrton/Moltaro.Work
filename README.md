@@ -137,6 +137,114 @@ of file X: enqueued 10:00, 2 attempts, finished 10:03".
 - When every event must be handled and no history is needed: **log**.
 - When someone needs to see what ran and how it ended: **run**.
 
+## Quick start
+
+The code below is taken from sample 04 of `src/Moltaro.Work.Samples`, shortened: an
+application in a .NET generic host, here on PostgreSQL. It compiles against the contract
+and runs once the library is implemented, as "Status" says.
+
+Declare each queue once, as a static field that the code that enqueues and the worker share:
+
+```csharp
+internal static class Queues
+{
+    // One item per price list, however often its prices change; the handler reads the list's current prices.
+    public static readonly WorkQueue PriceLists = new("price-lists", WorkShapeEnum.Coalescing);
+}
+```
+
+Write the handler of its items. It may run more than once for an item, so it is idempotent;
+besides `Completed` it can return `WorkHandlerResult.Retry(reason)` or
+`WorkHandlerResult.GiveUp(reason)`:
+
+```csharp
+internal sealed class PriceListHandler : IWorkHandler
+{
+    public Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken)
+    {
+        Console.WriteLine($"Recomputing {item.Key}, attempt {item.Attempt}.");
+
+        return Task.FromResult(WorkHandlerResult.Completed);
+    }
+}
+```
+
+Register the signal host of the process, the store and its client, and a worker, and apply
+the schema before the host runs:
+
+```csharp
+HostApplicationBuilder builder = Host.CreateApplicationBuilder();
+
+// The signal host first, so that its port is bound before the worker starts.
+builder.Services.AddSignalHost(options =>
+{
+    options.ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0);
+    options.Token = RandomNumberGenerator.GetHexString(32);
+});
+
+// The application's data source, which the container creates and disposes, and the store over it.
+builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
+builder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
+
+// One worker of the queue, with two handlers at once; each item gets a scope and a handler of its own.
+builder.Services.AddWorkWorker<PriceListHandler>(Queues.PriceLists, options => options.Lanes = 2);
+
+using IHost app = builder.Build();
+
+// The schema of Moltaro.Work, applied where it is missing through the container's store, before the start
+// runs the worker.
+await app.Services.GetRequiredService<IWorkStore>().ApplySchemaAsync(cancellationToken);
+
+await app.StartAsync(cancellationToken);
+```
+
+Enqueue in the transaction of the business write, commit it, then wake the workers. The
+item exists if and only if the transaction commits. The application joins its ADO.NET
+`DbTransaction`; an ambient `TransactionScope` is not supported:
+
+```csharp
+WorkClient client = app.Services.GetRequiredService<WorkClient>();
+NpgsqlDataSource dataSource = app.Services.GetRequiredService<NpgsqlDataSource>();
+
+await using (NpgsqlConnection connection = await dataSource.OpenConnectionAsync(cancellationToken))
+await using (NpgsqlTransaction transaction = await connection.BeginTransactionAsync(cancellationToken))
+{
+    WorkTransaction work = client.Join(transaction);
+    WorkEnqueueResult enqueued = await work.EnqueueAsync(
+        Queues.PriceLists,
+        key: "price-list-3",
+        cancellationToken: cancellationToken);
+    await transaction.CommitAsync(cancellationToken);
+    await work.WakeAsync(cancellationToken);
+}
+```
+
+An application joins its transaction once, where it begins it, and passes the
+`WorkTransaction` along with the `DbTransaction` to the code that writes; sample 09 does so
+with an EF Core `DbContext` and its execution strategy.
+
+## Deployment
+
+The workers are woken through [Moltaro.Signals](https://github.com/andrton/Moltaro.Signals).
+One process of a deployment, usually the one that runs the workers, registers the signal
+host with `AddSignalHost`, at an address and port that the other processes can reach. Every
+other process registers `AddSignalClient` to that host, with the same token; a process that
+only enqueues registers `AddWork` and no worker. Sample 08 runs both in one run; the process
+that enqueues registers:
+
+```csharp
+webBuilder.Services.AddSignalClient(options =>
+{
+    options.HostEndPoint = hostEndPoint;
+    options.Token = token;
+});
+webBuilder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
+webBuilder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
+```
+
+Without a reachable signal host a wake reaches no worker. The workers still find the items,
+but only at their idle bound, `WorkWorkerOptions.IdleBound`, one minute by default.
+
 ## Packages
 
 | Package | Contents |

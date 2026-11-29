@@ -1,7 +1,10 @@
 using Moltaro.Work.Samples;
+using Moltaro.Work.Samples.Deployment;
+using Moltaro.Work.Samples.EfCore;
 using Moltaro.Work.Samples.Enqueue;
 using Moltaro.Work.Samples.GenericHost;
 using Moltaro.Work.Samples.LogsAndRuns;
+using Moltaro.Work.Samples.Recurring;
 using Moltaro.Work.Samples.Retries;
 using Moltaro.Work.Samples.Scopes;
 using Moltaro.Work.Samples.Start;
@@ -50,3 +53,15 @@ await LogsAndRuns.RunAsync(connectionString, CancellationToken.None);
 Console.WriteLine();
 Console.WriteLine("== 07 Scoped items");
 await ScopedItems.RunAsync(connectionString, CancellationToken.None);
+
+Console.WriteLine();
+Console.WriteLine("== 08 A deployment of two processes");
+await TwoProcesses.RunAsync(connectionString, CancellationToken.None);
+
+Console.WriteLine();
+Console.WriteLine("== 09 Enqueueing with EF Core");
+await EnqueueWithEfCore.RunAsync(connectionString, CancellationToken.None);
+
+Console.WriteLine();
+Console.WriteLine("== 10 Recurring work");
+await RecurringWork.RunAsync(connectionString, CancellationToken.None);

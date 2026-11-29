@@ -9,12 +9,17 @@ using Moltaro.Work.TestSupport;
 namespace Moltaro.Work.Hosting.Tests.Registration;
 
 // What AddWorkWorker registers: a worker of the queue in the generic host, over the container's client, with a scope
-// per item, stopped with the application, and its log lines.
+// per item, stopped with the application, and its log lines: a retry after a throw, a dead item, a write the fence
+// refused and a failure of the worker.
 public sealed class AddWorkWorkerTests
 {
     private const string WorkerCategory = "Moltaro.Work.WorkWorker";
 
     private static readonly WorkQueue Balances = new("balances", WorkShapeEnum.Coalescing);
+
+    // The same queue, declared with one attempt, so that a failure makes its item dead.
+    private static readonly WorkQueue BalancesOnce =
+        new("balances", WorkShapeEnum.Coalescing, new WorkQueueOptions { AttemptLimit = 1 });
 
     [Fact(Skip = SkipReason.NotImplemented)]
     public async Task A_worker_uses_a_client_that_the_application_registered_without_AddWork()
@@ -90,7 +95,7 @@ public sealed class AddWorkWorkerTests
     }
 
     [Fact(Skip = SkipReason.NotImplemented)]
-    public async Task A_handler_that_threw_is_logged_as_a_warning_with_its_queue_item_and_attempt()
+    public async Task A_handler_that_threw_and_whose_item_is_retried_is_logged_as_a_warning_with_its_queue_item_and_attempt()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         var store = new HandOutWorkStore();
@@ -109,6 +114,52 @@ public sealed class AddWorkWorkerTests
         Assert.Equal(7L, entry.Values["ItemId"]);
         Assert.Equal(1, entry.Values["Attempt"]);
         Assert.Same(ThrowingHandler.Failure, entry.Exception);
+    }
+
+    // The item's first attempt is its last one.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task A_dead_item_is_logged_as_an_error_with_its_queue_item_attempt_reason_and_exception()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        var store = new HandOutWorkStore();
+        store.HandOut(BalancesOnce, itemId: 7);
+        var logs = new RecordingLoggerProvider(WorkerCategory, LogLevel.Error);
+        HostApplicationBuilder builder = CreateBuilder(store, new HandledItems());
+        builder.Logging.AddProvider(logs);
+        builder.Services.AddWorkWorker<ThrowingHandler>(BalancesOnce);
+        using IHost host = builder.Build();
+
+        await host.StartAsync(cancellationToken);
+        LogEntry entry = await logs.Entry.WaitAsync(cancellationToken);
+        await host.StopAsync(cancellationToken);
+
+        Assert.Equal("balances", entry.Values["Queue"]);
+        Assert.Equal(7L, entry.Values["ItemId"]);
+        Assert.Equal(1, entry.Values["Attempt"]);
+        Assert.Contains("The balance is locked.", (string?)entry.Values["Reason"], StringComparison.Ordinal);
+        Assert.Same(ThrowingHandler.Failure, entry.Exception);
+    }
+
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task A_write_that_the_fence_refused_is_logged_as_a_warning_with_its_queue_item_and_attempt()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        var store = new HandOutWorkStore { RefusesWrites = true };
+        store.HandOut(Balances, itemId: 7);
+        var logs = new RecordingLoggerProvider(WorkerCategory, LogLevel.Warning);
+        HostApplicationBuilder builder = CreateBuilder(store, new HandledItems());
+        builder.Logging.AddProvider(logs);
+        builder.Services.AddWorkWorker<CompletingHandler>(Balances);
+        using IHost host = builder.Build();
+
+        await host.StartAsync(cancellationToken);
+        LogEntry entry = await logs.Entry.WaitAsync(cancellationToken);
+        await host.StopAsync(cancellationToken);
+
+        Assert.Equal("balances", entry.Values["Queue"]);
+        Assert.Equal(7L, entry.Values["ItemId"]);
+        Assert.Equal(1, entry.Values["Attempt"]);
+        Assert.Null(entry.Exception);
     }
 
     [Fact(Skip = SkipReason.NotImplemented)]

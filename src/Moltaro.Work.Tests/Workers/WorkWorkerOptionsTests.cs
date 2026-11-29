@@ -1,5 +1,6 @@
 using Moltaro.Signals;
 using Moltaro.Work.Tests.Doubles;
+using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Tests.Workers;
 
@@ -55,6 +56,7 @@ public sealed class WorkWorkerOptionsTests : IAsyncDisposable
         Assert.Equal(1, options.Lanes);
         Assert.Equal(TimeSpan.FromSeconds(30), options.LeaseDuration);
         Assert.Equal(TimeSpan.FromSeconds(10), options.HeartbeatInterval);
+        Assert.Equal(TimeSpan.FromHours(1), options.AttemptTimeout);
         Assert.Equal(TimeSpan.FromMinutes(1), options.IdleBound);
         Assert.Equal(TimeSpan.FromSeconds(5), options.FailureDelay);
         Assert.Equal(1000, options.RetentionBatchSize);
@@ -141,6 +143,20 @@ public sealed class WorkWorkerOptionsTests : IAsyncDisposable
         };
 
         Assert.Throws<ArgumentException>(nameof(WorkWorkerOptions.HeartbeatInterval), () => CreateWorker(options));
+    }
+
+    [Theory]
+    [MemberData(nameof(TimesOutOfRange))]
+    public void An_attempt_timeout_out_of_range_is_refused(TimeSpan attemptTimeout)
+    {
+        AssertOutOfRange(nameof(WorkWorkerOptions.AttemptTimeout), new WorkWorkerOptions { AttemptTimeout = attemptTimeout });
+    }
+
+    [Theory]
+    [MemberData(nameof(TimesInRange))]
+    public void An_attempt_timeout_in_range_is_accepted(TimeSpan attemptTimeout)
+    {
+        CreateWorker(new WorkWorkerOptions { AttemptTimeout = attemptTimeout });
     }
 
     [Theory]

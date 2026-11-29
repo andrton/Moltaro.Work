@@ -7,7 +7,7 @@ using Npgsql;
 namespace Moltaro.Work.Samples.Worker;
 
 // Receiving work without a generic host: a handler and a WorkWorker over an in-process SignalHost handle what a commit
-// sent, then the worker stops. RunWorkerAsync is the frame of it, which the samples 05 to 07 run in as well.
+// sent, then the worker stops. RunWorkerAsync is the frame of it, which the samples 05 to 07 and 10 run in as well.
 internal static class WorkerWithoutHost
 {
     // The longest the work of a sample may take while its worker runs: far more than it needs, so that a sample never
@@ -19,13 +19,11 @@ internal static class WorkerWithoutHost
         // The schema is in place: 02 applied it where it was missing. The application owns its data source.
         await using NpgsqlDataSource dataSource = NpgsqlDataSource.Create(connectionString);
 
-        // One item per product, however often its stock changes; the handler reads the product's current stock.
-        var stockLevels = new WorkQueue("stock-levels", WorkShapeEnum.Coalescing);
         var handler = new StockLevelHandler();
 
         try
         {
-            await RunWorkerAsync(dataSource, stockLevels, handler, options: null, SendAndWaitAsync, cancellationToken);
+            await RunWorkerAsync(dataSource, Queues.StockLevels, _ => handler, options: null, SendAndWaitAsync, cancellationToken);
         }
         catch (NotSupportedException exception)
         {
@@ -33,13 +31,13 @@ internal static class WorkerWithoutHost
         }
 
         // While the worker runs: a commit sends an item, and the worker handles it.
-        async Task SendAndWaitAsync(WorkClient client, CancellationToken token)
+        async Task SendAndWaitAsync(WorkClient client, WorkWorker worker, CancellationToken token)
         {
             await using NpgsqlConnection connection = await dataSource.OpenConnectionAsync(token);
             await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(token);
 
             WorkTransaction work = client.Join(transaction);
-            WorkEnqueueResult enqueued = await work.EnqueueAsync(stockLevels, key: "product-7", cancellationToken: token);
+            WorkEnqueueResult enqueued = await work.EnqueueAsync(Queues.StockLevels, key: "product-7", cancellationToken: token);
             await transaction.CommitAsync(token);
             await work.WakeAsync(token);
 
@@ -54,12 +52,14 @@ internal static class WorkerWithoutHost
     // The frame of a worker without a host. It creates what an application creates once at its start, runs one worker
     // of the queue while whileRunning does what the application does, and then stops the worker as the application
     // does when it ends: the worker cancels its running handlers, waits for them and writes their outcomes.
+    // createHandler makes the handler over the client, as a container makes a handler with the application's
+    // services; whileRunning gets the client to enqueue through and the worker to watch.
     public static async Task RunWorkerAsync(
         NpgsqlDataSource dataSource,
         WorkQueue queue,
-        IWorkHandler handler,
+        Func<WorkClient, IWorkHandler> createHandler,
         WorkWorkerOptions? options,
-        Func<WorkClient, CancellationToken, Task> whileRunning,
+        Func<WorkClient, WorkWorker, CancellationToken, Task> whileRunning,
         CancellationToken cancellationToken)
     {
         // The signals of the process: the in-process side of a host, which needs no socket, so the host is not
@@ -75,7 +75,7 @@ internal static class WorkerWithoutHost
         // The client's clock is the system clock, as the host's is: the worker computes the deadlines of its waits on
         // the clock of the signals it waits for.
         var client = new WorkClient(new PostgreSqlWorkStore(dataSource), signals);
-        var worker = new WorkWorker(client, queue, handler, options);
+        var worker = new WorkWorker(client, queue, createHandler(client), options);
 
         // A failure of the database never stops the worker: it says so here and tries again after its failure delay.
         worker.Failed += (_, failed) =>
@@ -92,7 +92,7 @@ internal static class WorkerWithoutHost
 
         try
         {
-            await whileRunning(client, deadline.Token);
+            await whileRunning(client, worker, deadline.Token);
         }
         finally
         {

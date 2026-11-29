@@ -4,8 +4,9 @@ using Moltaro.Work.TestSupport.Doubles;
 namespace Moltaro.Work.TestSupport.Conformance;
 
 // The enqueue in the caller's transaction (rule 1 of concept section 3): an item exists only if that transaction
-// commits, as a second enqueue of the same key on a coalescing queue shows; and only a transaction of the store's own
-// database is taken, which every store checks from its contract on.
+// commits, as a second enqueue of the same key on a coalescing queue shows; the key of a log or run item keeps a second
+// item out while the first is active; and only a transaction of the store's own database is taken, which every store
+// checks from its contract on.
 public abstract class EnqueueConformance
 {
     private readonly ConformanceDatabase _database;
@@ -63,5 +64,27 @@ public abstract class EnqueueConformance
         Assert.Equal(WorkEnqueueStatusEnum.Added, first.Status);
         Assert.Equal(WorkEnqueueStatusEnum.Coalesced, second.Status);
         Assert.Equal(first.ItemId, second.ItemId);
+    }
+
+    [Theory(Skip = SkipReason.NotImplemented)]
+    [InlineData(WorkShapeEnum.Log)]
+    [InlineData(WorkShapeEnum.Run)]
+    public async Task An_enqueue_of_a_log_or_run_key_that_an_active_item_has_reports_KeyActive_and_writes_nothing(
+        WorkShapeEnum shape)
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(shape);
+        IWorkStore store = _database.CreateStore();
+
+        WorkEnqueueResult first = await _database.EnqueueCommittedAsync(store, queue, "mail-7", null, cancellationToken);
+        WorkEnqueueResult second = await _database.EnqueueCommittedAsync(store, queue, "mail-7", null, cancellationToken);
+
+        Assert.Equal(WorkEnqueueStatusEnum.Added, first.Status);
+        Assert.Equal(WorkEnqueueStatusEnum.KeyActive, second.Status);
+        Assert.Equal(first.ItemId, second.ItemId);
+
+        // One item only, the first.
+        WorkClaim claim = Assert.Single(await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken));
+        Assert.Equal(first.ItemId, claim.Item.Id);
     }
 }
