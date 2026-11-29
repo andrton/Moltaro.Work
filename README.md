@@ -265,8 +265,8 @@ published yet. [Branches and releases](docs/work/branches.md) describes how work
 
 - [Concept](docs/concept.md): where it comes from, shapes and rules, providers, decisions
   and quality bar.
-- [Storage](docs/storage.md): the provider contract and the schemas of PostgreSQL, SQL Server
-  and MySQL.
+- [Storage](docs/storage.md): the provider contract and what the schemas of PostgreSQL, SQL
+  Server and MySQL mean.
 - [Documentation index](docs/README.md) and [current work](docs/work/README.md).
 - [How the project is built](AGENTS.md): architectural principles, code style and working
   rules, for people and coding agents.

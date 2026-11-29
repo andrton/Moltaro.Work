@@ -9,7 +9,9 @@ This is the process of Moltaro.Lattice, Moltaro.Signals and Moltaro.OnecOutpost,
 over on 26 November 2026. The owner's rules quoted below with their dates were made there
 and hold here as well. One thing differs, by the owner's choice of 26 November 2026, as in
 Moltaro: one implementer writes the contract, the tests and the code of a sprint, as three
-commits in that order, and an independent reviewer checks the result. The accepted
+commits in that order, and an independent reviewer checks the result. A second differs
+from Stage 2 of Epic 1 on, by the owner's decision of 29 November 2026: the architect's
+review runs once per stage, not after every sprint. The accepted
 decisions of this project are the decisions D1–D16 of the [concept](../concept.md). A decision that needs more than a row of its table gets a
 record of its own in `docs/decisions`, created when the first such decision is.
 
@@ -18,7 +20,7 @@ record of its own in `docs/decisions`, created when the first such decision is.
 | Track | For | How |
 | --- | --- | --- |
 | **Full** | Changes to the core library and to the public contract | Everything below |
-| **Refactoring** | The refactoring sprint that follows a merged sprint: the entries of the architect's list that were taken, with no change of behavior | [The architect's review](#the-architects-review) and [the refactoring sprint](#the-refactoring-sprint) |
+| **Refactoring** | The refactoring sprint that follows a stage: the entries of the architect's list that were taken, with no change of behavior | [The architect's review](#the-architects-review) and [the refactoring sprint](#the-refactoring-sprint) |
 | **Light** | Documentation, samples, build files, small fixes that change no behavior | One agent, the usual checks, and an independent review |
 
 The coordinator picks the track for each sprint and the plan records it. When in doubt, full.
@@ -38,8 +40,8 @@ One agent holds one role in a sprint. The separation is the point: nobody checks
 | **Coordinator** | Runs an approved epic sprint by sprint: assigns agents, runs the checks, reviews, decides disputes, keeps the epic document current; with the owner's standing permission, pushes and merges a closed sprint | Write production code or tests |
 | **Implementer** | Puts the contract of a sprint into code and commits it: the public types and members the brief names, with their documentation, refusing until they are implemented. Then writes the tests from the brief and the contract and commits them. Then makes them pass and commits the implementation | Design the contract: a name or a signature the brief does not give goes back to the planner. Change the committed contract, or what a committed test asserts, without the coordinator |
 | **Independent reviewer** | Reviews the result against the brief, with no part in producing it | Fix what it finds |
-| **Architect** | After every merged sprint, reads what the system has become: the code the sprint touched and what it leans on, two or three sprints back, and once per stage the whole code base; returns a short list of what to simplify | Write code; propose a change of behavior or of the public contract |
-| **Refactorer** | Carries out, in the refactoring sprint that follows a sprint, the entries of the architect's list that were taken | Change behavior, the public contract or what a test asserts; build for a future need; decide what needs the owner |
+| **Architect** | Once per stage, after its last sprint is merged, reads what the system has become, the whole code base; returns a short list of what to simplify | Write code; propose a change of behavior or of the public contract |
+| **Refactorer** | Carries out, in the refactoring sprint that follows a stage, the entries of the architect's list that were taken | Change behavior, the public contract or what a test asserts; build for a future need; decide what needs the owner |
 
 ### Models and effort
 
@@ -98,12 +100,13 @@ with one brief per sprint. A brief has to be enough for an agent that knows noth
 - **Out of scope** — what the sprint deliberately leaves alone.
 - **Track** — full, refactoring or light.
 
-**Technical debt is looked for after every merged sprint.** It grows however carefully
-each sprint is done, so the [architect's review](#the-architects-review) reads what the
-system has become after each sprint is merged, and a
-[refactoring sprint](#the-refactoring-sprint) of its own removes what was taken, without
-mixing it into a change of behavior. The plan names an architect's review after each
-sprint; a refactoring sprint exists only when something was taken.
+**Technical debt is looked for once per stage.** It grows however carefully each sprint
+is done, so the [architect's review](#the-architects-review) reads what the system has
+become once the last sprint of a stage is merged, and a
+[refactoring sprint](#the-refactoring-sprint) of its own removes what was taken before
+the next stage begins, without mixing it into a change of behavior. The plan names an
+architect's review after each stage; a refactoring sprint exists only when something was
+taken.
 
 **The first stage is the public contract, and nothing goes further until the owner approves
 it** (the owner's rule of 26 November 2026). That stage creates the projects and packages
@@ -261,14 +264,18 @@ edit, and the reviewers check that nothing else was changed under this rule.
 
 ## The architect's review
 
-The owner's rule of 23 November 2026, taken from Moltaro.Lattice.
+The owner's rule of 29 November 2026: the review runs once per stage, after the last
+sprint of the stage is merged, and a refactoring sprint follows it when entries are taken.
+It replaces his rule of 23 November 2026, taken from Moltaro.Lattice, of a review after
+every merged sprint.
 
 - **Who.** The architect, an agent with no part in any sprint, read only. The coordinator
-  of the next sprint starts it as its first task, once the previous sprint is merged.
-- **What it looks at.** What the system has become, not a change: the code the merged
-  sprint touched and what that code leans on, two or three sprints back, and once per
-  stage the whole code base. It gets `AGENTS.md`, the concept, `docs/storage.md`, the
-  epic document and the code, not the coordinators' reports. Reviewers look for defects
+  of the next stage starts it as its first task, once the last sprint of the stage is
+  merged.
+- **What it looks at.** What the system has become, not a change: the whole code base,
+  beginning with what the stage changed. It gets `AGENTS.md`, the concept,
+  `docs/storage.md`, the epic document and the code, not the coordinators' reports.
+  Reviewers look for defects
   in a change; the architect looks for what keeps the code from staying clean,
   understandable, easy to extend and free of duplicates.
 - **What it asks.** What could be removed, merged or written more plainly without losing
@@ -293,10 +300,10 @@ The owner's rule of 23 November 2026, taken from Moltaro.Lattice.
 
 ## The refactoring sprint
 
-After a sprint is merged and the architect's list is gone through, the entries that were
-taken are carried out as a sprint of their own, before the next sprint of the plan, named
-after the sprint it follows: S10aR after S10a. When nothing is taken, there is no
-refactoring sprint.
+After the last sprint of a stage is merged and the architect's list is gone through, the
+entries that were taken are carried out as a sprint of their own, before the first sprint
+of the next stage, named after the sprint it follows: S7R after S7. When nothing is taken,
+there is no refactoring sprint.
 
 1. **Refactoring.** The refactorer carries out the taken entries and nothing else: no new
    behavior and no fix of a defect. It changes no public member and no assertion of a

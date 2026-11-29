@@ -30,7 +30,7 @@ of its modules, tables or customers, in code, tests, samples or documents.
 | --- | --- |
 | `src` | The solution, every project and the build settings. Run `dotnet` from here. The solution holds the projects created so far |
 | `docs/concept.md` | Where the library comes from, its semantics, decisions, non-goals and quality bar |
-| `docs/storage.md` | The provider contract and the schema of each database, written with the sprint that introduces them |
+| `docs/storage.md` | The provider contract and what the schema of each database means, written with the sprint that introduces them; the schema itself is the provider's script |
 | `docs/explanations` | (planned) Explanations of the architecture and of how the library works, each as Markdown and as HTML |
 | `docs/images` | Pictures that the documents show |
 | `docs/work` | Working documents: the epics in progress, the development process, branches and releases, exceptions to the rules, open questions |
@@ -105,9 +105,11 @@ concept.
    keep is not a behavior of the library.
 7. **No advisory locks.** The scope rule and the fence are kept with plain tables, row
    locks and unique constraints, the same way in every provider.
-8. **Decisions are pure.** What may be claimed, when to retry, when to give up and when to
-   delete is decided by a pure component that takes the time as input. It is tested
-   deterministically, with no database.
+8. **Decisions are pure.** What the worker decides in .NET — run or give up after a claim;
+   complete, retry with which delay, or give up after a handler; how long to wait; when a
+   lease counts as lost — is decided by a pure component that takes the time as input. It
+   is tested deterministically, with no database. What is claimable, and when an item
+   expires, SQL decides on the database's clock (principle 9).
 9. **The database's clock decides.** Due times and lease ends are compared in SQL with the
    database's time, never with the clock of a worker.
 10. **Waiting is finite and outside locks.** No lock is held across an `await` of the
@@ -193,9 +195,9 @@ tests that state its behavior. Implementation follows.
 - **No compatibility shims.** Versions stay 0.x until a first production adopter runs on
   the library. When something is replaced, the old code, tests and documentation are
   removed in the same change.
-- **The schema of each provider is part of the contract.** It lives in `docs/storage.md`
-  and in the provider's script, written with the sprint that introduces it, and carries a
-  version.
+- **The schema of each provider is part of the contract.** The provider's script holds it,
+  written with the sprint that introduces it, and carries a version; `docs/storage.md`
+  explains what it means and links to the script.
 
 ## Code Style
 
@@ -358,8 +360,8 @@ dotnet format --verify-no-changes
 - Planning an epic, coordinating its sprints, reviewing a sprint, the architect's review
   or refactoring follows the [development process](docs/work/process.md). Read it before
   taking one of those roles.
-- Technical debt is found by the architect's review after every merged sprint and removed
-  in the refactoring sprint that follows it, as the development process describes. Its
-  measure is this file.
+- Technical debt is found by the architect's review once per stage, after the stage's last
+  sprint is merged, and removed in the refactoring sprint that follows it, as the
+  development process describes. Its measure is this file.
 - Finish by reporting what changed, which checks ran and what is not done. When the task
   leaves changes in Git, suggest a commit message.
