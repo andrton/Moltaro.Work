@@ -9,8 +9,8 @@ using Moltaro.Work.TestSupport;
 namespace Moltaro.Work.Hosting.Tests.Registration;
 
 // What AddWorkWorker registers: a worker of the queue in the generic host, over the container's client, with a scope
-// per item, stopped with the application, and its log lines: a retry after a throw, a dead item, a write the fence
-// refused and a failure of the worker.
+// per item, stopped with the application, and its log lines: a retry after a failed attempt, a dead item, a write the
+// fence refused and a failure of the worker.
 public sealed class AddWorkWorkerTests
 {
     private const string WorkerCategory = "Moltaro.Work.WorkWorker";
@@ -95,7 +95,7 @@ public sealed class AddWorkWorkerTests
     }
 
     [Fact(Skip = SkipReason.NotImplemented)]
-    public async Task A_handler_that_threw_and_whose_item_is_retried_is_logged_as_a_warning_with_its_queue_item_and_attempt()
+    public async Task An_attempt_whose_handler_threw_and_whose_item_is_retried_is_logged_as_a_warning_with_its_queue_item_and_attempt()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         var store = new HandOutWorkStore();
@@ -114,6 +114,29 @@ public sealed class AddWorkWorkerTests
         Assert.Equal(7L, entry.Values["ItemId"]);
         Assert.Equal(1, entry.Values["Attempt"]);
         Assert.Same(ThrowingHandler.Failure, entry.Exception);
+    }
+
+    // The handler waits until its token is cancelled, here at once by an attempt timeout of one millisecond.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task An_attempt_that_ran_longer_than_its_timeout_is_logged_as_a_warning_with_a_TimeoutException()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        var store = new HandOutWorkStore();
+        store.HandOut(Balances, itemId: 7);
+        var logs = new RecordingLoggerProvider(WorkerCategory, LogLevel.Warning);
+        HostApplicationBuilder builder = CreateBuilder(store, new HandledItems());
+        builder.Logging.AddProvider(logs);
+        builder.Services.AddWorkWorker<WaitingHandler>(Balances, options => options.AttemptTimeout = TimeSpan.FromMilliseconds(1));
+        using IHost host = builder.Build();
+
+        await host.StartAsync(cancellationToken);
+        LogEntry entry = await logs.Entry.WaitAsync(cancellationToken);
+        await host.StopAsync(cancellationToken);
+
+        Assert.Equal("balances", entry.Values["Queue"]);
+        Assert.Equal(7L, entry.Values["ItemId"]);
+        TimeoutException timeout = Assert.IsType<TimeoutException>(entry.Exception);
+        Assert.Contains(nameof(WorkWorkerOptions.AttemptTimeout), timeout.Message, StringComparison.Ordinal);
     }
 
     // The item's first attempt is its last one.

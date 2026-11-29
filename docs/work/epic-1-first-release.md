@@ -36,9 +36,10 @@ one conformance suite on the real databases in CI, the pure decision component, 
 hosting package, the samples, the metrics, the measurement program, the explanations and
 the release.
 
-**Left out**, as concept §7 says: a message broker, exactly-once execution, priorities and
-ordering across scopes, cron expressions, workflows, a dashboard, other databases, a
-non-relational store, recurring work, an administration API beyond requeue. Also left out
+**Left out**, as concept §7 says: a message broker, an enqueue outside the application's
+transaction, exactly-once execution, priorities and ordering across scopes, cron expressions,
+workflows, a dashboard, other databases, a non-relational store, an administration API beyond
+requeue. Recurring work needs no feature of its own (concept §7). Also left out
 because nothing needs them now:
 - an integration with a data access layer such as Entity Framework Core;
 - a read API for items and runs ([PQ4](#pq4-reading-runs-and-dead-items));

@@ -48,7 +48,12 @@ public sealed class WorkWorkerOptions
     /// At the timeout the worker cancels the handler's token and renews the lease of that attempt no more. When the
     /// handler then ends, the attempt is a failure, whatever the handler returned, with a reason saying that it ran
     /// longer than the attempt timeout: the item is due again after the queue's backoff, or dead at the queue's attempt
-    /// limit.
+    /// limit. <see cref="WorkAttemptEndedEventArgs.Exception"/> of such an attempt is a <see cref="TimeoutException"/>
+    /// whose message names <see cref="AttemptTimeout"/>.
+    /// </para>
+    /// <para>
+    /// The rule of a stop wins: an attempt that ends after the worker's stop began with anything but
+    /// <see cref="WorkHandlerResult.Completed"/> is released, also one whose timeout had passed.
     /// </para>
     /// <para>
     /// A handler that does not end before the lease of its attempt ends loses the item to the next claim, which counts

@@ -184,7 +184,8 @@ public sealed class WorkWorker
     /// <para>
     /// When <paramref name="stoppingToken"/> is cancelled, the worker cancels the token of every running handler and
     /// waits for each. An attempt that ends after the stop began with anything but
-    /// <see cref="WorkHandlerResult.Completed"/> is released: the item is waiting at once with the attempts it had
+    /// <see cref="WorkHandlerResult.Completed"/> is released, also one whose
+    /// <see cref="WorkWorkerOptions.AttemptTimeout"/> had passed: the item is waiting at once with the attempts it had
     /// before the claim, so a failure during a stop keeps neither its reason nor its backoff. Each outcome is written
     /// once; a write that fails leaves its item to its lease. The task completes once every handler has ended.
     /// </para>

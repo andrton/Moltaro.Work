@@ -21,7 +21,8 @@ namespace Moltaro.Work.Hosting;
 /// The workers write log lines through the container's <see cref="Microsoft.Extensions.Logging.ILoggerFactory"/>,
 /// from <see cref="WorkWorker.AttemptEnded"/> and <see cref="WorkWorker.Failed"/>. The named values are structured
 /// properties; the message text is not part of the contract. A completed attempt, a released one and a retry that the
-/// handler asked for without throwing write nothing.
+/// handler asked for write nothing. An attempt that ran longer than <see cref="WorkWorkerOptions.AttemptTimeout"/>
+/// carries a <see cref="TimeoutException"/> that names it, as <see cref="WorkAttemptEndedEventArgs.Exception"/> says.
 /// </para>
 /// <list type="table">
 /// <listheader>
@@ -31,14 +32,15 @@ namespace Moltaro.Work.Hosting;
 /// <item>
 /// <term><c>Moltaro.Work.WorkWorker</c>, Warning</term>
 /// <description>
-/// A handler threw, and its item is retried; <c>Queue</c>, <c>ItemId</c>, <c>Attempt</c>, and the exception.
+/// An attempt failed, and its item is retried: the handler threw or ran longer than its attempt timeout;
+/// <c>Queue</c>, <c>ItemId</c>, <c>Attempt</c>, and the exception.
 /// </description>
 /// </item>
 /// <item>
 /// <term><c>Moltaro.Work.WorkWorker</c>, Error</term>
 /// <description>
 /// An item is dead; <c>Queue</c>, <c>ItemId</c>, <c>Attempt</c>, <c>Reason</c>, and the exception when the handler
-/// threw.
+/// threw or ran longer than its attempt timeout.
 /// </description>
 /// </item>
 /// <item>

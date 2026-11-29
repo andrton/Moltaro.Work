@@ -208,8 +208,10 @@ stops.
 
 **Possibly later, only with a real consumer:**
 - a provider for another database or for an in-memory durable store;
-- recurring work, with a handler that enqueues its next occurrence;
 - an administration API for dead items beyond requeue.
+
+Recurring work needs no feature of its own: it is a coalescing handler that enqueues its own key
+with a delay, as sample 10 of `Moltaro.Work.Samples` shows.
 
 ## 8. Existing tools
 

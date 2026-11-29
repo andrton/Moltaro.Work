@@ -33,7 +33,9 @@ public sealed class WorkAttemptEndedEventArgs : EventArgs
     public string? Reason { get; }
 
     /// <summary>
-    /// What the handler threw in the attempt, or <see langword="null"/> when it returned.
+    /// What the handler threw in the attempt, or <see langword="null"/> when it returned. For an attempt that ran longer
+    /// than <see cref="WorkWorkerOptions.AttemptTimeout"/> it is a <see cref="TimeoutException"/> whose message names
+    /// <c>AttemptTimeout</c>, whatever the handler then threw or returned.
     /// </summary>
     public Exception? Exception { get; }
 }

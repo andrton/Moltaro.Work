@@ -33,7 +33,8 @@ public interface IWorkHandler
     /// Cancelled when the worker stops, when the lease of this attempt is lost, or at the attempt's timeout,
     /// <see cref="WorkWorkerOptions.AttemptTimeout"/>. After a stop began, an attempt that ends with anything but
     /// <see cref="WorkHandlerResult.Completed"/> is released: the item is waiting again at once, with the attempts it
-    /// had before this claim. After the attempt's timeout, the attempt is a failure, whatever the handler then returns.
+    /// had before this claim. Otherwise, after the attempt's timeout, the attempt is a failure, whatever the handler
+    /// then returns.
     /// When another claim took the item after the lease was lost, the worker's write of the outcome is refused, because
     /// the item has a new holder.
     /// </param>

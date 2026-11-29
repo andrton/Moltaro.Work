@@ -127,7 +127,8 @@ public abstract class RetriesConformance
 
         Assert.Equal(WorkAttemptOutcomeEnum.Retried, ended.Outcome);
         Assert.Contains(nameof(WorkWorkerOptions.AttemptTimeout), ended.Reason, StringComparison.Ordinal);
-        Assert.Null(ended.Exception);
+        TimeoutException timeout = Assert.IsType<TimeoutException>(ended.Exception);
+        Assert.Contains(nameof(WorkWorkerOptions.AttemptTimeout), timeout.Message, StringComparison.Ordinal);
     }
 
     [Fact(Skip = SkipReason.NotImplemented)]
