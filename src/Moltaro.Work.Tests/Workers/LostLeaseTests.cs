@@ -295,13 +295,17 @@ public sealed class LostLeaseTests
         {
             DateTimeOffset heartbeatAt = start + TimeSpan.FromSeconds(seconds);
             await clock.WaitForTimersAsync(1, heartbeatAt, cancellationToken);
-            store.HeartbeatHangs = seconds == 30;
+
+            if (seconds == 30)
+            {
+                store.HangNextHeartbeat();
+            }
+
             clock.Advance(heartbeatAt - clock.GetUtcNow());
         }
 
         // The heartbeat at 30 waits: its deadline and the second's lease timer, both at 35.
         await clock.WaitForTimersAsync(2, start + TimeSpan.FromSeconds(35), cancellationToken);
-        store.HeartbeatHangs = false;
         clock.Advance(TimeSpan.FromSeconds(5));
 
         // The next heartbeat went at 35 and renewed the first, whose lease timer moves to 65.

@@ -9,7 +9,7 @@ namespace Moltaro.Work.TestSupport.Doubles;
 // fail, as on an unreachable database; RefusesWrites refuses every fenced write, as for a holder whose lease was
 // reclaimed; HeartbeatSkipsLocked has every heartbeat neither renew nor refuse its claims, as when another transaction
 // locks their rows, and Lock does so for the claims of one item; HeartbeatHangs has every heartbeat wait until its
-// token is cancelled, as one that waits for a connection or a lock.
+// token is cancelled, as one that waits for a connection or a lock, and HangNextHeartbeat does so for the next one.
 public sealed class HandOutWorkStore : IWorkStore
 {
     // Guards _claims and _enqueues, which the lanes of a worker and the test reach at once.
@@ -21,6 +21,9 @@ public sealed class HandOutWorkStore : IWorkStore
 
     // The items whose rows another transaction locks, which every heartbeat skips.
     private readonly HashSet<long> _locked = [];
+
+    // Whether the next heartbeat hangs, which that heartbeat's call consumes.
+    private bool _hangsNext;
 
     // Changed only by Interlocked, from the lanes of a worker.
     private int _completions;
@@ -53,6 +56,16 @@ public sealed class HandOutWorkStore : IWorkStore
     public int Completions => Volatile.Read(ref _completions);
 
     // From now on every heartbeat neither renews nor refuses the claims of the item with id itemId.
+    // The next heartbeat waits until its token is cancelled; the call of that heartbeat consumes it, so that a test that
+    // asks for it before the heartbeat starts cannot take it back too early.
+    public void HangNextHeartbeat()
+    {
+        lock (_lock)
+        {
+            _hangsNext = true;
+        }
+    }
+
     public void Lock(long itemId)
     {
         lock (_lock)
@@ -134,7 +147,15 @@ public sealed class HandOutWorkStore : IWorkStore
             return Task.FromException<WorkHeartbeatResult>(HeartbeatException);
         }
 
-        if (HeartbeatHangs)
+        bool hangs;
+
+        lock (_lock)
+        {
+            hangs = HeartbeatHangs || _hangsNext;
+            _hangsNext = false;
+        }
+
+        if (hangs)
         {
             // A task that nothing completes: it ends only when its token is cancelled.
             return new TaskCompletionSource<WorkHeartbeatResult>().Task.WaitAsync(cancellationToken);
