@@ -2,7 +2,7 @@
 
 **Status:** approved by the owner on 27 November 2026, with the contract of Stage 1; S1 to
 S4 done, and the architect's review of Stage 1; S4A done, after the owner's reading of
-samples 01 and 02; S4B, the API review of 29 November 2026, in progress; the owner's approval
+samples 01 and 02; S4B, the API review of 29 November 2026, done; the owner's approval
 of the samples next.
 
 ## Standing permission
@@ -556,7 +556,7 @@ two more databases against a finished conformance suite.
 | S3 | The SQL Server and MySQL provider contracts and schemas | Full | Done, in two review rounds |
 | S4 | The hosting contract and the samples | Full | Done, in three review rounds |
 | S4A | The commit and the schema, after the owner's reading of samples 01 and 02 | Full | Done, in two review rounds |
-| S4B | The API review: outcomes, results, timeouts, keys and samples | Full | In progress |
+| S4B | The API review: outcomes, results, timeouts, keys and samples | Full | Done, in two review rounds |
 | S5 | Coalescing enqueue, the wake and the schema, on PostgreSQL | Full | Not started |
 | S6 | Claim, lease, heartbeat and fenced completion | Full | Not started |
 | S7 | The worker: lanes, waking and stop | Full | Not started |
