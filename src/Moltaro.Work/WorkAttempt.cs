@@ -42,11 +42,19 @@ internal sealed class WorkAttempt
         _renewalSentAt = claimSentAt;
         Claim = claim;
 
+        // Created disarmed and armed once assigned, so that its callback never finds it unassigned.
         _leaseTimer = worker.Client.TimeProvider.CreateTimer(
             static state => ((WorkAttempt)state!).CheckLease(),
             this,
-            LeaseTimerDelay(claimSentAt, worker.Client.TimeProvider.GetUtcNow()),
+            Timeout.InfiniteTimeSpan,
             Timeout.InfiniteTimeSpan);
+
+        DateTimeOffset now = worker.Client.TimeProvider.GetUtcNow();
+
+        lock (_lock)
+        {
+            _leaseTimer.Change(LeaseTimerDelay(claimSentAt, now), Timeout.InfiniteTimeSpan);
+        }
     }
 
     // The claim of the attempt.

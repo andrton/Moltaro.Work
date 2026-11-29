@@ -24,6 +24,10 @@ internal sealed class WorkLanes
     // a lease ended; null otherwise, and once no attempt runs.
     private DateTimeOffset? _heartbeatRetryAt;
 
+    // The deadline of a heartbeat that the end of a lease ended: the next heartbeat leaves out every lease that ends at
+    // or before it, also when a timer fired early and that lease has not ended yet by the clock; null otherwise.
+    private DateTimeOffset? _heartbeatCutAt;
+
     public WorkLanes(WorkWorker worker, CancellationToken stoppingToken)
     {
         _worker = worker;
@@ -87,6 +91,7 @@ internal sealed class WorkLanes
         if (_running.Count == 0)
         {
             _heartbeatRetryAt = null;
+            _heartbeatCutAt = null;
         }
 
         if (ended.IsCanceled)
@@ -109,10 +114,13 @@ internal sealed class WorkLanes
         _lastHeartbeatAt = sentAt;
         _heartbeatRetryAt = null;
 
-        // A lease that has ended is renewed no more, also before its lease timer has run. The heartbeat reports objects of
-        // the claims it was given, which a claim's own equality, by reference, finds.
+        // A lease that has ended is renewed no more, also before its lease timer has run, and neither is one that ends at
+        // or before the deadline of a heartbeat that the end of a lease ended. The heartbeat reports objects of the claims
+        // it was given, which a claim's own equality, by reference, finds.
+        DateTimeOffset endedBy = _heartbeatCutAt > sentAt ? _heartbeatCutAt.Value : sentAt;
+        _heartbeatCutAt = null;
         Dictionary<WorkClaim, WorkAttempt> renewing = _running.Values
-            .Where(attempt => attempt.Renewing && !LeasePolicy.IsLost(sentAt, attempt.RenewalSentAt, _worker.LeaseDuration))
+            .Where(attempt => attempt.Renewing && !LeasePolicy.IsLost(endedBy, attempt.RenewalSentAt, _worker.LeaseDuration))
             .ToDictionary(attempt => attempt.Claim);
 
         if (renewing.Count == 0)
@@ -143,6 +151,7 @@ internal sealed class WorkLanes
         catch (OperationCanceledException) when (expiry.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
         {
             _heartbeatRetryAt = clock.GetUtcNow();
+            _heartbeatCutAt = leaseEnd;
         }
         catch (Exception)
         {
