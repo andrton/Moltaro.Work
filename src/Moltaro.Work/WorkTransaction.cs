@@ -35,7 +35,8 @@ namespace Moltaro.Work;
 /// </remarks>
 public sealed class WorkTransaction
 {
-    private readonly IWorkStore _store;
+    // The client that joined the transaction: its store enqueues, its signals wake the workers.
+    private readonly WorkClient _client;
 
     private readonly DbTransaction _transaction;
 
@@ -52,9 +53,9 @@ public sealed class WorkTransaction
     // commit of the application would keep its write without its item.
     private bool _enqueueFailed;
 
-    internal WorkTransaction(IWorkStore store, DbTransaction transaction, DbConnection connection)
+    internal WorkTransaction(WorkClient client, DbTransaction transaction, DbConnection connection)
     {
-        _store = store;
+        _client = client;
         _transaction = transaction;
         _connection = connection;
     }
@@ -225,7 +226,14 @@ public sealed class WorkTransaction
         // connection of another database, or its NotSupportedException until the sprint that implements the enqueue.
         // Like the core's own argument errors it leaves the transaction open; only a task that faulted or was cancelled
         // closes it.
-        Task<WorkEnqueueResult> enqueue = _store.EnqueueAsync(_transaction, queue, key, scope, payload, delay, cancellationToken);
+        Task<WorkEnqueueResult> enqueue = _client.Store.EnqueueAsync(
+            _transaction,
+            queue,
+            key,
+            scope,
+            payload,
+            delay,
+            cancellationToken);
 
         return RememberAsync(enqueue, queue);
     }

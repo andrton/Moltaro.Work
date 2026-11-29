@@ -108,14 +108,31 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         TimeSpan? delay,
         CancellationToken cancellationToken)
     {
-        if (transaction.Connection is not NpgsqlConnection)
+        // Checked by the call, outside an async body, so that the refusal writes nothing and leaves the caller's
+        // transaction open.
+        if (transaction is not NpgsqlTransaction || transaction.Connection is not NpgsqlConnection)
         {
             throw new ArgumentException(
                 "The transaction's connection is not one of Npgsql: the PostgreSQL store enqueues only on PostgreSQL.",
                 nameof(transaction));
         }
 
-        return NotImplementedYet<WorkEnqueueResult>("Enqueueing", cancellationToken);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<WorkEnqueueResult>(cancellationToken);
+        }
+
+        if (queue.Shape != WorkShapeEnum.Coalescing)
+        {
+            throw new NotSupportedException("Enqueueing a log or run item on PostgreSQL is not implemented yet.");
+        }
+
+        if (scope is not null)
+        {
+            throw new NotSupportedException("Enqueueing an item with a scope on PostgreSQL is not implemented yet.");
+        }
+
+        throw new NotSupportedException("Enqueueing a coalescing item on PostgreSQL is not implemented yet.");
     }
 
     /// <inheritdoc/>
