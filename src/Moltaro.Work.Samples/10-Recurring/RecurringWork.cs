@@ -16,20 +16,13 @@ internal static class RecurringWork
     {
         await using NpgsqlDataSource dataSource = NpgsqlDataSource.Create(connectionString);
 
-        try
-        {
-            await WorkerWithoutHost.RunWorkerAsync(
-                dataSource,
-                Queues.DailyReports,
-                client => new DailyReportHandler(client, dataSource, NextRun),
-                options: null,
-                RecurAsync,
-                cancellationToken);
-        }
-        catch (NotSupportedException exception)
-        {
-            Console.WriteLine($"Stops here: {exception.Message}");
-        }
+        await WorkerWithoutHost.RunWorkerAsync(
+            dataSource,
+            Queues.DailyReports,
+            client => new DailyReportHandler(client, dataSource, NextRun),
+            options: null,
+            RecurAsync,
+            cancellationToken);
 
         async Task RecurAsync(WorkClient client, WorkWorker worker, CancellationToken token)
         {

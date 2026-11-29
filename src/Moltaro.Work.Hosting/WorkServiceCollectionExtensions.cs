@@ -1,10 +1,14 @@
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
+using Moltaro.Signals;
 
 namespace Moltaro.Work.Hosting;
 
 /// <summary>
 /// Registers Moltaro.Work in a service container and a .NET generic host: the store of the provider and a
-/// <see cref="WorkClient"/> over it, and a <see cref="WorkWorker"/> per queue with its handler. Not implemented yet.
+/// <see cref="WorkClient"/> over it, and a <see cref="WorkWorker"/> per queue with its handler.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -60,7 +64,7 @@ public static class WorkServiceCollectionExtensions
 {
     /// <summary>
     /// Registers the store that <paramref name="createStore"/> makes and a <see cref="WorkClient"/> over it and the
-    /// container's <see cref="Moltaro.Signals.ISignals"/>, both as singletons. Not implemented yet.
+    /// container's <see cref="Moltaro.Signals.ISignals"/>, both as singletons.
     /// </summary>
     /// <param name="services">The container to register in.</param>
     /// <param name="createStore">
@@ -90,20 +94,24 @@ public static class WorkServiceCollectionExtensions
     /// <exception cref="ArgumentNullException">
     /// Thrown by the call: <paramref name="services"/> or <paramref name="createStore"/> is <see langword="null"/>.
     /// </exception>
-    /// <exception cref="NotSupportedException">
-    /// Thrown by the call after its argument checks: registering the store and the client is not implemented yet.
-    /// </exception>
     public static IServiceCollection AddWork(this IServiceCollection services, Func<IServiceProvider, IWorkStore> createStore)
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(createStore);
 
-        throw new NotSupportedException("Registering the store and the client is not implemented yet.");
+        services.AddSingleton(createStore);
+
+        // The clock is the client's default, TimeProvider.System, the clock of the ISignals of Moltaro.Signals.Hosting.
+        services.AddSingleton(provider => new WorkClient(
+            provider.GetRequiredService<IWorkStore>(),
+            provider.GetRequiredService<ISignals>()));
+
+        return services;
     }
 
     /// <summary>
     /// Registers a worker of a queue, which runs from the start of the application until it stops, and the handler of
-    /// its items. Not implemented yet.
+    /// its items.
     /// </summary>
     /// <typeparam name="THandler">
     /// The handler of the queue's items, resolved from the container for every item.
@@ -143,9 +151,6 @@ public static class WorkServiceCollectionExtensions
     /// Thrown by the call: <paramref name="services"/> already has a worker of a queue with the name of
     /// <paramref name="queue"/>.
     /// </exception>
-    /// <exception cref="NotSupportedException">
-    /// Thrown by the call after its argument checks: registering a worker is not implemented yet.
-    /// </exception>
     public static IServiceCollection AddWorkWorker<THandler>(
         this IServiceCollection services,
         WorkQueue queue,
@@ -155,6 +160,30 @@ public static class WorkServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(queue);
 
-        throw new NotSupportedException("Registering a worker is not implemented yet.");
+        // The service of each worker is registered under the name of its queue, by which a second worker is found.
+        bool registered = services.Any(
+            descriptor => descriptor.ServiceType == typeof(WorkWorkerService) && Equals(descriptor.ServiceKey, queue.Name));
+
+        if (registered)
+        {
+            throw new ArgumentException($"The container already has a worker of the queue {queue.Name}.", nameof(queue));
+        }
+
+        services.TryAddScoped<THandler>();
+
+        services.AddKeyedSingleton(queue.Name, (provider, _) =>
+        {
+            var options = new WorkWorkerOptions();
+            configure?.Invoke(options);
+
+            var handler = new ScopedWorkHandler<THandler>(provider.GetRequiredService<IServiceScopeFactory>());
+            var worker = new WorkWorker(provider.GetRequiredService<WorkClient>(), queue, handler, options);
+
+            return new WorkWorkerService(worker, provider.GetRequiredService<ILoggerFactory>());
+        });
+
+        services.AddSingleton<IHostedService>(provider => provider.GetRequiredKeyedService<WorkWorkerService>(queue.Name));
+
+        return services;
     }
 }

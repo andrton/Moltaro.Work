@@ -17,7 +17,7 @@ public sealed class FailedWaitTests
 
     // With one of its two lanes busy the worker waits for its signal. Disposing the signal host ends that wait with
     // ObjectDisposedException; the stop then cancels the handler, which completes, and the completion fails.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_failed_wait_followed_by_a_write_that_fails_during_the_stop_ends_the_run_with_the_wait_exception_and_raises_no_Failed()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);

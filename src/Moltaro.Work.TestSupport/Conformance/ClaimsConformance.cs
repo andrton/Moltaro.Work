@@ -453,9 +453,10 @@ public abstract class ClaimsConformance
 
     // W6: the next claimable time is a duration from the database's now, which a worker adds to the now of its own clock.
     // The later item is enqueued first, so that the earliest due time, not the first row, is returned.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_next_claimable_time_is_the_time_until_the_earliest_waiting_item_and_zero_once_it_is_due()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -480,9 +481,10 @@ public abstract class ClaimsConformance
 
     // W7: a worker does not wait for a lease end, which heartbeats keep moving. The held item's lease ends half a minute
     // before the waiting item is due, yet the next claimable time is the waiting item's until the lease has ended.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_next_claimable_time_is_never_a_lease_end_and_zero_once_a_lease_ended()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();

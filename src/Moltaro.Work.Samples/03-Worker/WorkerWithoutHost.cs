@@ -21,14 +21,7 @@ internal static class WorkerWithoutHost
 
         var handler = new StockLevelHandler();
 
-        try
-        {
-            await RunWorkerAsync(dataSource, Queues.StockLevels, _ => handler, options: null, SendAndWaitAsync, cancellationToken);
-        }
-        catch (NotSupportedException exception)
-        {
-            Console.WriteLine($"Stops here: {exception.Message}");
-        }
+        await RunWorkerAsync(dataSource, Queues.StockLevels, _ => handler, options: null, SendAndWaitAsync, cancellationToken);
 
         // While the worker runs: a commit sends an item, and the worker handles it.
         async Task SendAndWaitAsync(WorkClient client, WorkWorker worker, CancellationToken token)

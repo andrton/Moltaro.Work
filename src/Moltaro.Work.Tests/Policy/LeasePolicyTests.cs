@@ -12,20 +12,20 @@ public sealed class LeasePolicyTests
 
     private static readonly TimeSpan Lease = TimeSpan.FromSeconds(30);
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void A_lease_is_kept_until_its_duration_has_passed_since_its_renewal_was_sent()
     {
         Assert.False(LeasePolicy.IsLost(SentAt + Lease - TimeSpan.FromTicks(1), SentAt, Lease));
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void A_lease_is_lost_once_its_duration_has_passed_since_its_renewal_was_sent()
     {
         Assert.True(LeasePolicy.IsLost(SentAt + Lease, SentAt, Lease));
         Assert.True(LeasePolicy.IsLost(SentAt + Lease + TimeSpan.FromHours(1), SentAt, Lease));
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void A_lease_renewed_just_now_is_kept()
     {
         Assert.False(LeasePolicy.IsLost(SentAt, SentAt, Lease));

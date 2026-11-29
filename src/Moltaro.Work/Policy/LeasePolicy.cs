@@ -8,6 +8,6 @@ internal static class LeasePolicy
     // lease was sent: the database counted the lease from its own now after that instant.
     public static bool IsLost(DateTimeOffset now, DateTimeOffset renewalSentAt, TimeSpan leaseDuration)
     {
-        throw new NotSupportedException("The loss of a lease is not implemented yet.");
+        return now - renewalSentAt >= leaseDuration;
     }
 }

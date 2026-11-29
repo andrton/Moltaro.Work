@@ -33,7 +33,7 @@ public sealed class CheckDatabaseTests
         Assert.Contains("UTF8", refused.Message, StringComparison.Ordinal);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_worker_on_a_database_whose_encoding_is_not_UTF8_ends_its_run_with_InvalidOperationException()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

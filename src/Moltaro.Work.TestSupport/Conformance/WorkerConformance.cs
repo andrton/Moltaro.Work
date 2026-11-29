@@ -28,9 +28,10 @@ public abstract class WorkerConformance
         _database = database;
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_completed_attempt_is_reported_as_Completed_after_the_item_was_completed()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -54,9 +55,10 @@ public abstract class WorkerConformance
 
     // The worker's lease is long and its heartbeats rare, so that only the case's move of the database's clock ends the
     // lease while the handler runs.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_completion_that_the_fence_refused_is_reported_as_Refused()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -106,9 +108,10 @@ public abstract class WorkerConformance
     }
 
     // Rule 2: the worker found nothing and waits for its signal, which the wake after the commit sets.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_commit_and_its_wake_start_the_handler_without_moving_a_clock()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -130,9 +133,10 @@ public abstract class WorkerConformance
     }
 
     // W6: the database says how long the item has left, and the worker waits that long by its client's clock.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_item_due_in_30_seconds_starts_once_the_clocks_of_the_database_and_the_worker_moved()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -156,9 +160,10 @@ public abstract class WorkerConformance
 
     // Rule 3: the worker waits for its signal or its idle bound and arms no timer that would wake it sooner; at the idle
     // bound it looks once and waits again.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_idle_worker_sends_no_statement_before_its_idle_bound_and_one_then()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -185,9 +190,10 @@ public abstract class WorkerConformance
 
     // W16: one wake reaches one of the two waiting workers. The first two handlers wait until both run, which each
     // worker, with its one lane, reaches only if the worker that took the first item handed the signal on to the other.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Two_workers_of_one_lane_each_share_a_commit_of_three_items_without_waiting_for_an_idle_bound()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -248,9 +254,10 @@ public abstract class WorkerConformance
     // W16: the worker knows the due time of the second item from its look, and its one lane is busy with the first when
     // that time comes. The second member stands for another worker that has not looked since the item was enqueued: it
     // is woken only when the busy worker sets the queue's key, once for that time.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_due_time_reached_while_the_lanes_of_a_worker_are_busy_wakes_another_member_once()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -306,9 +313,10 @@ public abstract class WorkerConformance
 
     // W16: the enqueue while the item is held commits without a wake, so only the worker's own look after its
     // completion finds the item waiting again.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_completion_that_applies_a_mark_starts_the_item_again_without_a_signal()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -350,9 +358,10 @@ public abstract class WorkerConformance
 
     // Q2: the worker waits for the earlier item, which another store claims first. Its claim at that deadline takes
     // nothing, and the look after it finds the later item, which starts at its own due time.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_item_that_another_store_claimed_first_keeps_no_later_item_from_starting_at_its_own_due_time()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -384,9 +393,10 @@ public abstract class WorkerConformance
     // W7: an open transaction enqueues the key of the due item and keeps its row locked. The worker's claims skip the
     // row, and after a second look that returns zero it waits for its signal or its idle bound, with no timer that would
     // wake it sooner, so it sends no statement; the commit and its wake start the item.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_due_item_locked_by_an_open_transaction_costs_no_statement_until_that_transaction_ends()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -417,9 +427,10 @@ public abstract class WorkerConformance
     }
 
     // Each handler waits until the case lets one end; the fourth starts only once one of the first three has ended.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task With_three_lanes_at_most_three_handlers_run_at_once()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -483,9 +494,10 @@ public abstract class WorkerConformance
 
     // Rule 6: the handler runs for four heartbeat intervals, longer than the lease; the case moves both clocks by one
     // interval at a time, and each heartbeat renews the lease.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_handler_that_outlives_the_lease_keeps_its_item_through_its_heartbeats()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -536,9 +548,10 @@ public abstract class WorkerConformance
 
     // Rule 5: once the lease ended by the database's clock another store claims the item, and the worker's next
     // heartbeat is refused. The handler ends when its token is cancelled.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_handler_whose_item_another_worker_claimed_again_has_its_token_cancelled_and_its_completion_refused()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -577,9 +590,10 @@ public abstract class WorkerConformance
     // Rule 5: with a lane free, the worker waits for its signal while its first attempt runs. Once the lease ended by the
     // database's clock, a set of the queue's key, as a wake does, makes it claim for that lane, and it takes its own item
     // again as the next attempt; its next heartbeat renews that claim and refuses the first.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_handler_whose_item_its_own_worker_claimed_again_on_another_lane_has_its_token_cancelled_and_its_completion_refused()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -641,9 +655,10 @@ public abstract class WorkerConformance
 
     // The handler ignores its token and runs until the case lets it end. The timeout comes between two heartbeats; the
     // heartbeat after it sends nothing, and once the lease ended by the database's clock another store takes the item.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task At_its_attempt_timeout_an_attempt_has_its_token_cancelled_and_its_lease_renewed_no_more()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -706,9 +721,10 @@ public abstract class WorkerConformance
     }
 
     // W9: the handler ends only when the case lets it, after its token was cancelled.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_stop_cancels_the_handlers_and_the_run_completes_after_they_ended()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -749,9 +765,10 @@ public abstract class WorkerConformance
     }
 
     // The schema of the database is of a later version than the store's, as a later build of the library would leave it.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_worker_on_a_database_of_another_schema_version_ends_its_run_with_InvalidOperationException()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         await using ConformanceDatabase other = await _database.CreateEmptyDatabaseAsync(cancellationToken);
@@ -774,9 +791,10 @@ public abstract class WorkerConformance
 
     // W12: the check of the database is the worker's first statement, and it fails, then fails again once the failure
     // delay has passed.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_worker_whose_database_cannot_be_reached_raises_Failed_and_goes_on_after_its_failure_delay()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -796,9 +814,10 @@ public abstract class WorkerConformance
     }
 
     // The worker's first statement fails on the unreachable database, and the first subscriber of that raise throws.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Of_two_subscribers_to_Failed_the_second_is_called_when_the_first_throws_and_the_run_ends_with_the_first_ones_exception()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         var clock = new FakeClock();
@@ -819,9 +838,10 @@ public abstract class WorkerConformance
 
     // The worker waits for its signal when the case disposes the signal host, which ends that wait with
     // ObjectDisposedException.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_wait_for_the_signal_that_fails_ends_the_run_with_its_exception()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         var clock = new FakeClock();
@@ -842,9 +862,10 @@ public abstract class WorkerConformance
     // Q3: a burst of items committed in one transaction and woken once, from a worker that waits idle to one that waits
     // idle again, once on one worker of one lane and once on two that share the burst. The clock moves a second before
     // the burst, so that the idle wait after it is told apart from the one before.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_statements_per_item_of_one_worker_of_one_lane_and_of_two_workers_that_share_a_burst_are_written_to_the_output()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         const int burst = 10;
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;

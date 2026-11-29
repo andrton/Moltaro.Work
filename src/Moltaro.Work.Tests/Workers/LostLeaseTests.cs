@@ -23,7 +23,7 @@ public sealed class LostLeaseTests
         FailureDelay = TimeSpan.FromSeconds(5),
     };
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_handler_whose_heartbeats_fail_has_its_token_cancelled_once_its_lease_counts_as_lost()
     {
         var store = new HandOutWorkStore { HeartbeatException = new UnreachableDatabaseException() };
@@ -32,7 +32,7 @@ public sealed class LostLeaseTests
     }
 
     // As when another transaction keeps the item's row locked, which the heartbeat skips.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_handler_whose_heartbeats_neither_renew_nor_refuse_its_claim_has_its_token_cancelled_once_its_lease_counts_as_lost()
     {
         var store = new HandOutWorkStore { HeartbeatSkipsLocked = true };

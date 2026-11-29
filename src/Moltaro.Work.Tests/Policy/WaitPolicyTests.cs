@@ -12,7 +12,7 @@ public sealed class WaitPolicyTests
 
     private static readonly TimeSpan IdleBound = TimeSpan.FromMinutes(1);
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void With_a_free_lane_and_nothing_claimable_the_worker_waits_its_idle_bound()
     {
         WaitDeadline? deadline = WaitPolicy.GetDeadline(Now, claimableAt: null, IdleBound, laneFree: true, afterEmptyClaim: false);
@@ -20,7 +20,7 @@ public sealed class WaitPolicyTests
         Assert.Equal(new WaitDeadline(Now + IdleBound, WaitDeadlineEnum.IdleBound), deadline);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void With_a_free_lane_the_worker_waits_until_a_claimable_time_that_is_its_idle_bound_away()
     {
         DateTimeOffset claimableAt = Now + IdleBound;
@@ -30,7 +30,7 @@ public sealed class WaitPolicyTests
         Assert.Equal(new WaitDeadline(claimableAt, WaitDeadlineEnum.Claimable), deadline);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void With_a_free_lane_a_claimable_time_beyond_the_idle_bound_waits_the_idle_bound()
     {
         DateTimeOffset claimableAt = Now + IdleBound + TimeSpan.FromTicks(1);
@@ -41,7 +41,7 @@ public sealed class WaitPolicyTests
     }
 
     // A look that returned zero: the deadline has come, so the worker claims at once.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void With_a_free_lane_a_reached_claimable_time_is_a_deadline_that_has_come()
     {
         WaitDeadline? deadline = WaitPolicy.GetDeadline(Now, claimableAt: Now, IdleBound, laneFree: true, afterEmptyClaim: false);
@@ -50,7 +50,7 @@ public sealed class WaitPolicyTests
     }
 
     // W7: a transaction locks the item, and its end wakes a worker; the idle bound covers a rollback.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void After_an_empty_claim_behind_a_look_that_returned_zero_a_reached_claimable_time_counts_as_none()
     {
         WaitDeadline? deadline = WaitPolicy.GetDeadline(Now, claimableAt: Now, IdleBound, laneFree: true, afterEmptyClaim: true);
@@ -59,7 +59,7 @@ public sealed class WaitPolicyTests
     }
 
     // Q2: the item that could not be taken does not hide a later one, which starts at its own due time.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void After_an_empty_claim_a_claimable_time_still_to_come_is_waited_for()
     {
         DateTimeOffset claimableAt = Now + TimeSpan.FromSeconds(30);
@@ -70,7 +70,7 @@ public sealed class WaitPolicyTests
     }
 
     // W16: the idle bound does not apply, because a busy worker does not wait for its signal.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void Without_a_free_lane_the_worker_hands_on_at_a_claimable_time_however_far_away()
     {
         DateTimeOffset claimableAt = Now + (IdleBound * 10);
@@ -80,7 +80,7 @@ public sealed class WaitPolicyTests
         Assert.Equal(new WaitDeadline(claimableAt, WaitDeadlineEnum.HandOn), deadline);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void Without_a_free_lane_a_reached_claimable_time_is_handed_on_at_once()
     {
         DateTimeOffset claimableAt = Now - TimeSpan.FromSeconds(1);
@@ -90,7 +90,7 @@ public sealed class WaitPolicyTests
         Assert.Equal(new WaitDeadline(claimableAt, WaitDeadlineEnum.HandOn), deadline);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void Without_a_free_lane_and_nothing_claimable_the_worker_has_no_deadline()
     {
         WaitDeadline? deadline = WaitPolicy.GetDeadline(Now, claimableAt: null, IdleBound, laneFree: false, afterEmptyClaim: false);

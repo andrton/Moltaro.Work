@@ -1,3 +1,7 @@
+using System.Runtime.ExceptionServices;
+using Moltaro.Signals;
+using Moltaro.Work.Policy;
+
 namespace Moltaro.Work;
 
 /// <summary>
@@ -19,6 +23,41 @@ public sealed class WorkWorker
 {
     // 1 once RunAsync was called; changed only by Interlocked, so that two calls at once cannot both run.
     private int _runCalled;
+
+    // The fields below are the state of the worker's loop, which only the loop reads and changes.
+
+    // The worker's own stop: the caller's stoppingToken, or the first fault.
+    private CancellationTokenSource? _stop;
+
+    // The exception that ends the run, of the first raise in which a subscriber threw or of a wait for the signal that
+    // failed, whichever came first (Q5). Once it is set, no event is raised.
+    private ExceptionDispatchInfo? _fault;
+
+    // The claimable time that the last look found, by the client's clock. A claim sent at or after it, or the hand-on
+    // for it, spends it.
+    private DateTimeOffset? _claimableAt;
+
+    // Whether the last look returned zero, so that a claim at the Claimable deadline it gave comes at once after it.
+    private bool _lookReturnedZero;
+
+    // Whether the last claim took nothing at once after a look that returned zero, until the look that follows it.
+    private bool _emptyClaimAfterZeroLook;
+
+    // Whether the last look followed such a claim: a reached claimable time then counts as none (W7).
+    private bool _afterEmptyClaim;
+
+    // Whether the last claim reported more claimable work, so that a lane that an attempt freed claims (W16).
+    private bool _moreClaimable;
+
+    // No claim and no look before this time, after a claim, a look or a write failed (W12).
+    private DateTimeOffset? _passNotBefore;
+
+    // When the next heartbeat is due, while an attempt runs.
+    private DateTimeOffset? _nextHeartbeatAt;
+
+    // How the last wait ended: the kind of its deadline, or null at a signal, so that S12 counts the items claimed after
+    // an IdleBound deadline.
+    private WaitDeadlineEnum? _waitEndedAt;
 
     /// <summary>
     /// Creates a worker of a queue, with its options validated and copied. It starts nothing: <see cref="RunAsync"/>
@@ -128,15 +167,15 @@ public sealed class WorkWorker
     /// A raise in which a subscriber threw is the last one, of this event and of <see cref="AttemptEnded"/>. The
     /// worker then stops as its stop does and raises neither event again, also not for a write that fails during that
     /// stop. <see cref="RunAsync"/> ends after the stop with that raise's exception, or, when more than one subscriber
-    /// of that raise threw, with an <see cref="AggregateException"/> of that raise's exceptions.
+    /// of that raise threw, with an <see cref="AggregateException"/> of that raise's exceptions. A wait for the signal
+    /// that fails ends the raises in the same way: the raise before it is the last one.
     /// </para>
     /// </remarks>
-#pragma warning disable CS0067 // Exception X2: nothing raises Failed or AttemptEnded until S7, which raises them and removes this pragma.
     public event EventHandler<WorkWorkerFailedEventArgs>? Failed;
 
     /// <summary>
     /// Raised once for every attempt whose outcome the worker wrote, or whose write the fence refused, after that write,
-    /// until a raise in which a subscriber threw.
+    /// until a raise in which a subscriber threw, or a wait for the signal that failed.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -151,10 +190,9 @@ public sealed class WorkWorker
     /// </para>
     /// </remarks>
     public event EventHandler<WorkAttemptEndedEventArgs>? AttemptEnded;
-#pragma warning restore CS0067
 
     /// <summary>
-    /// Runs the worker until <paramref name="stoppingToken"/> is cancelled. Not implemented yet.
+    /// Runs the worker until <paramref name="stoppingToken"/> is cancelled.
     /// </summary>
     /// <param name="stoppingToken">
     /// The stop of the worker. A token that is already cancelled gives a cancelled task, and nothing is done; once the
@@ -190,12 +228,22 @@ public sealed class WorkWorker
     /// Between passes it waits for its queue's signal, or until the earliest time the database says something is
     /// claimable or expired, bounded by <see cref="WorkWorkerOptions.IdleBound"/>; it sends no statement while it
     /// waits. It does not wait for lease ends, which heartbeats keep moving: an item whose holder died is claimed by
-    /// the next claim of any worker after its lease ended, at the latest after an idle bound. A due item that a claim
-    /// did not take because a transaction keeps it locked is waited for in the same way. Because a set of a signal
-    /// wakes one member of the group, a worker that knows of claimable work it does not take sets the queue's key
-    /// itself: after a claim that filled its free lanes, when a due time it knows of is reached while no lane is free,
-    /// once for that time, and after a write of its own that makes an item waiting at once. After a write of its own
-    /// that makes an item waiting later, its next deadline is at most that delay.
+    /// the next claim of any worker after its lease ended, at the latest after an idle bound. A claim that takes
+    /// nothing is followed by a look. When that claim came at once after a look that said an item is claimable now,
+    /// and the new look says so again, a transaction keeps that item locked, and its end wakes a worker: a commit and
+    /// its <see cref="WorkTransaction.WakeAsync"/>, or another worker's write. The worker then waits for its signal or
+    /// its idle bound, not for that time, and the idle bound covers a rollback.
+    /// </para>
+    /// <para>
+    /// Because a set of a signal wakes one member of the group, a worker that knows of claimable work it does not take
+    /// sets the queue's key itself: after a claim that filled its free lanes and found more claimable work, when a due
+    /// time it knows of is reached while no lane is free, once for that time, and after it released an item at its
+    /// stop. After any other write of its own that ends an attempt, it takes what that write made claimable on the lane
+    /// the write freed: it claims again when its last claim found more, and otherwise looks, which finds an item that
+    /// the write made waiting at once, such as a completion of an item that an enqueue marked to run again. After a
+    /// retry, its next deadline is at most the retry's delay. While no lane is free it does not wait for its signal,
+    /// which a set then hands to another member or leaves pending for its next wait. A worker woken for nothing costs a
+    /// claim and a look.
     /// </para>
     /// <para>
     /// When <paramref name="stoppingToken"/> is cancelled, the worker cancels the token of every running handler and
@@ -208,17 +256,20 @@ public sealed class WorkWorker
     /// <para>
     /// A database error never ends the run: the statement that failed raises <see cref="Failed"/>, and the worker
     /// tries again after <see cref="WorkWorkerOptions.FailureDelay"/>. A wait for the signal that fails other than by
-    /// the stop's cancellation ends the run with that exception, after the worker stopped, because the worker could
-    /// then wait for nothing. A subscriber of <see cref="Failed"/> or of <see cref="AttemptEnded"/> that throws ends
-    /// the run after the stop, with the exception that the remarks of <see cref="Failed"/> name.
+    /// the stop's cancellation ends the run with that exception, after the worker stopped, and raises neither event
+    /// during that stop, because the worker could then wait for nothing. A subscriber of <see cref="Failed"/> or of
+    /// <see cref="AttemptEnded"/> that throws ends the run after the stop, with the exception that the remarks of
+    /// <see cref="Failed"/> name.
+    /// </para>
+    /// <para>
+    /// Not implemented yet: the write of an attempt that ends with anything but
+    /// <see cref="WorkHandlerResult.Completed"/>, which until then writes nothing, raises no <see cref="AttemptEnded"/>
+    /// and leaves its item to its lease; and the deletes of expired items, with the wait for the next expiry.
     /// </para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">
     /// Thrown by the call when <see cref="RunAsync"/> was called before. Reported by the task when
     /// <see cref="IWorkStore.CheckDatabaseAsync"/> refused the database.
-    /// </exception>
-    /// <exception cref="NotSupportedException">
-    /// Thrown by the call after its checks: running a worker is not implemented yet.
     /// </exception>
     /// <exception cref="OperationCanceledException">
     /// Reported by the task when <paramref name="stoppingToken"/> was already cancelled when the method was called.
@@ -240,6 +291,436 @@ public sealed class WorkWorker
             return Task.FromCanceled(stoppingToken);
         }
 
-        throw new NotSupportedException("Running a worker is not implemented yet.");
+        return RunLoopAsync(stoppingToken);
+    }
+
+    // The worker's loop: the check of the database, the passes until the stop, then the stop, which waits for every
+    // attempt. The run ends with the fault, when one came.
+    private async Task RunLoopAsync(CancellationToken stoppingToken)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken);
+        _stop = stop;
+
+        if (await CheckDatabaseAsync(stop.Token).ConfigureAwait(false))
+        {
+            var lanes = new WorkLanes(this, stop.Token);
+            ISignalSubscription subscription = Client.Signals.Subscribe(Queue.SignalKey, WorkQueue.SignalGroup);
+
+            try
+            {
+                await RunPassesAsync(subscription, lanes, stop.Token).ConfigureAwait(false);
+            }
+            finally
+            {
+                // Leaving at the stop hands a signal that the worker holds on to another member, which takes the work
+                // this worker no longer claims.
+                subscription.Dispose();
+            }
+
+            await EndAttemptsAsync(lanes).ConfigureAwait(false);
+        }
+
+        _fault?.Throw();
+    }
+
+    // The check of the database before anything else (W12). Its InvalidOperationException ends the run; any other
+    // failure is reported and tried again after FailureDelay. False when the stop or a fault came first.
+    private async Task<bool> CheckDatabaseAsync(CancellationToken stopToken)
+    {
+        while (true)
+        {
+            try
+            {
+                await Client.Store.CheckDatabaseAsync(stopToken).ConfigureAwait(false);
+
+                return true;
+            }
+            catch (OperationCanceledException) when (stopToken.IsCancellationRequested)
+            {
+                return false;
+            }
+            catch (Exception exception) when (exception is not InvalidOperationException)
+            {
+                RaiseFailed(exception);
+            }
+
+            try
+            {
+                await Task.Delay(FailureDelay, Client.TimeProvider, stopToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
+        }
+    }
+
+    // The passes until the stop (W6, W7, W16): a claim for the free lanes, which a look follows when it took fewer than
+    // it asked for, or a look; between them one wait, whose end decides the next pass, and the ends of attempts and the
+    // heartbeats that come meanwhile.
+    private async Task RunPassesAsync(ISignalSubscription subscription, WorkLanes lanes, CancellationToken stopToken)
+    {
+        bool claim = false;
+        bool look = false;
+
+        // Whether the claim to come is the one at once after a look that returned zero (W7).
+        bool claimAfterZeroLook = false;
+
+        while (!stopToken.IsCancellationRequested)
+        {
+            DateTimeOffset now = Client.TimeProvider.GetUtcNow();
+
+            if ((claim || look) && !(_passNotBefore > now))
+            {
+                _passNotBefore = null;
+
+                try
+                {
+                    if (claim)
+                    {
+                        look = await ClaimAsync(lanes, claimAfterZeroLook, stopToken).ConfigureAwait(false);
+                        claim = false;
+                    }
+                    else
+                    {
+                        await LookAsync(stopToken).ConfigureAwait(false);
+                        look = false;
+                    }
+                }
+                catch (OperationCanceledException) when (stopToken.IsCancellationRequested)
+                {
+                    return;
+                }
+                catch (Exception exception)
+                {
+                    // The same pass is tried again after the failure delay.
+                    DelayPasses(exception);
+                }
+
+                continue;
+            }
+
+            // A pass that a failure delays has no deadline of the policy: the worker waits for the end of the delay, and
+            // a signal meanwhile stays pending for its next wait.
+            WaitDeadline? deadline = claim || look
+                ? null
+                : WaitPolicy.GetDeadline(now, _claimableAt, IdleBound, lanes.Free > 0, _afterEmptyClaim);
+
+            using var round = CancellationTokenSource.CreateLinkedTokenSource(stopToken);
+            Task<SignalWaitResultEnum>? signal = deadline is { Kind: not WaitDeadlineEnum.HandOn } signalUntil
+                ? WaitForSignalAsync(subscription, signalUntil.At, round.Token)
+                : null;
+            Task? handOn = deadline is { Kind: WaitDeadlineEnum.HandOn } handOnAt ? DelayUntilAsync(handOnAt.At, round.Token) : null;
+            Task? delayed = _passNotBefore is { } notBefore ? DelayUntilAsync(notBefore, round.Token) : null;
+            bool running = lanes.Free < Lanes;
+            Task<WorkAttemptEndedEventArgs?>? ended = running ? lanes.WaitForEndAsync(round.Token) : null;
+            Task? heartbeat = running && _nextHeartbeatAt is { } beatAt ? DelayUntilAsync(beatAt, round.Token) : null;
+            Task stopped = Task.Delay(Timeout.InfiniteTimeSpan, round.Token);
+
+            await WaitForFirstAsync(round, signal, handOn, delayed, ended, heartbeat, stopped).ConfigureAwait(false);
+
+            if (ended is { IsCanceled: false })
+            {
+                if (!ReportEnd(ended))
+                {
+                    _passNotBefore = Client.TimeProvider.GetUtcNow() + FailureDelay;
+                }
+
+                if (lanes.Free == Lanes)
+                {
+                    _nextHeartbeatAt = null;
+                }
+
+                // The freed lane takes what the write made claimable (W16).
+                if (_moreClaimable)
+                {
+                    claim = true;
+                    claimAfterZeroLook = false;
+                }
+                else
+                {
+                    look = true;
+                }
+            }
+
+            if (heartbeat is { IsCompletedSuccessfully: true } && lanes.Free < Lanes)
+            {
+                await HeartbeatAsync(lanes).ConfigureAwait(false);
+            }
+
+            if (signal is { IsFaulted: true })
+            {
+                Fault(signal.Exception.InnerException!);
+            }
+            else if (signal is { IsCompletedSuccessfully: true })
+            {
+                if (signal.Result == SignalWaitResultEnum.DeadlineReached)
+                {
+                    _waitEndedAt = deadline!.Value.Kind;
+
+                    if (_waitEndedAt == WaitDeadlineEnum.Claimable)
+                    {
+                        claimAfterZeroLook = !claim && _lookReturnedZero;
+                        claim = true;
+                    }
+                    else
+                    {
+                        look = true;
+                    }
+                }
+                else
+                {
+                    _waitEndedAt = null;
+                    claim = true;
+                    claimAfterZeroLook = false;
+                }
+            }
+
+            // A timer of more than the longest of TimeProvider ends early, before the deadline.
+            if (handOn is { IsCompletedSuccessfully: true } && Client.TimeProvider.GetUtcNow() >= deadline!.Value.At)
+            {
+                _waitEndedAt = WaitDeadlineEnum.HandOn;
+                _claimableAt = null;
+
+                if (lanes.Free > 0)
+                {
+                    // A lane freed meanwhile takes the item itself.
+                    claim = true;
+                    claimAfterZeroLook = false;
+                }
+                else
+                {
+                    await HandOnAsync(stopToken).ConfigureAwait(false);
+                }
+            }
+        }
+    }
+
+    // Claims for the free lanes and starts an attempt of each claim. Returns whether a look follows: after a claim that
+    // took fewer than it asked for. A claim that filled them and found more claimable work hands the signal on (W16).
+    private async Task<bool> ClaimAsync(WorkLanes lanes, bool afterZeroLook, CancellationToken stopToken)
+    {
+        int count = lanes.Free;
+
+        if (count == 0)
+        {
+            return false;
+        }
+
+        DateTimeOffset sentAt = Client.TimeProvider.GetUtcNow();
+        WorkClaimResult claimed = await Client.Store.ClaimAsync(Queue, count, LeaseDuration, stopToken).ConfigureAwait(false);
+
+        foreach (WorkClaim claim in claimed.Claims)
+        {
+            lanes.Start(claim, sentAt);
+        }
+
+        if (claimed.Claims.Count > 0)
+        {
+            _nextHeartbeatAt ??= sentAt + HeartbeatInterval;
+        }
+
+        _moreClaimable = claimed.MoreClaimable;
+        _emptyClaimAfterZeroLook = claimed.Claims.Count == 0 && afterZeroLook;
+
+        // The claim took what was claimable when it was sent, and reported more when there was more.
+        if (_claimableAt <= sentAt)
+        {
+            _claimableAt = null;
+        }
+
+        if (claimed.Claims.Count < count)
+        {
+            return true;
+        }
+
+        if (claimed.MoreClaimable)
+        {
+            await HandOnAsync(stopToken).ConfigureAwait(false);
+        }
+
+        return false;
+    }
+
+    // Asks the database when the queue next has an item to claim. Until S12 deletes expired items, the worker leaves the
+    // next expiry out.
+    private async Task LookAsync(CancellationToken stopToken)
+    {
+        WorkNextDue next = await Client.Store.GetNextDueAsync(Queue, stopToken).ConfigureAwait(false);
+
+        // The now after the look: the database computed the duration from its own now before it, so the deadline is not
+        // earlier than the database's due time (W6).
+        DateTimeOffset now = Client.TimeProvider.GetUtcNow();
+
+        _claimableAt = next.UntilClaimable is { } untilClaimable ? now + untilClaimable : null;
+        _lookReturnedZero = next.UntilClaimable == TimeSpan.Zero;
+        _afterEmptyClaim = _emptyClaimAfterZeroLook;
+        _emptyClaimAfterZeroLook = false;
+    }
+
+    // Sets the queue's key, so that another member of the group takes claimable work this worker does not (W16). A
+    // failure is reported, and nothing more: a lost hand-on is covered by the idle bound.
+    private async Task HandOnAsync(CancellationToken stopToken)
+    {
+        try
+        {
+            await Client.Signals.SetAsync(Queue.SignalKey, stopToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (stopToken.IsCancellationRequested)
+        {
+        }
+        catch (Exception exception)
+        {
+            RaiseFailed(exception);
+        }
+    }
+
+    // Renews the leases of the running attempts. A heartbeat that failed is reported and tried again after FailureDelay
+    // (W12). The stop does not cancel it: the leases are kept until every attempt has ended (W9).
+    private async Task HeartbeatAsync(WorkLanes lanes)
+    {
+        DateTimeOffset startedAt = Client.TimeProvider.GetUtcNow();
+
+        try
+        {
+            await lanes.HeartbeatAsync(CancellationToken.None).ConfigureAwait(false);
+            _nextHeartbeatAt = startedAt + HeartbeatInterval;
+        }
+        catch (Exception exception)
+        {
+            RaiseFailed(exception);
+            _nextHeartbeatAt = Client.TimeProvider.GetUtcNow() + FailureDelay;
+        }
+    }
+
+    // The stop: the handlers' tokens are cancelled with it, and the worker waits for every attempt to end, renewing the
+    // leases meanwhile, and reports each outcome, unless the raises have ended (W9). Its waits are not linked to the
+    // stop, which has come.
+    private async Task EndAttemptsAsync(WorkLanes lanes)
+    {
+        while (lanes.Free < Lanes)
+        {
+            using var round = new CancellationTokenSource();
+            Task<WorkAttemptEndedEventArgs?> ended = lanes.WaitForEndAsync(round.Token);
+            Task? heartbeat = _nextHeartbeatAt is { } beatAt ? DelayUntilAsync(beatAt, round.Token) : null;
+
+            await WaitForFirstAsync(round, ended, heartbeat).ConfigureAwait(false);
+
+            if (!ended.IsCanceled)
+            {
+                ReportEnd(ended);
+            }
+
+            if (heartbeat is { IsCompletedSuccessfully: true } && lanes.Free < Lanes)
+            {
+                await HeartbeatAsync(lanes).ConfigureAwait(false);
+            }
+        }
+    }
+
+    // Reports how an attempt ended: AttemptEnded after its write, or Failed when the write failed, which leaves the item
+    // to its lease. False when the write failed.
+    private bool ReportEnd(Task<WorkAttemptEndedEventArgs?> ended)
+    {
+        if (ended.IsFaulted)
+        {
+            RaiseFailed(ended.Exception.InnerException!);
+
+            return false;
+        }
+
+        if (ended.Result is { } attempt)
+        {
+            Raise(AttemptEnded, attempt);
+        }
+
+        return true;
+    }
+
+    // A failed claim or look: reported, and no claim or look is sent before FailureDelay has passed (W12).
+    private void DelayPasses(Exception exception)
+    {
+        RaiseFailed(exception);
+        _passNotBefore = Client.TimeProvider.GetUtcNow() + FailureDelay;
+    }
+
+    private void RaiseFailed(Exception exception)
+    {
+        Raise(Failed, new WorkWorkerFailedEventArgs(exception));
+    }
+
+    // Calls every subscriber on its own, in the order of subscription, also when an earlier one threw; a raise in which
+    // one threw is the last. Raised on the worker's loop, under no lock.
+    private void Raise<TEventArgs>(EventHandler<TEventArgs>? subscribers, TEventArgs eventArgs)
+    {
+        if (_fault is not null)
+        {
+            return;
+        }
+
+        List<Exception>? thrown = null;
+
+        foreach (EventHandler<TEventArgs> subscriber in Delegate.EnumerateInvocationList(subscribers))
+        {
+            try
+            {
+                subscriber(this, eventArgs);
+            }
+            catch (Exception exception)
+            {
+                (thrown ??= []).Add(exception);
+            }
+        }
+
+        if (thrown is not null)
+        {
+            Fault(thrown.Count == 1 ? thrown[0] : new AggregateException(thrown));
+        }
+    }
+
+    // Ends the raises and stops the worker with the first exception that ends its run (Q5).
+    private void Fault(Exception exception)
+    {
+        if (_fault is not null)
+        {
+            return;
+        }
+
+        _fault = ExceptionDispatchInfo.Capture(exception);
+        _ = _stop!.CancelAsync();
+    }
+
+    // A timer of the client's clock until at, rounded up to whole milliseconds, because Task.Delay counts whole
+    // milliseconds and would otherwise end early; one further away than the longest timer of TimeProvider ends at that
+    // bound, and the loop then waits again.
+    private Task DelayUntilAsync(DateTimeOffset at, CancellationToken cancellationToken)
+    {
+        long ticks = (at - Client.TimeProvider.GetUtcNow()).Ticks;
+        long milliseconds = ticks <= 0 ? 0 : (ticks + TimeSpan.TicksPerMillisecond - 1) / TimeSpan.TicksPerMillisecond;
+        TimeSpan delay = TimeSpan.FromMilliseconds(Math.Min(milliseconds, (long)WorkChecks.LongestTimer.TotalMilliseconds));
+
+        return Task.Delay(delay, Client.TimeProvider, cancellationToken);
+    }
+
+    // The wait for the queue's signal, as a task that reports a failure of the call itself too, such as a subscription
+    // whose signals were disposed.
+    private static async Task<SignalWaitResultEnum> WaitForSignalAsync(
+        ISignalSubscription subscription,
+        DateTimeOffset until,
+        CancellationToken cancellationToken)
+    {
+        return await subscription.WaitAsync(until, cancellationToken).ConfigureAwait(false);
+    }
+
+    // Waits until the first of the waits has completed, then ends the others through round and waits for them too, so
+    // that no wait outlives its round and one that completed meanwhile is seen. The loop goes on on the thread pool,
+    // never inside the call that completed a wait.
+    private static async Task WaitForFirstAsync(CancellationTokenSource round, params Task?[] waits)
+    {
+        Task[] started = [.. waits.OfType<Task>()];
+
+        await Task.WhenAny(started).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
+        await round.CancelAsync().ConfigureAwait(false);
+        await Task.WhenAll(started).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
     }
 }

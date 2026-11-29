@@ -15,6 +15,23 @@ internal static class WaitPolicy
         bool laneFree,
         bool afterEmptyClaim)
     {
-        throw new NotSupportedException("The deadline of a worker's wait is not implemented yet.");
+        if (!laneFree)
+        {
+            return claimableAt is { } handOnAt ? new WaitDeadline(handOnAt, WaitDeadlineEnum.HandOn) : null;
+        }
+
+        // The reached time is that of an item a transaction locks, whose end wakes a worker; the idle bound covers a
+        // rollback.
+        if (afterEmptyClaim && claimableAt <= now)
+        {
+            claimableAt = null;
+        }
+
+        if (claimableAt is { } at && at - now <= idleBound)
+        {
+            return new WaitDeadline(at, WaitDeadlineEnum.Claimable);
+        }
+
+        return new WaitDeadline(now + idleBound, WaitDeadlineEnum.IdleBound);
     }
 }
