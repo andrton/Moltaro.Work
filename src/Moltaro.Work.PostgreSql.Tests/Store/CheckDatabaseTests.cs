@@ -1,5 +1,4 @@
 using Moltaro.Work.PostgreSql.Tests.Database;
-using Moltaro.Work.TestSupport;
 
 namespace Moltaro.Work.PostgreSql.Tests.Store;
 
@@ -14,7 +13,7 @@ public sealed class CheckDatabaseTests
         _database = database;
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_database_whose_encoding_is_not_UTF8_is_refused_naming_its_encoding()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

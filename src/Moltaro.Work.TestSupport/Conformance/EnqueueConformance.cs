@@ -34,7 +34,7 @@ public abstract class EnqueueConformance
             () => { _ = store.EnqueueAsync(transaction, queue, "invoice-7", null, null, null, cancellationToken); });
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task After_a_rolled_back_enqueue_the_same_key_is_added_again()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
@@ -55,7 +55,7 @@ public abstract class EnqueueConformance
         Assert.Equal(WorkEnqueueStatusEnum.Added, again.Status);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task After_a_committed_enqueue_the_same_key_coalesces_into_its_item()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
@@ -75,7 +75,7 @@ public abstract class EnqueueConformance
     // enqueue may have to wait for the first transaction's row. A provider either refuses it with an error that it
     // documents for an enqueue at REPEATABLE READ (W10), a conflict that a retry of the transaction may resolve and that
     // the driver marks transient, or lets it wait and coalesce into the first transaction's item.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Two_transactions_that_enqueue_one_key_at_once_leave_one_item()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
@@ -118,7 +118,7 @@ public abstract class EnqueueConformance
 
     // Each queue has a member, as a worker of it joins its signal (W11). The transaction enqueues twice into one queue
     // and once into the other: the wake sets each queue's key once, and the enqueues and the commit set nothing.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_wake_after_the_commit_signals_the_member_of_each_queue_enqueued_into_once_per_queue()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);

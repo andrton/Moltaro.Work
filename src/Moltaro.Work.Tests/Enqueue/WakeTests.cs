@@ -1,14 +1,12 @@
 using Moltaro.Signals;
 using Moltaro.Work.Tests.Doubles;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Tests.Enqueue;
 
 // WorkTransaction.WakeAsync, which checks nothing of the transaction: the library cannot tell from it whether it was
 // committed. It sets the signal of each queue that a successful enqueue of the transaction reached, on the queue's key
-// in the group moltaro.work (W11), where a member of each queue waits as a worker of it does. Waking itself is not
-// implemented yet, so a call whose token is not cancelled throws NotSupportedException.
+// in the group moltaro.work (W11), where a member of each queue waits as a worker of it does.
 public sealed class WakeTests : IAsyncDisposable
 {
     private static readonly CancellationToken Cancelled = new(canceled: true);
@@ -34,12 +32,6 @@ public sealed class WakeTests : IAsyncDisposable
     }
 
     [Fact]
-    public void A_wake_is_not_supported_yet()
-    {
-        Assert.Throws<NotSupportedException>(() => { _ = _transaction.WakeAsync(TestContext.Current.CancellationToken); });
-    }
-
-    [Fact]
     public async Task A_token_that_is_already_cancelled_gives_a_cancelled_task()
     {
         Task wake = _transaction.WakeAsync(Cancelled);
@@ -48,7 +40,7 @@ public sealed class WakeTests : IAsyncDisposable
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => wake);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_wake_whose_token_is_already_cancelled_sets_nothing()
     {
         using var sets = new SignalSetCount(_signals);
@@ -60,7 +52,7 @@ public sealed class WakeTests : IAsyncDisposable
     }
 
     // The enqueue into Mail reached the store, but its task faulted: the item may not exist, so its queue is not woken.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_wake_sets_the_signal_only_of_the_queues_whose_enqueue_succeeded()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

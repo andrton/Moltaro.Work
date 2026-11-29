@@ -16,7 +16,7 @@ public abstract class SchemaConformance
         _database = database;
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Where_the_schema_is_missing_it_is_created_and_the_check_of_the_database_then_passes()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
@@ -31,7 +31,7 @@ public abstract class SchemaConformance
 
     // The check does not apply the schema: a worker that starts before the application applied it is refused. Version 1
     // is the only version of the schema so far, the one every store needs.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Where_the_schema_is_missing_the_check_of_the_database_refuses_it_naming_the_version_it_needs()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
@@ -45,7 +45,7 @@ public abstract class SchemaConformance
         Assert.Contains("version 1", refused.Message, StringComparison.Ordinal);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_second_call_changes_nothing()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
@@ -64,7 +64,7 @@ public abstract class SchemaConformance
         Assert.Equal(first.ItemId, second.ItemId);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Another_version_of_the_schema_is_refused()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
@@ -97,7 +97,7 @@ public abstract class SchemaConformance
         Assert.Contains((needed + 1).ToString(CultureInfo.InvariantCulture), refused.Message, StringComparison.Ordinal);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Two_calls_at_once_both_end_with_the_schema_in_place()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);

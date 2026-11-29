@@ -1,7 +1,6 @@
 using System.Data.Common;
 using Moltaro.Signals;
 using Moltaro.Work.PostgreSql.Tests.Database;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Conformance;
 using Moltaro.Work.TestSupport.Doubles;
 using Npgsql;
@@ -21,7 +20,7 @@ public sealed class EndedTransactionTests
         _database = database;
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_enqueue_after_the_commit_is_refused_by_Npgsql_and_writes_nothing()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -46,7 +45,7 @@ public sealed class EndedTransactionTests
 
     // A data source of one connection, so that the next transaction gets the pool's one connection and with it the
     // transaction object of the first.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_enqueue_through_a_transaction_object_that_Npgsql_handed_to_another_connection_is_refused_by_the_call()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

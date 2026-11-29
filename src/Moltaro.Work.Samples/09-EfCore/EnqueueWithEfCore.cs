@@ -38,32 +38,25 @@ internal static class EnqueueWithEfCore
         await using var shop = new ShopContext(options);
         IExecutionStrategy strategy = shop.Database.CreateExecutionStrategy();
 
-        try
-        {
-            await strategy.ExecuteAsync(
-                async token =>
-                {
-                    // The unit of work. A DbContext of its own for each run, so that a run again starts from nothing.
-                    await using var unit = new ShopContext(options);
-                    await using IDbContextTransaction transaction = await unit.Database.BeginTransactionAsync(token);
+        await strategy.ExecuteAsync(
+            async token =>
+            {
+                // The unit of work. A DbContext of its own for each run, so that a run again starts from nothing.
+                await using var unit = new ShopContext(options);
+                await using IDbContextTransaction transaction = await unit.Database.BeginTransactionAsync(token);
 
-                    // Joined once, where the transaction begins.
-                    WorkTransaction work = client.Join(transaction.GetDbTransaction());
+                // Joined once, where the transaction begins.
+                WorkTransaction work = client.Join(transaction.GetDbTransaction());
 
-                    long orderId = await PlaceOrderAsync(unit, work, "customer-7", 49.90m, token);
+                long orderId = await PlaceOrderAsync(unit, work, "customer-7", 49.90m, token);
 
-                    // Committed where it began, and then the workers are woken.
-                    await transaction.CommitAsync(token);
-                    await work.WakeAsync(token);
+                // Committed where it began, and then the workers are woken.
+                await transaction.CommitAsync(token);
+                await work.WakeAsync(token);
 
-                    Console.WriteLine($"Committed order {orderId} and the item of its totals; the workers are woken.");
-                },
-                cancellationToken);
-        }
-        catch (NotSupportedException exception)
-        {
-            Console.WriteLine($"Stops here: {exception.Message}");
-        }
+                Console.WriteLine($"Committed order {orderId} and the item of its totals; the workers are woken.");
+            },
+            cancellationToken);
     }
 
     // Code of the application inside the unit of work, which may lie deep in its call stack: it gets the DbContext and

@@ -7,20 +7,26 @@ dead items, clean up by retention, wake at once with
 
 ## Status
 
-Contract stage. The [concept](docs/concept.md) is agreed. The core package `Moltaro.Work`
+In development. The [concept](docs/concept.md) is agreed. The core package `Moltaro.Work`
 exists as its public contract, documented: its types check their arguments and options, the
 factories of `WorkHandlerResult` check their reason and return their result,
 `WorkClient.Join` and `WorkTransaction.EnqueueAsync` hand a checked enqueue to the provider,
-and every other entry point throws `NotSupportedException`. The providers
+`WorkTransaction.WakeAsync` sets the signal of each queue that the transaction enqueued into, and
+every other entry point throws `NotSupportedException`. The providers
 `Moltaro.Work.PostgreSql`, `Moltaro.Work.SqlServer` and `Moltaro.Work.MySql` exist as their
 contracts and their schema scripts of version 1, which [storage](docs/storage.md) describes.
 Each script creates the tables on its database: PostgreSQL 15, SQL Server 2019 or MySQL 8.4, or
 later. Each store checks its data source and refuses the transaction of an enqueue on another
-database; every one of its operations throws `NotSupportedException`. The hosting package
-`Moltaro.Work.Hosting` exists as its contract: `AddWork` and `AddWorkWorker` check their
-arguments and throw `NotSupportedException`. Nothing below works today.
-The first epic, the library up to its first release, is planned in
-[current work](docs/work/README.md); its first stage is the public .NET contract.
+database. The PostgreSQL store applies its schema where it is missing, checks the database, and
+enqueues a coalescing item without a scope in the application's transaction; its other
+operations, and every operation of the SQL Server and MySQL stores, throw
+`NotSupportedException`. The hosting package `Moltaro.Work.Hosting` exists as its contract:
+`AddWork` and `AddWorkWorker` check their arguments and throw `NotSupportedException`. So an
+application on PostgreSQL can apply the schema, enqueue a coalescing item with its business write
+and wake the workers after its commit, as samples 02 and 09 show; no worker runs yet, so nothing
+below handles an item today. The first epic, the library up to its first release, is planned in
+[current work](docs/work/README.md); its second stage, the thinnest path on PostgreSQL, is under
+way.
 
 ## What it is, and what it is not
 

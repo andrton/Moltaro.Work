@@ -45,9 +45,9 @@ public sealed class WorkTransaction
     // transaction of another connection.
     private readonly DbConnection _connection;
 
-    // The names of the queues that a successful enqueue of this transaction reached, whose signals WakeAsync sets once
+    // The signal keys of the queues that a successful enqueue of this transaction reached, which WakeAsync sets once
     // each.
-    private readonly HashSet<string> _enqueuedQueues = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _signalKeys = new(StringComparer.Ordinal);
 
     // Set once the task of an enqueue faulted or was cancelled: the database may have undone that statement alone, so a
     // commit of the application would keep its write without its item.
@@ -240,7 +240,7 @@ public sealed class WorkTransaction
 
     /// <summary>
     /// Wakes the workers after the application committed the transaction: sets the signal of every queue that a
-    /// successful enqueue of this transaction reached. Not implemented yet.
+    /// successful enqueue of this transaction reached.
     /// </summary>
     /// <param name="cancellationToken">
     /// Ends the wait for the sets. A token that is already cancelled gives a cancelled task, and nothing is set.
@@ -261,9 +261,6 @@ public sealed class WorkTransaction
     /// the transaction back and retries it, as <see cref="EnqueueAsync"/> says, so it does not call it either.
     /// </para>
     /// </remarks>
-    /// <exception cref="NotSupportedException">
-    /// Thrown by the call: waking the workers is not implemented yet.
-    /// </exception>
     /// <exception cref="OperationCanceledException">
     /// Reported by the task: <paramref name="cancellationToken"/> was cancelled.
     /// </exception>
@@ -274,7 +271,7 @@ public sealed class WorkTransaction
             return Task.FromCanceled(cancellationToken);
         }
 
-        throw new NotSupportedException("Waking the workers after a commit is not implemented yet.");
+        return SetSignalsAsync(cancellationToken);
     }
 
     // Awaits the store's enqueue; a success remembers the queue for WakeAsync, a failure or a cancellation closes the
@@ -293,8 +290,18 @@ public sealed class WorkTransaction
             throw;
         }
 
-        _enqueuedQueues.Add(queue.Name);
+        _signalKeys.Add(queue.SignalKey);
 
         return result;
+    }
+
+    // Sets each queue's key once, one after the other. The result of a set is not read: a set that the host did not
+    // confirm is covered by the workers' pass after a reconnect and by their idle bound.
+    private async Task SetSignalsAsync(CancellationToken cancellationToken)
+    {
+        foreach (string signalKey in _signalKeys)
+        {
+            await _client.Signals.SetAsync(signalKey, cancellationToken).ConfigureAwait(false);
+        }
     }
 }
