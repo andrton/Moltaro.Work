@@ -79,6 +79,13 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         return new SqlServerWorkStore(DataSource);
     }
 
+    // S14 counts the store's statements through the DiagnosticListener of Microsoft.Data.SqlClient, with the store's commands told apart by a name of its
+    // data source.
+    public override IWorkStore CreateStore(StatementCount statements)
+    {
+        throw new NotSupportedException("Counting the statements of the SQL Server store is not implemented yet.");
+    }
+
     public override async Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken)
     {
         return await DataSource.OpenConnectionAsync(cancellationToken);

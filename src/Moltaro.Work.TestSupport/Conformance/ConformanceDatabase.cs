@@ -19,6 +19,10 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     // A new store of the provider over the run's database, as another process would create it.
     public abstract IWorkStore CreateStore();
 
+    // A new store as CreateStore makes one, over a data source of its own whose commands, and no other store's, add to
+    // statements. The run disposes the data source.
+    public abstract IWorkStore CreateStore(StatementCount statements);
+
     // A database of its own on the run's server, created empty, without the schema, for a case of the area Schema. The
     // case disposes it, which drops it.
     public abstract Task<ConformanceDatabase> CreateEmptyDatabaseAsync(CancellationToken cancellationToken);

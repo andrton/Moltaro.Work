@@ -71,6 +71,13 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
         return new MySqlWorkStore(DataSource);
     }
 
+    // S15 counts the store's statements through the ActivitySource of MySqlConnector, with the store's commands told apart by a name of its
+    // data source.
+    public override IWorkStore CreateStore(StatementCount statements)
+    {
+        throw new NotSupportedException("Counting the statements of the MySQL store is not implemented yet.");
+    }
+
     public override async Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken)
     {
         return await DataSource.OpenConnectionAsync(cancellationToken);
