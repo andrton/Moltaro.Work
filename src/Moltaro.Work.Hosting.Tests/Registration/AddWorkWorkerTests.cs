@@ -116,7 +116,8 @@ public sealed class AddWorkWorkerTests
         Assert.Same(ThrowingHandler.Failure, entry.Exception);
     }
 
-    // The handler waits until its token is cancelled, here at once by an attempt timeout of one millisecond.
+    // The handler waits until its token is cancelled, here at once by an attempt timeout of one millisecond, and then
+    // throws.
     [Fact(Skip = SkipReason.NotImplemented)]
     public async Task An_attempt_that_ran_longer_than_its_timeout_is_logged_as_a_warning_with_a_TimeoutException()
     {

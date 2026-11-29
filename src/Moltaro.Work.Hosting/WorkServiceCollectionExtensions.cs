@@ -20,9 +20,9 @@ namespace Moltaro.Work.Hosting;
 /// <para>
 /// The workers write log lines through the container's <see cref="Microsoft.Extensions.Logging.ILoggerFactory"/>,
 /// from <see cref="WorkWorker.AttemptEnded"/> and <see cref="WorkWorker.Failed"/>. The named values are structured
-/// properties; the message text is not part of the contract. The exception of a line is
-/// <see cref="WorkAttemptEndedEventArgs.Exception"/> of its attempt. A completed attempt, a released one and a retry
-/// that the handler asked for write nothing.
+/// properties; the message text is not part of the contract. The exception of a line written from
+/// <see cref="WorkWorker.AttemptEnded"/> is <see cref="WorkAttemptEndedEventArgs.Exception"/> of its attempt. A
+/// completed attempt, a released one and a retry that the handler asked for write nothing.
 /// </para>
 /// <list type="table">
 /// <listheader>

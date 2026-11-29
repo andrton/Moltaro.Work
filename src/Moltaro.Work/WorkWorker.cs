@@ -178,7 +178,10 @@ public sealed class WorkWorker
     /// retry retries and a give-up gives up. A failure after the timeout, a throw or a <see langword="null"/> result
     /// alike, is recorded as the timeout: <see cref="WorkAttemptEndedEventArgs.Exception"/> is a
     /// <see cref="TimeoutException"/>, and the reason written is that exception's text, which names
-    /// <c>AttemptTimeout</c>. After a stop began, the rule of the stop below applies, also after the timeout.
+    /// <c>AttemptTimeout</c>. After a stop began, the rule of the stop below applies, also after the timeout; a
+    /// failure after the timeout is recorded as the timeout also when the stop releases the attempt, so the
+    /// <see cref="WorkAttemptEndedEventArgs.Exception"/> of the release is then the <see cref="TimeoutException"/> as
+    /// well.
     /// </para>
     /// <para>
     /// Between passes it waits for its queue's signal, or until the earliest time the database says something is
