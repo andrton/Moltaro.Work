@@ -35,8 +35,10 @@ public sealed class EndedTransactionTests
             WorkTransaction work = client.Join(transaction);
             await transaction.CommitAsync(cancellationToken);
 
-            await Assert.ThrowsAsync<InvalidOperationException>(
-                () => work.EnqueueAsync(queue, key: "invoice-7", cancellationToken: cancellationToken));
+            // The call returns a task, which Npgsql's refusal faults.
+            Task<WorkEnqueueResult> enqueue = work.EnqueueAsync(queue, key: "invoice-7", cancellationToken: cancellationToken);
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() => enqueue);
         }
 
         WorkEnqueueResult later = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);

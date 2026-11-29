@@ -149,6 +149,9 @@ with their reasons. It writes to them only through the store.
   schema, the first of its `search_path`, where the store looks for them.
 - **Isolation.** The store's own transactions run at READ COMMITTED, which it sets on each. The
   caller's transaction of an enqueue may run at any isolation.
+- **Rights.** The role of an enqueue needs, besides its rights on the tables, USAGE on the sequence
+  of `id` of `moltaro_work_item`, because the enqueue draws the new item's id itself; without it the
+  enqueue fails with `insufficient_privilege` (42501).
 - **Errors of an enqueue.** At REPEATABLE READ or SERIALIZABLE, an enqueue that meets a concurrent
   change of its key fails with `serialization_failure` (40001). At any isolation an enqueue may fail
   with `deadlock_detected` (40P01). Both reach the caller as a `PostgresException`, and the

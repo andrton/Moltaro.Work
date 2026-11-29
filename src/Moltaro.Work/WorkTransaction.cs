@@ -30,7 +30,8 @@ namespace Moltaro.Work;
 /// </para>
 /// <para>
 /// An argument error and <see cref="InvalidOperationException"/> for a misuse are thrown by the call, before anything
-/// happens; a failure of the operation is reported by the returned task.
+/// happens, except a transaction that has ended and that only its driver refuses, as <see cref="EnqueueAsync"/> says;
+/// a failure of the operation is reported by the returned task.
 /// </para>
 /// </remarks>
 public sealed class WorkTransaction
@@ -104,8 +105,9 @@ public sealed class WorkTransaction
     /// <para>
     /// The call refuses a transaction that has ended: one whose <see cref="DbTransaction.Connection"/> is no longer
     /// the connection that <see cref="WorkClient.Join"/> remembered. Microsoft.Data.SqlClient and MySqlConnector set
-    /// it to <see langword="null"/> when the transaction ends; Npgsql keeps it, and may hand a recycled transaction
-    /// object to a transaction of another connection. The call cannot tell a new transaction begun on the same
+    /// it to <see langword="null"/> when the transaction ends; Npgsql keeps it, so that Npgsql itself refuses the
+    /// enqueue, through the task, and it may hand a recycled transaction object to a transaction of another
+    /// connection, which the call refuses. The call cannot tell a new transaction begun on the same
     /// <c>NpgsqlConnection</c> object, which Npgsql may give the same transaction object.
     /// </para>
     /// <para>
@@ -121,7 +123,10 @@ public sealed class WorkTransaction
     /// <exception cref="ArgumentNullException">Thrown by the call: <paramref name="queue"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">
     /// Thrown by the call: the task of an earlier enqueue of this transaction faulted or was cancelled, or the
-    /// transaction's connection is no longer the one it was joined with, because the transaction has ended.
+    /// transaction's connection is no longer the one it was joined with, because the transaction has ended. Reported
+    /// by the task: the driver refused a transaction that has ended and that the call could not tell from its
+    /// connection, as Npgsql does after a commit or a rollback; that faulted task closes the transaction to further
+    /// enqueues, as any faulted enqueue does.
     /// </exception>
     /// <exception cref="ObjectDisposedException">
     /// Thrown by the call: the transaction was disposed, and its driver throws when its connection is read, as Npgsql
@@ -261,6 +266,10 @@ public sealed class WorkTransaction
     /// the transaction back and retries it, as <see cref="EnqueueAsync"/> says, so it does not call it either.
     /// </para>
     /// </remarks>
+    /// <exception cref="ObjectDisposedException">
+    /// Reported by the task: the <see cref="Moltaro.Signals.ISignals"/> of the client was disposed; the keys not set yet
+    /// are not set.
+    /// </exception>
     /// <exception cref="OperationCanceledException">
     /// Reported by the task: <paramref name="cancellationToken"/> was cancelled.
     /// </exception>

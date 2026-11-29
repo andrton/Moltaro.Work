@@ -26,6 +26,11 @@ namespace Moltaro.Work.PostgreSql;
 /// transaction back and retries it, as for any write.
 /// </para>
 /// <para>
+/// The role of an enqueue needs, besides its rights on the tables, USAGE on the sequence of <c>id</c> of
+/// <c>moltaro_work_item</c>, because the enqueue draws the new item's id itself; without it the enqueue fails with
+/// <c>insufficient_privilege</c> (42501).
+/// </para>
+/// <para>
 /// Every member may be called from any thread at any time. Implemented so far: <see cref="ApplySchemaAsync"/>,
 /// <see cref="CheckDatabaseAsync"/>, and <see cref="EnqueueAsync"/> of a coalescing item without a scope. Not
 /// implemented yet: an enqueue of a log or run item or of an item with a scope, and every other operation of
