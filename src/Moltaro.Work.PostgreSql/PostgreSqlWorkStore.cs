@@ -156,27 +156,52 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
-    public Task<IReadOnlyList<WorkClaim>> ClaimAsync(
+    public Task<WorkClaimResult> ClaimAsync(
         WorkQueue queue,
         int count,
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        return NotImplementedYet<IReadOnlyList<WorkClaim>>("Claiming", cancellationToken);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<WorkClaimResult>(cancellationToken);
+        }
+
+        if (queue.Scoped)
+        {
+            throw new NotSupportedException("Claiming in a scoped queue on PostgreSQL is not implemented yet.");
+        }
+
+        return NotImplementedYet<WorkClaimResult>("Claiming", cancellationToken);
     }
 
     /// <inheritdoc/>
-    public Task<IReadOnlyList<WorkClaim>> HeartbeatAsync(
+    public Task<WorkHeartbeatResult> HeartbeatAsync(
         IReadOnlyList<WorkClaim> claims,
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        return NotImplementedYet<IReadOnlyList<WorkClaim>>("Renewing a lease", cancellationToken);
+        return NotImplementedYet<WorkHeartbeatResult>("Renewing a lease", cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<bool> CompleteAsync(WorkClaim claim, CancellationToken cancellationToken)
     {
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<bool>(cancellationToken);
+        }
+
+        if (claim.Item.Queue.Shape != WorkShapeEnum.Coalescing)
+        {
+            throw new NotSupportedException("Completing a log or run item on PostgreSQL is not implemented yet.");
+        }
+
+        if (claim.Item.Scope is not null)
+        {
+            throw new NotSupportedException("Completing an item with a scope on PostgreSQL is not implemented yet.");
+        }
+
         return NotImplementedYet<bool>("Completing an item", cancellationToken);
     }
 

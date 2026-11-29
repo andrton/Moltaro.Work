@@ -98,7 +98,7 @@ public abstract class RetriesConformance
         Assert.Null(ended.Reason);
 
         // Waiting again at once, with the attempt given back.
-        WorkClaim next = Assert.Single(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        WorkClaim next = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.Equal(1, next.Item.Attempt);
     }
 
@@ -160,7 +160,7 @@ public abstract class RetriesConformance
 
         try
         {
-            next = Assert.Single(await other.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+            next = Assert.Single((await other.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
         }
         finally
         {
@@ -181,13 +181,13 @@ public abstract class RetriesConformance
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
         await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
-        WorkClaim first = Assert.Single(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        WorkClaim first = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
         Assert.True(await store.RetryAsync(first, TimeSpan.FromSeconds(10), "The invoice was locked.", cancellationToken));
-        Assert.Empty(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        Assert.Empty((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
         await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(10), cancellationToken);
-        WorkClaim second = Assert.Single(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        WorkClaim second = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
         Assert.Equal(first.Item.Id, second.Item.Id);
         Assert.Equal(2, second.Item.Attempt);
@@ -200,17 +200,17 @@ public abstract class RetriesConformance
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
         await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
-        WorkClaim given = Assert.Single(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        WorkClaim given = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
         Assert.Equal(WorkRequeueStatusEnum.NotDead, await store.RequeueAsync(queue, given.Item.Id, cancellationToken));
         Assert.True(await store.GiveUpAsync(given, "The invoice is gone.", cancellationToken));
 
         // A dead item is not claimed, however late it is.
         await _database.MoveClockAsync(queue, TimeSpan.FromHours(1), cancellationToken);
-        Assert.Empty(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        Assert.Empty((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
         Assert.Equal(WorkRequeueStatusEnum.Requeued, await store.RequeueAsync(queue, given.Item.Id, cancellationToken));
-        WorkClaim requeued = Assert.Single(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        WorkClaim requeued = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
         Assert.Equal(given.Item.Id, requeued.Item.Id);
         Assert.Equal(1, requeued.Item.Attempt);
@@ -224,14 +224,14 @@ public abstract class RetriesConformance
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore before = _database.CreateStore();
         await _database.EnqueueCommittedAsync(before, queue, "invoice-7", null, cancellationToken);
-        WorkClaim first = Assert.Single(await before.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        WorkClaim first = Assert.Single((await before.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.True(await before.RetryAsync(first, TimeSpan.FromSeconds(10), "The invoice was locked.", cancellationToken));
 
         IWorkStore after = _database.CreateStore();
-        Assert.Empty(await after.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        Assert.Empty((await after.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
         await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(10), cancellationToken);
-        WorkClaim second = Assert.Single(await after.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        WorkClaim second = Assert.Single((await after.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
         Assert.Equal(first.Item.Id, second.Item.Id);
         Assert.Equal(2, second.Item.Attempt);

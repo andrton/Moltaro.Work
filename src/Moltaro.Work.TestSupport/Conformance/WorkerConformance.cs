@@ -35,7 +35,7 @@ public abstract class WorkerConformance
         // Raised after the write: the completed coalescing item is deleted, so it is not claimed even once its lease
         // would have ended.
         await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
-        Assert.Empty(await _database.CreateStore().ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        Assert.Empty((await _database.CreateStore().ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
     }
 
     // The worker's lease is long and its heartbeats rare, so that only the case's move of the database's clock ends the
@@ -71,7 +71,7 @@ public abstract class WorkerConformance
 
         try
         {
-            taken = Assert.Single(await other.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+            taken = Assert.Single((await other.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
         }
         finally
         {
@@ -86,6 +86,8 @@ public abstract class WorkerConformance
         Assert.Null(ended.Reason);
 
         // The refusal wrote nothing: the item is still held by the other claim.
-        Assert.Empty(await store.HeartbeatAsync([taken], ConformanceDatabase.Lease, cancellationToken));
+        WorkHeartbeatResult heartbeat = await store.HeartbeatAsync([taken], ConformanceDatabase.Lease, cancellationToken);
+        Assert.Same(taken, Assert.Single(heartbeat.Renewed));
+        Assert.Empty(heartbeat.Refused);
     }
 }

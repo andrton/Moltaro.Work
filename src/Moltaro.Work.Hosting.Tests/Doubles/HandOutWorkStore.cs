@@ -69,7 +69,8 @@ internal sealed class HandOutWorkStore : IWorkStore
         }
     }
 
-    public Task<IReadOnlyList<WorkClaim>> ClaimAsync(
+    // More is claimable while claims are left to hand out, which a claim leaves only when it took its count.
+    public Task<WorkClaimResult> ClaimAsync(
         WorkQueue queue,
         int count,
         TimeSpan lease,
@@ -77,7 +78,7 @@ internal sealed class HandOutWorkStore : IWorkStore
     {
         if (ClaimException is not null)
         {
-            return Task.FromException<IReadOnlyList<WorkClaim>>(ClaimException);
+            return Task.FromException<WorkClaimResult>(ClaimException);
         }
 
         var claims = new List<WorkClaim>();
@@ -88,17 +89,21 @@ internal sealed class HandOutWorkStore : IWorkStore
             {
                 claims.Add(claim);
             }
-        }
 
-        return Task.FromResult<IReadOnlyList<WorkClaim>>(claims);
+            return Task.FromResult(new WorkClaimResult(claims, MoreClaimable: _claims.Count > 0));
+        }
     }
 
-    public Task<IReadOnlyList<WorkClaim>> HeartbeatAsync(
+    public Task<WorkHeartbeatResult> HeartbeatAsync(
         IReadOnlyList<WorkClaim> claims,
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        return Task.FromResult(RefusesWrites ? claims : []);
+        WorkHeartbeatResult result = RefusesWrites
+            ? new WorkHeartbeatResult(Renewed: [], Refused: claims)
+            : new WorkHeartbeatResult(Renewed: claims, Refused: []);
+
+        return Task.FromResult(result);
     }
 
     public Task<bool> CompleteAsync(WorkClaim claim, CancellationToken cancellationToken)

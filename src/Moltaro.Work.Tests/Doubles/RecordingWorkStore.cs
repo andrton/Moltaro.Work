@@ -44,7 +44,7 @@ internal sealed class RecordingWorkStore : IWorkStore
         throw NotExpected();
     }
 
-    public Task<IReadOnlyList<WorkClaim>> ClaimAsync(
+    public Task<WorkClaimResult> ClaimAsync(
         WorkQueue queue,
         int count,
         TimeSpan lease,
@@ -53,7 +53,7 @@ internal sealed class RecordingWorkStore : IWorkStore
         throw NotExpected();
     }
 
-    public Task<IReadOnlyList<WorkClaim>> HeartbeatAsync(
+    public Task<WorkHeartbeatResult> HeartbeatAsync(
         IReadOnlyList<WorkClaim> claims,
         TimeSpan lease,
         CancellationToken cancellationToken)

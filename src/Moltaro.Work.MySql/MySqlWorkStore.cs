@@ -120,22 +120,22 @@ public sealed class MySqlWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
-    public Task<IReadOnlyList<WorkClaim>> ClaimAsync(
+    public Task<WorkClaimResult> ClaimAsync(
         WorkQueue queue,
         int count,
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        return NotImplementedYet<IReadOnlyList<WorkClaim>>("Claiming", cancellationToken);
+        return NotImplementedYet<WorkClaimResult>("Claiming", cancellationToken);
     }
 
     /// <inheritdoc/>
-    public Task<IReadOnlyList<WorkClaim>> HeartbeatAsync(
+    public Task<WorkHeartbeatResult> HeartbeatAsync(
         IReadOnlyList<WorkClaim> claims,
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        return NotImplementedYet<IReadOnlyList<WorkClaim>>("Renewing a lease", cancellationToken);
+        return NotImplementedYet<WorkHeartbeatResult>("Renewing a lease", cancellationToken);
     }
 
     /// <inheritdoc/>

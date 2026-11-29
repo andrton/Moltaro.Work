@@ -28,7 +28,7 @@ concurrently.
 - **The fence.** A fenced write — heartbeat, complete, retry, give up, release — applies only to an
   item that is held with the claim's fence: held, and its fence is the one the claim was given.
   Otherwise it writes nothing and reports the refusal: `false`, or the claim among those
-  `HeartbeatAsync` returns.
+  `HeartbeatAsync` refused.
 - **Errors.** A failure of the database reaches the caller as the driver's `DbException`, through
   the task. An enqueue neither catches nor retries it: the caller rolls its transaction back and
   retries it, as for any write. A refusal of a requeue is a status, never a unique violation.
@@ -57,6 +57,15 @@ became waiting that was neither waiting nor held, `Coalesced` with the id of the
 absorbed it, and `KeyActive` with the id of the active log or run item that has its key. A requeue
 reports `NotDead` when the queue has no dead item with that id, and `KeyActive` when a dead log or
 run item's key belongs to an active item.
+
+A claim reports its claims, at most its count, and whether it found a claimable item beyond those it
+took. It knows that from its own statement: it reads one claimable item more than its count,
+skipping locked rows, and takes its count; the row it read and did not take stays locked until the
+claim's transaction ends. A heartbeat reports the claims it renewed and the claims it refused, whose
+item is not held with the claim's fence or is gone. It skips a row that another transaction locks,
+usually a caller's enqueue of its key, so that it delays no claim, and reports that claim in neither
+list. A completion, unlike a heartbeat, waits for such a lock: it applies the mark of an enqueue that
+commits, and is never refused with the current fence.
 
 Three operations change no item. `ApplySchemaAsync` creates the version of the schema that the
 store needs where the schema is missing, changes nothing where that version is in place, and fails

@@ -25,7 +25,7 @@ public abstract class RetentionConformance
             await _database.EnqueueCommittedAsync(store, queue, $"invoice-{invoice}", null, cancellationToken);
         }
 
-        foreach (WorkClaim claim in await store.ClaimAsync(queue, 3, ConformanceDatabase.Lease, cancellationToken))
+        foreach (WorkClaim claim in (await store.ClaimAsync(queue, 3, ConformanceDatabase.Lease, cancellationToken)).Claims)
         {
             Assert.True(await store.GiveUpAsync(claim, "The invoice is gone.", cancellationToken));
         }
@@ -54,7 +54,7 @@ public abstract class RetentionConformance
             await _database.EnqueueCommittedAsync(store, queue, $"import-{import}", null, cancellationToken);
         }
 
-        IReadOnlyList<WorkClaim> claims = await store.ClaimAsync(queue, 3, ConformanceDatabase.Lease, cancellationToken);
+        IReadOnlyList<WorkClaim> claims = (await store.ClaimAsync(queue, 3, ConformanceDatabase.Lease, cancellationToken)).Claims;
         Assert.Equal(3, claims.Count);
         Assert.True(await store.CompleteAsync(claims[0], cancellationToken));
         Assert.True(await store.CompleteAsync(claims[1], cancellationToken));
@@ -76,13 +76,13 @@ public abstract class RetentionConformance
         IWorkStore store = _database.CreateStore();
         await _database.EnqueueCommittedAsync(store, queue, "invoice-1", null, cancellationToken);
         await _database.EnqueueCommittedAsync(store, queue, "invoice-2", null, cancellationToken);
-        Assert.Single(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+        Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
         await _database.MoveClockAsync(queue, Retention * 2, cancellationToken);
 
         Assert.Equal(0, await store.DeleteExpiredAsync(queue, 10, cancellationToken));
 
         // Both are still there: the waiting one, and the held one, whose lease has ended.
-        Assert.Equal(2, (await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Count);
+        Assert.Equal(2, (await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims.Count);
     }
 }
