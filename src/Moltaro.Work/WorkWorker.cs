@@ -437,8 +437,11 @@ public sealed class WorkWorker
                 : null;
             Task? handOn = deadline is { Kind: WaitDeadlineEnum.HandOn } handOnAt ? DelayUntilAsync(handOnAt.At, round.Token) : null;
             Task? delayed = _passNotBefore is { } notBefore ? DelayUntilAsync(notBefore, round.Token) : null;
-            Task<WorkAttemptEndedEventArgs?>? ended = lanes.Free < Lanes ? lanes.WaitForEndAsync(round.Token) : null;
             Task? heartbeat = lanes.NextHeartbeatAt is { } beatAt ? DelayUntilAsync(beatAt, round.Token) : null;
+
+            // Started after every other read of the lanes: an attempt that ends meanwhile is taken out of them by the
+            // wait's continuation, on another thread, until the round has awaited it.
+            Task<WorkAttemptEndedEventArgs?>? ended = lanes.Free < Lanes ? lanes.WaitForEndAsync(round.Token) : null;
             Task stopped = Task.Delay(Timeout.InfiniteTimeSpan, round.Token);
 
             await WaitForFirstAsync(round, signal, handOn, delayed, ended, heartbeat, stopped).ConfigureAwait(false);
@@ -618,8 +621,10 @@ public sealed class WorkWorker
         while (lanes.Free < Lanes)
         {
             using var round = new CancellationTokenSource();
-            Task<WorkAttemptEndedEventArgs?> ended = lanes.WaitForEndAsync(round.Token);
             Task? heartbeat = lanes.NextHeartbeatAt is { } beatAt ? DelayUntilAsync(beatAt, round.Token) : null;
+
+            // Started after every other read of the lanes, as in the passes.
+            Task<WorkAttemptEndedEventArgs?> ended = lanes.WaitForEndAsync(round.Token);
 
             await WaitForFirstAsync(round, ended, heartbeat).ConfigureAwait(false);
 
