@@ -1,3 +1,4 @@
+using Moltaro.Work.Samples;
 using Moltaro.Work.Samples.Enqueue;
 using Moltaro.Work.Samples.GenericHost;
 using Moltaro.Work.Samples.LogsAndRuns;
@@ -22,6 +23,9 @@ if (string.IsNullOrEmpty(connectionString))
 
     return;
 }
+
+// The tables the application has before it uses the library, which the samples' business writes change.
+await ApplicationTables.CreateWhereMissingAsync(connectionString, CancellationToken.None);
 
 Console.WriteLine();
 Console.WriteLine("== 02 Enqueueing in a transaction");

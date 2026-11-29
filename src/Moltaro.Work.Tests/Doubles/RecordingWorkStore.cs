@@ -34,6 +34,11 @@ internal sealed class RecordingWorkStore : IWorkStore
         return EnqueueResult;
     }
 
+    public Task ApplySchemaAsync(CancellationToken cancellationToken)
+    {
+        throw NotExpected();
+    }
+
     public Task CheckDatabaseAsync(CancellationToken cancellationToken)
     {
         throw NotExpected();

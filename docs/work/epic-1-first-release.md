@@ -1,7 +1,8 @@
 # Epic 1: First release
 
 **Status:** approved by the owner on 27 November 2026, with the contract of Stage 1; S1 to
-S4 done; the architect's review of Stage 1 and the owner's approval of the samples next.
+S4 done, and the architect's review of Stage 1; S4A done, after the owner's reading of
+samples 01 and 02; the owner's approval of the samples next.
 
 ## Standing permission
 
@@ -42,7 +43,8 @@ because nothing needs them now:
 - a read API for items and runs ([PQ4](#pq4-reading-runs-and-dead-items));
 - binding options from `IConfiguration`, health checks, logging inside the core;
 - configurable table names: the tables live in the connection's default schema;
-- a migration runner: the application applies the script with its own tool (D11).
+- a migration runner: the store applies its schema where it is missing, and an application
+  with a migration tool of its own applies the script with that tool (D11).
 
 ## The study
 
@@ -90,7 +92,7 @@ acceptance. "Today" is the state on 26 November 2026: no code exists.
 | # | Requirement | From | Level | Today | Sprints |
 | --- | --- | --- | --- | --- | --- |
 | R1 | An item is written through the caller's `DbTransaction` and exists only if it commits; the library opens no transaction around the caller's write | Rule 1, D1, principle 1 | Must | Absent | S1, S5, S10, S14, S15 |
-| R2 | The application commits through the library in one call, which then sets the signal of every queue it enqueued into | Rule 2 | Must | Absent | S1, S5 |
+| R2 | After the application committed its transaction, one call sets the signal of every queue it enqueued into; the library never commits or rolls back the application's transaction | Rule 2 | Must | Absent | S1, S4A, S5 |
 | R3 | The three shapes, as the concept's table of shapes and W2–W4 say | Concept §3, D2 | Must | Absent | S1, S5, S10 |
 | R4 | A claim takes due items in a batch; each claimed item gets a new fence; two holders never hold an item; every holder write presents the fence, and a refused one is reported | Rules 4, 5, 9, D3 | Must | Absent | S6, S9, S14, S15 |
 | R5 | A heartbeat keeps a lease; an item whose lease ends without a completion is due again, and that was an attempt | Rule 6 | Must | Absent | S6, S7 |
@@ -101,7 +103,7 @@ acceptance. "Today" is the state on 26 November 2026: no code exists.
 | R10 | A worker waits for its signal, its earliest due time or its idle bound; no statement while nothing is due | Rule 3, D7, principle 5 | Must | Absent | S7, S12 |
 | R11 | Every observable timeout and limit is an option with a default, validated when its queue or worker is created, except a limit that a column of the schema fixes | Principle 10 | Must | Absent | S1 |
 | R12 | Distinct results: added or coalesced, a write accepted or refused by the fence, requeued or not; never an invented success | Principle 11 | Must | Absent | S1, S5, S6, S9 |
-| R13 | The provider contract, and one provider per database with its best SQL, its versioned schema script, its minimum version and the isolation it needs | Concept §4, D8, D11 | Must | Absent | S1–S3, S5–S12, S14, S15 |
+| R13 | The provider contract, and one provider per database with its best SQL, its versioned schema script, which it applies where it is missing, its minimum version and the isolation it needs | Concept §4, D8, D11 | Must | Absent | S1–S3, S4A, S5–S12, S14, S15 |
 | R14 | One conformance suite, written once against the provider contract, run by each provider's test project on its real database in CI, with the concurrency cases of `AGENTS.md` | Concept §4, §9; `AGENTS.md` | Must | Absent | S2, S3, S5–S12, S14, S15 |
 | R15 | A pure decision component with deterministic tests; every rule of concept §3 held by a deterministic test as PQ3 decides | D10, principle 8, concept §9 | Must | Absent | S7, S9, S12 |
 | R16 | The hosting package: a store and workers in a .NET generic host, connected to a Moltaro.Signals `ISignals`; lanes; graceful stop; log lines | Concept §5, D12 | Must | Absent | S4, S8 |
@@ -149,6 +151,11 @@ here for the owner, with the sprint and the reason.
   connection of another database, which `EnqueueAsync` now documents, leaves the transaction
   open, as the core's own argument errors do, because a refusal by the call wrote nothing. From
   the architect's review after S1, joined to S2 by the planner. S2 makes it.
+- **S3, a primary key on the version table.** `moltaro_work_schema` gets the primary key
+  `moltaro_work_schema_pk (version)` in all three scripts of version 1. Without it, MySQL with
+  `sql_require_primary_key` refuses the script, MySQL's Group Replication refuses every write
+  to the table, and PostgreSQL's logical replication refuses to change the version row.
+  From the review of S3, decided by the coordinator while the schema is a draft. S3 makes it.
 - **S4, the clock of `WorkClient`.** `WorkClient(IWorkStore store, ISignals signals,
   TimeProvider? timeProvider = null)`, where `null` means `TimeProvider.System`, gives its
   workers their clock, and `WorkWorkerOptions.TimeProvider` is removed. The owner decided
@@ -157,11 +164,19 @@ here for the owner, with the sprint and the reason.
   clock that `Moltaro.Signals.Hosting` 0.1.0 also gives its `ISignals` by default; the
   owner chose it on the same day over the container's `TimeProvider`, which that package
   does not read. S4 makes it.
-- **S3, a primary key on the version table.** `moltaro_work_schema` gets the primary key
-  `moltaro_work_schema_pk (version)` in all three scripts of version 1. Without it, MySQL with
-  `sql_require_primary_key` refuses the script, MySQL's Group Replication refuses every write
-  to the table, and PostgreSQL's logical replication refuses to change the version row.
-  From the review of S3, decided by the coordinator while the schema is a draft. S3 makes it.
+- **S4A, `WorkTransaction.WakeAsync` replaces `CommitAsync`.** The application commits its
+  own `DbTransaction`, or rolls it back, and after a commit calls `WakeAsync`, which sets the
+  signal of every queue a successful enqueue of the transaction reached. The owner decided
+  it on 28 November 2026, reading samples 01 and 02: the application's transaction is the
+  application's from its begin to its commit or rollback, and a library that commits it is
+  wrong in principle. ADO.NET reports no commit, so the wake is a call of its own; an
+  integration of a data access layer may make it later. S4A makes it; S5 implements
+  `WakeAsync`.
+- **S4A, `IWorkStore.ApplySchemaAsync`.** The store applies its own schema where it is
+  missing, changes nothing where its version is in place and refuses another version;
+  `SchemaScript` and `SchemaVersion` stay for an application with a migration tool of its
+  own. The owner decided it on 28 November 2026, reading sample 02, so that an application
+  needs no code of its own to create the tables. S4A makes it; S5, S14 and S15 implement it.
 
 ## Open questions
 
@@ -347,8 +362,8 @@ owner with this plan. Briefs point to these entries; the contract of Stage 1 car
   The caller rolls back and retries its transaction, as for any write. Each provider
   documents which errors its enqueue can raise at which isolation.
 - **W11. Signals.** A worker of queue `q` is a member of group `moltaro.work` on the key
-  `moltaro.work.q`, and a commit sets that key. A queue name has no `.`, so a set never
-  reaches another queue's key as an ancestor.
+  `moltaro.work.q`, and `WakeAsync` after a commit sets that key. A queue name has no `.`,
+  so a set never reaches another queue's key as an ancestor.
 - **W12. Failures of the worker itself.** A statement of the worker that fails — the
   database is unreachable, say — is reported through `WorkWorker.Failed`, and the worker
   tries again after `WorkWorkerOptions.FailureDelay`; it never stops on a database error.
@@ -376,7 +391,7 @@ tested in `Moltaro.Work.Tests`; "conformance" is the suite on each real database
 | Rule | Held by | Sprint |
 | --- | --- | --- |
 | 1. Enqueue is transactional | Conformance: after a rolled-back enqueue the same key is added again (`Added`), after a committed one it coalesces (`Coalesced`); claims: a committed item is claimable | S5, S6 |
-| 2. New work wakes a worker | Conformance, worker: a commit starts the handler without moving any clock | S7 |
+| 2. New work wakes a worker | Conformance, worker: a commit and its `WakeAsync` start the handler without moving any clock | S7 |
 | 3. Waiting is bounded without polling | Policy: the wait is the shorter of the next due time and the idle bound; conformance, worker: no statement while idle, none for a locked due row (W7), two workers share a burst (W16) | S7 |
 | 4. A claim is exclusive | Conformance: many claimers at once never return one item twice | S6 |
 | 5. Every write of a holder is fenced | Conformance: every write with a reclaimed fence is refused | S6 |
@@ -449,10 +464,10 @@ tested in `Moltaro.Work.Tests`; "conformance" is the suite on each real database
   | Folder | Sample | Shows | Sprint |
   | --- | --- | --- | --- |
   | `01-Start` | `DeclaringQueues` | One queue of each shape and a handler, and the refusal of a wrong name, without a database | S1, moved by S2 |
-  | `02-Enqueue` | `EnqueueInTransaction` | Sending: the schema applied where missing, then a business write and a coalescing enqueue in one transaction, committed with `CommitAsync` | S2 |
+  | `02-Enqueue` | `EnqueueInTransaction` | Sending: the store applies the schema with `ApplySchemaAsync`; then a business write and a coalescing enqueue in one transaction, which the application commits before `WakeAsync` wakes the workers | S2, S4A |
   | `03-Worker` | `WorkerWithoutHost` | Receiving without a host: a handler and a `WorkWorker` over an in-process `SignalHost` handle what a commit sent, then stop | S4 |
-  | `04-GenericHost` | `GenericHostWorker` | Receiving in a generic host: `AddSignalHost`, `AddWork` and `AddWorkWorker`, an enqueue after the start, and a handler that stops the application | S4 |
-  | `05-Retries` | `RetriesAndRequeue` | A handler that throws and one that returns `Retry`, an item dead after its attempt limit with its reason, and its requeue | S4 |
+  | `04-GenericHost` | `GenericHostWorker` | Receiving in a generic host: `AddSignalHost`, `AddWork` and `AddWorkWorker`, the schema applied through the container's `IWorkStore` before the start, an enqueue after the start, and a handler that stops the application | S4, S4A |
+  | `05-Retries` | `RetriesAndRequeue` | Over two coalescing queues: a handler that returns `Retry`, one that throws, an item dead after its attempt limit with its reason, and its requeue | S4, S4A |
   | `06-LogsAndRuns` | `LogsAndRuns` | A log item with its payload, a run with a key enqueued twice, and the run kept finished | S4 |
   | `07-Scopes` | `ScopedItems` | Items of one scope handled one after another, those of another scope beside them | S4 |
 - **Documents.** In the documents step the coordinator brings `README.md`, the concept,
@@ -464,7 +479,7 @@ tested in `Moltaro.Work.Tests`; "conformance" is the suite on each real database
 ### Order
 
 ```text
-Stage 1 (contract)      S1 core ── S2 PostgreSQL schema ── S3 SQL Server and MySQL schemas ── S4 hosting, samples
+Stage 1 (contract)      S1 core ── S2 PostgreSQL schema ── S3 SQL Server and MySQL schemas ── S4 hosting, samples ── S4A commit, schema
 Stage 2 (thinnest path) S5 coalescing enqueue ── S6 claim, lease, fence ── S7 worker ── S8 hosting
 Stage 3 (widen)         S9 retries ── S10 logs and runs ── S11 scopes ── S12 retention ── S13 metrics
 Stage 4 (providers)     S14 SQL Server ── S15 MySQL
@@ -486,7 +501,8 @@ two more databases against a finished conformance suite.
 | S2 | The PostgreSQL provider contract and schema | Full | Done, in two review rounds |
 | S3 | The SQL Server and MySQL provider contracts and schemas | Full | Done, in two review rounds |
 | S4 | The hosting contract and the samples | Full | Done, in three review rounds |
-| S5 | Coalescing enqueue and the commit that wakes, on PostgreSQL | Full | Not started |
+| S4A | The commit and the schema, after the owner's reading of samples 01 and 02 | Full | Done, in two review rounds |
+| S5 | Coalescing enqueue, the wake and the schema, on PostgreSQL | Full | Not started |
 | S6 | Claim, lease, heartbeat and fenced completion | Full | Not started |
 | S7 | The worker: lanes, waking and stop | Full | Not started |
 | S8 | The hosting package works | Full | Not started |
@@ -505,9 +521,10 @@ A sprint of Stages 2–5 starts only once its stage's contract is approved.
 
 ## Stage 1: the public contract
 
-Approved with this plan. Its four sprints create the five packages and the whole public
-.NET contract with its documentation, the schema of each database, the samples, and the
-tests of every check that needs no implementation. Every other entry point throws
+Approved with this plan. Its four sprints, and S4A after the owner's reading of samples 01
+and 02, create the five packages and the whole public .NET contract with its documentation,
+the schema of each database, the samples, and the tests of every check that needs no
+implementation. Every other entry point throws
 `NotSupportedException` until the sprint named with it. A name, a signature or a behavior
 that is not written here goes back to the planner.
 
@@ -531,9 +548,10 @@ words or by pointing to the type that states them.
 - **Cancellation.** A token that is already cancelled, once the argument checks passed,
   gives a cancelled task before anything else, `NotSupportedException` included, and
   nothing is written. A task whose token is cancelled later ends cancelled, except once its
-  work is done: the task of `WorkWorker.RunAsync`, whose token is its stop, and those of
-  `CommitAsync` and `RequeueAsync` once their transaction committed, whose sets of the
-  signal do not take the caller's token, complete.
+  work is done: the task of `WorkWorker.RunAsync`, whose token is its stop, and that of
+  `RequeueAsync` once its transaction committed, whose set of the signal does not take the
+  caller's token, complete. `WorkTransaction.WakeAsync` writes nothing: a token already
+  cancelled sets nothing, and a later cancellation ends its wait for the sets.
 - **Results.** Expected outcomes are results, not exceptions. The value 0 of a result enum
   is never returned, so a `default` result claims nothing.
 - **Options** are plain classes with settable properties and defaults. The constructor
@@ -1304,31 +1322,57 @@ Opus 5.5, `xhigh` · **Needs:** S2.
 - **Out of scope.** Any behavior beyond the checks; overloads that bind options from
   configuration; health checks.
 
+### S4A · The commit and the schema, after the owner's reading of samples 01 and 02
+
+**Track:** full · **Branch:** `epic-1/sprint-04a-commit-and-schema` · **Implementer:** Opus
+5.5, `xhigh` · **Needs:** S4 and the owner's decisions of 28 November 2026.
+
+- **Goal.** The application commits its own transaction and then wakes the workers, and the
+  provider applies its own schema, as [Changes of the contract](#changes-of-the-contract)
+  lists them: in the contract, the documents and the samples.
+- **Contract.** `WorkTransaction.WakeAsync(CancellationToken cancellationToken = default)`
+  replaces `CommitAsync`; it checks nothing of the transaction and throws
+  `NotSupportedException` until S5. `IWorkStore.ApplySchemaAsync(CancellationToken
+  cancellationToken)`, which each provider refuses until S5, S14 or S15.
+- **Acceptance.** Tests of `WakeAsync` replace those of `CommitAsync`; each provider's
+  `ApplySchemaAsync` gives a cancelled task for a cancelled token and otherwise refuses; the
+  conformance area `Schema`, skipped. Every sample commits, then wakes; 02 applies the schema
+  through its store and 04 through the container's `IWorkStore`; 05 runs over two coalescing
+  queues, its webhook story in one frame (the architect's entries 1 and 4 after Stage 1).
+- **Out of scope.** Any implementation; an integration of a data access layer.
+
 ## Stage 2: the thinnest path on PostgreSQL
 
 Its contract is written before S5; the public contract of Stage 1 should carry it.
 
-### S5 · Coalescing enqueue and the commit that wakes, on PostgreSQL
+### S5 · Coalescing enqueue, the wake and the schema, on PostgreSQL
 
 **Track:** full · **Branch:** `epic-1/sprint-05-coalescing-enqueue` · **Implementer:** Opus
-5.5, `xhigh` · **Needs:** S4 and the approval of Stage 2's contract.
+5.5, `xhigh` · **Needs:** S4A and the approval of Stage 2's contract.
 
 - **Goal.** A coalescing item enqueued in the caller's transaction on PostgreSQL exists only
-  if that transaction commits, and `CommitAsync` then sets its queue's signal.
+  if that transaction commits, and `WakeAsync` after the commit sets its queue's signal; the
+  PostgreSQL store applies its schema where it is missing and checks the database.
 - **Contract.** `PostgreSqlWorkStore.EnqueueAsync` for an unscoped coalescing queue, as
-  `docs/storage.md`, W3 and W10 say; `WorkTransaction.CommitAsync`. `Join` hands
-  `WorkTransaction` the client, as `WorkWorker` gets it, and W11 is spelled once: an
-  internal signal key that `WorkQueue` computes once, and one internal constant for the
-  group. The store's check of the transaction's connection stays outside the async body of
-  `EnqueueAsync`, so that it is thrown by the call, as S3's conformance case states.
+  `docs/storage.md`, W3 and W10 say; `WorkTransaction.WakeAsync`;
+  `PostgreSqlWorkStore.ApplySchemaAsync` and `CheckDatabaseAsync`, so that the whole area
+  `Schema` runs. `Join` hands `WorkTransaction` the client, as `WorkWorker` gets it, and W11
+  is spelled once: an internal signal key that `WorkQueue` computes once, and one internal
+  constant for the group. The store's check of the transaction's connection stays outside
+  the async body of `EnqueueAsync`, so that it is thrown by the call, as S3's conformance
+  case states. `docs/storage.md` says what PostgreSQL does with an enqueue on a transaction
+  that has ended: Npgsql keeps its `Connection` after a commit or a rollback, so the refusal
+  comes from the driver.
 - **Acceptance.** Conformance, area `Enqueue`: a second enqueue of a committed key reports
   `Coalesced` with the first's id, and after a rollback `Added`; two transactions that
   enqueue one key at once leave one item: at REPEATABLE READ the second either fails with
   the error its provider documents (W10) or waits and reports `Coalesced`. The queue's
-  member is signalled after `CommitAsync`, not after a rollback, a failed commit or a failed
-  enqueue; that case moves `LoopbackSignalHost` to TestSupport, where it also replaces the
-  `LoopbackSignals` of `Moltaro.Work.Hosting.Tests`. The sample
-  `EnqueueInTransaction` runs to the end.
+  member is signalled by `WakeAsync` after the commit, once per queue; that case moves
+  `LoopbackSignalHost` to TestSupport, where it also replaces the `LoopbackSignals` of
+  `Moltaro.Work.Hosting.Tests`.
+  Conformance, area `Schema`, which S4A wrote: where the schema is missing `ApplySchemaAsync`
+  creates it, a second call changes nothing, another version is refused, and two calls at
+  once both end with the schema in place. The sample `EnqueueInTransaction` runs to the end.
 - **Out of scope.** Claims, logs, runs, scopes.
 
 ### S6 · Claim, lease, heartbeat and fenced completion
@@ -1364,13 +1408,13 @@ Its contract is written before S5; the public contract of Stage 1 should carry i
 - **Goal.** The thinnest path end to end: a committed coalescing item is handled by a
   `WorkWorker` woken through Moltaro.Signals; due times wake it on the database's clock
   (W6); the idle bound limits a lost signal.
-- **Contract.** `WorkWorker.RunAsync`; `CheckDatabaseAsync` and `GetNextDueAsync` of
-  PostgreSQL; the decision component, folder and namespace `Moltaro.Work.Policy`, depending
-  on nothing of the library, for the wait of W6 and for when a lease counts as lost, its
-  internal types named with the stage's contract. The stage's contract also names the
-  internal types of the loop, so that `WorkWorker` does not hold every responsibility of
-  it. No lock is held across the await of a handler, and each claim's lease is judged by
-  its own heartbeats. Until S9 a failed
+- **Contract.** `WorkWorker.RunAsync`; `GetNextDueAsync` of PostgreSQL, whose
+  `CheckDatabaseAsync` S5 implements; the decision component, folder and namespace
+  `Moltaro.Work.Policy`, depending on nothing of the library, for the wait of W6 and for
+  when a lease counts as lost, its internal types named with the stage's contract. The
+  stage's contract also names the internal types of the loop, so that `WorkWorker` does not
+  hold every responsibility of it. No lock is held across the await of a handler, and each
+  claim's lease is judged by its own heartbeats. Until S9 a failed
   handler's item is left to its lease, and the refusal of `RetryAsync` is reported through
   `Failed`. `Failed` is raised by a loop over its invocation list
   (`Delegate.EnumerateInvocationList`), one subscriber at a time, and the
@@ -1380,21 +1424,22 @@ Its contract is written before S5; the public contract of Stage 1 should carry i
 - **Acceptance.** Policy tests of the wait and of lease loss at their edges. Conformance,
   area `Worker`, whose class S2 left empty and S7 fills, with an in-process `SignalHost`
   and one `FakeTimeProvider` for host and client, which `LoopbackSignalHost` takes as a
-  parameter: a commit starts the handler without moving a clock; an item due in 30 seconds starts once both clocks moved; an idle
-  worker sends no statement before its idle bound and
-  one then, counted through the driver's tracing; two workers of one lane each share a
-  commit of three items without waiting for an idle bound, and a due time reached while one
-  worker's lanes are busy, or a completion that applies a mark, wakes the other (W16); a due
-  item locked by an open transaction costs no statement until that transaction ends or the
-  idle bound (W7); with three lanes at most three handlers run at once; a handler that
-  outlives the lease keeps its item; one whose item was claimed again, by another worker or
-  on another lane of its own, has its token cancelled and its completion refused; a stop
-  cancels the handlers and `RunAsync` completes after they ended; a wrong schema version, or
-  a database not in UTF8, ends `RunAsync` with `InvalidOperationException`; an unreachable
-  database raises `Failed` and the worker goes on after `FailureDelay`; of two subscribers
-  to `Failed`, the second is called when the first throws, `Failed` is not raised again,
-  and `RunAsync` then ends with the first one's exception, after the stop; a failing
-  `WaitAsync` ends `RunAsync`. The sample `WorkerWithoutHost` runs to the end.
+  parameter: a commit and its `WakeAsync` start the handler without moving a clock; an item
+  due in 30 seconds starts once both clocks moved; an idle worker sends no statement before
+  its idle bound and one then, counted through the driver's tracing; two workers of one
+  lane each share a commit of three items without waiting for an idle bound, and a due time
+  reached while one worker's lanes are busy, or a completion that applies a mark, wakes the
+  other (W16); a due item locked by an open transaction costs no statement until that
+  transaction ends or the idle bound (W7); with three lanes at most three handlers run at
+  once; a handler that outlives the lease keeps its item; one whose item was claimed again,
+  by another worker or on another lane of its own, has its token cancelled and its
+  completion refused; a stop cancels the handlers and `RunAsync` completes after they ended;
+  a wrong schema version, or a database not in UTF8, ends `RunAsync` with
+  `InvalidOperationException`; an unreachable database raises `Failed` and the worker goes
+  on after `FailureDelay`; of two subscribers to `Failed`, the second is called when the
+  first throws, `Failed` is not raised again, and `RunAsync` then ends with the first one's
+  exception, after the stop; a failing `WaitAsync` ends `RunAsync`. The sample
+  `WorkerWithoutHost` runs to the end.
 - **Out of scope.** Retries, hosting.
 
 ### S8 · The hosting package works
@@ -1525,7 +1570,8 @@ Its contract is written before S14; the conformance suite does not change for a 
 - **Goal.** `SqlServerWorkStore` implements every operation with the SQL of SQL Server, and
   the whole conformance suite passes on SQL Server 2019 in CI.
 - **Contract.** Every member of `SqlServerWorkStore`, with the facts of S3's brief: claims
-  that skip locked rows under READ_COMMITTED_SNAPSHOT, and the enqueue of W10.
+  that skip locked rows under READ_COMMITTED_SNAPSHOT, and the enqueue of W10;
+  `ApplySchemaAsync` in one transaction, all or nothing, as S4A documents it.
 - **Acceptance.** Every conformance case passes; statements per item for claim and
   completion are reported.
 - **Out of scope.** Versions before 2019.
@@ -1538,7 +1584,11 @@ Its contract is written before S14; the conformance suite does not change for a 
 - **Goal.** `MySqlWorkStore` implements every operation with the SQL of MySQL, and the whole
   conformance suite passes on MySQL 8.4 in CI.
 - **Contract.** Every member of `MySqlWorkStore`, for a database with no `RETURNING`, no
-  partial index and next-key locks at REPEATABLE READ.
+  partial index and next-key locks at REPEATABLE READ; `ApplySchemaAsync`, whose call that
+  fails halfway leaves tables behind and is completed by the next call, as S4A documents it.
+  The version-1 script writes its version row as its second statement, so the version row
+  alone does not prove the tables exist: S15 creates each missing table, with `IF NOT EXISTS`
+  or by checking each table.
 - **Acceptance.** As S14; besides, `Added` and `Coalesced` are told apart whatever the
   caller's connection options are, MySqlConnector's `UseAffectedRows` included.
 - **Out of scope.** MariaDB.
@@ -1555,10 +1605,10 @@ The planner completes these briefs from what the epic taught; they have no publi
 - **Goal.** The figures of concept §9 per provider, from `Moltaro.Work.Measurements`, a
   console program on the public API, not packed and not a test project, started by hand.
 - **Measured.** Statements per item for claim and completion in a batch, through the
-  drivers' tracing; from a due time, and from a commit, to the start of the handler
-  (targets: one second, one wake-up); statements of an idle queue (target: one per idle
-  bound); an item whose holder died starts within an idle bound, not a second (W7). Each
-  figure names the processor, the system and the versions, never a host; the
+  drivers' tracing; from a due time, and from a commit and its `WakeAsync`, to the start of
+  the handler (targets: one second, one wake-up); statements of an idle queue (target: one
+  per idle bound); an item whose holder died starts within an idle bound, not a second (W7).
+  Each figure names the processor, the system and the versions, never a host; the
   coordinator records them in `README.md`.
 - **Out of scope.** Gating tests on figures.
 

@@ -5,7 +5,7 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // The real database of one run of a provider's conformance suite, derived once by each provider's test project. The run
 // creates the database, applies the provider's schema script and drops the database at the end. The tests share it,
 // each with queues of its own name, so that no test sees the items of another.
-public abstract class ConformanceDatabase
+public abstract class ConformanceDatabase : IAsyncDisposable
 {
     // The lease of every claim of the suite, long enough that no lease ends while a test runs unless the test moves the
     // database's clock.
@@ -13,6 +13,13 @@ public abstract class ConformanceDatabase
 
     // A new store of the provider over the run's database, as another process would create it.
     public abstract IWorkStore CreateStore();
+
+    // A database of its own on the run's server, created empty, without the schema, for a case of the area Schema. The
+    // case disposes it, which drops it.
+    public abstract Task<ConformanceDatabase> CreateEmptyDatabaseAsync(CancellationToken cancellationToken);
+
+    // Drops the database.
+    public abstract ValueTask DisposeAsync();
 
     // An open connection to the run's database, for a transaction of the caller. The caller disposes it.
     public abstract Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken);

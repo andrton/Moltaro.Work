@@ -92,9 +92,10 @@ dashboard.
 
 1. **Enqueue is transactional.** An item is written through the caller's connection and
    transaction, and exists only if that transaction commits.
-2. **New work wakes a worker.** After the enqueuing transaction commits, the queue's signal
-   is set through Moltaro.Signals. The application gives the library its commit in one
-   call, or the integration of its data access layer does.
+2. **New work wakes a worker.** After the application commits the enqueuing transaction, it
+   wakes the workers of the queues it enqueued into in one call, which sets each queue's
+   signal through Moltaro.Signals, or the integration of its data access layer does. The
+   library never commits or rolls back the application's transaction.
 3. **Waiting is bounded without polling.** A worker waits for its queue's signal or until
    the earliest due time it knows, whichever comes first. When nothing is due it waits at
    most an idle bound, an option. That bound alone limits how long an item waits when the
@@ -131,11 +132,13 @@ A provider implements the store operations of the core for one database:
 - complete, retry, give up and release, all fenced;
 - requeue;
 - the earliest due time;
+- apply the schema where it is missing;
 - check the database: the schema's version and the settings the provider needs;
 - delete expired items in a batch.
 
-It ships the schema of the core's tables as a versioned script; the application applies it
-with its own migration tool.
+It ships the schema of the core's tables as a versioned script and applies it where it is
+missing; an application with a migration tool of its own applies the script with that tool
+instead.
 
 Every provider passes one conformance suite against a real database in CI, including its
 concurrency cases:
@@ -175,7 +178,7 @@ stops.
 | D8 | A database-neutral core with a provider package per database: PostgreSQL, SQL Server and MySQL in the first release, held by one conformance suite | SQL has no standard claim, so neutrality means a provider per database; .NET applications on any of the three can use the library |
 | D9 | No advisory locks; the scope rule and fences use tables and unique constraints | Every provider can keep them in the same way |
 | D10 | The core's decisions are a pure component, tested deterministically with a fake clock | Correctness does not depend on a database to test |
-| D11 | Each provider ships its schema as a versioned script; the application applies it with its own migration tool | The library does not impose a migration framework |
+| D11 | Each provider ships its schema as a versioned script and applies it where it is missing; an application may apply the script with its own migration tool instead | An application needs no code of its own to create the tables, and the library imposes no migration framework |
 | D12 | A hosting package for the .NET generic host | Registration in a few lines; the core stays free of hosting |
 | D13 | .NET 10, Apache-2.0, a public GitHub repository, English documentation | The same as its sibling projects |
 | D14 | Versions stay 0.x until a first production adopter runs on the library | Freedom to fix the design before promising compatibility |

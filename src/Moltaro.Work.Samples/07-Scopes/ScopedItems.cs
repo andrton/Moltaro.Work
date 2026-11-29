@@ -40,7 +40,8 @@ internal static class ScopedItems
             await work.EnqueueAsync(customerSyncs, scope: "customer-1", payload: """{"name":"Ada"}""", cancellationToken: token);
             await work.EnqueueAsync(customerSyncs, scope: "customer-1", payload: """{"name":"Ada L."}""", cancellationToken: token);
             await work.EnqueueAsync(customerSyncs, scope: "customer-2", payload: """{"name":"Grace"}""", cancellationToken: token);
-            await work.CommitAsync(token);
+            await transaction.CommitAsync(token);
+            await work.WakeAsync(token);
 
             Console.WriteLine("Committed two changes of customer-1 and one of customer-2.");
 

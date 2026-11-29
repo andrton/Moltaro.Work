@@ -18,8 +18,8 @@ namespace Moltaro.Work;
 /// Every method may be called concurrently. The core calls it only with arguments it has checked, so an
 /// implementation checks only what the core cannot, such as the type of the transaction's connection
 /// (<see cref="ArgumentException"/>). <see cref="EnqueueAsync"/> runs on the connection of the caller's transaction,
-/// inside it; every other method runs on a connection and in a transaction of its own, at the isolation the provider
-/// names.
+/// inside it; <see cref="ApplySchemaAsync"/> applies the schema as its provider states; every other method runs on a
+/// connection and in a transaction of its own, at the isolation the provider names.
 /// </para>
 /// <para>
 /// A token that is already cancelled when a method is called gives a cancelled task, and nothing is written. A
@@ -38,6 +38,34 @@ namespace Moltaro.Work;
 /// </remarks>
 public interface IWorkStore
 {
+    /// <summary>
+    /// Applies the provider's schema where it is missing in the store's database: creates the version of the schema
+    /// that the store needs, and changes nothing where that version is in place.
+    /// </summary>
+    /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
+    /// <returns>A task that completes when the version of the schema that the store needs is in place.</returns>
+    /// <remarks>
+    /// <para>
+    /// The application calls it, usually once at its start, before a worker runs; the core never calls it. Version 1
+    /// is the only version of the schema so far. A later version is planned to come with the steps that bring an
+    /// earlier one up to it.
+    /// </para>
+    /// <para>
+    /// Two calls at once, from processes of one application, both end with the schema in place; one may wait for the
+    /// other. No advisory lock is used.
+    /// </para>
+    /// <para>
+    /// It needs the rights to create tables. An application whose database user lacks them applies the provider's
+    /// schema script with its own migration tool instead. It does not check the settings of the database;
+    /// <see cref="CheckDatabaseAsync"/> does.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="InvalidOperationException">
+    /// Reported by the task: another version of the schema is in the database, both versions named in the message, as
+    /// <see cref="CheckDatabaseAsync"/> reports it.
+    /// </exception>
+    Task ApplySchemaAsync(CancellationToken cancellationToken);
+
     /// <summary>
     /// Checks that the database is one the provider can work with: the schema version it needs, and each setting of
     /// the database it names.

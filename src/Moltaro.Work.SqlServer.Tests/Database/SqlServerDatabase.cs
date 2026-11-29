@@ -10,7 +10,8 @@ namespace Moltaro.Work.SqlServer.Tests.Database;
 
 // The database of one test run: created empty on the server that MOLTARO_WORK_SQLSERVER names, with
 // READ_COMMITTED_SNAPSHOT ON as the store needs it, given the schema script, shared by every test of the run and dropped
-// at its end. Without the variable every test fails, because a provider is never tested without its database.
+// at its end. Without the variable every test fails, because a provider is never tested without its database. A case of
+// the area Schema gets an empty database of its own.
 public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
 {
     private const string VariableName = "MOLTARO_WORK_SQLSERVER";
@@ -28,31 +29,10 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
     public async ValueTask InitializeAsync()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-        string? serverConnectionString = Environment.GetEnvironmentVariable(VariableName);
-
-        if (string.IsNullOrEmpty(serverConnectionString))
-        {
-            throw new InvalidOperationException(
-                $"Set {VariableName} to the connection string of a SQL Server 2019 or later on which the tests may create a database.");
-        }
-
-        await using (var server = new SqlConnection(serverConnectionString))
-        {
-            await server.OpenAsync(cancellationToken);
-
-            await using var create = new SqlCommand(
-                $"CREATE DATABASE [{_name}]; ALTER DATABASE [{_name}] SET READ_COMMITTED_SNAPSHOT ON;",
-                server);
-            await create.ExecuteNonQueryAsync(cancellationToken);
-        }
-
-        _serverConnectionString = serverConnectionString;
-
-        var builder = new SqlConnectionStringBuilder(serverConnectionString) { InitialCatalog = _name };
-        _dataSource = SqlClientFactory.Instance.CreateDataSource(builder.ConnectionString);
+        await CreateAsync(cancellationToken);
 
         // The script runs in one transaction, so that a failure leaves no half of the schema behind.
-        await using DbConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken);
+        await using DbConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
         await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using DbCommand apply = connection.CreateCommand();
         apply.Transaction = transaction;
@@ -61,7 +41,7 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         await transaction.CommitAsync(cancellationToken);
     }
 
-    public async ValueTask DisposeAsync()
+    public override async ValueTask DisposeAsync()
     {
         if (_dataSource is not null)
         {
@@ -81,6 +61,14 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
             $"ALTER DATABASE [{_name}] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [{_name}];",
             server);
         await drop.ExecuteNonQueryAsync();
+    }
+
+    public override async Task<ConformanceDatabase> CreateEmptyDatabaseAsync(CancellationToken cancellationToken)
+    {
+        var empty = new SqlServerDatabase();
+        await empty.CreateAsync(cancellationToken);
+
+        return empty;
     }
 
     public override IWorkStore CreateStore()
@@ -114,5 +102,32 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         command.Parameters.Add(new SqlParameter("@queue", SqlDbType.VarChar, 100) { Value = queue.Name });
 
         await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    // Creates the database empty, with READ_COMMITTED_SNAPSHOT ON and without the schema, and the data source over it.
+    private async Task CreateAsync(CancellationToken cancellationToken)
+    {
+        string? serverConnectionString = Environment.GetEnvironmentVariable(VariableName);
+
+        if (string.IsNullOrEmpty(serverConnectionString))
+        {
+            throw new InvalidOperationException(
+                $"Set {VariableName} to the connection string of a SQL Server 2019 or later on which the tests may create a database.");
+        }
+
+        await using (var server = new SqlConnection(serverConnectionString))
+        {
+            await server.OpenAsync(cancellationToken);
+
+            await using var create = new SqlCommand(
+                $"CREATE DATABASE [{_name}]; ALTER DATABASE [{_name}] SET READ_COMMITTED_SNAPSHOT ON;",
+                server);
+            await create.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        _serverConnectionString = serverConnectionString;
+
+        var builder = new SqlConnectionStringBuilder(serverConnectionString) { InitialCatalog = _name };
+        _dataSource = SqlClientFactory.Instance.CreateDataSource(builder.ConnectionString);
     }
 }

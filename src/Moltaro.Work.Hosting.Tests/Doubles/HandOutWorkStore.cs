@@ -39,6 +39,11 @@ internal sealed class HandOutWorkStore : IWorkStore
         }
     }
 
+    public Task ApplySchemaAsync(CancellationToken cancellationToken)
+    {
+        return Task.CompletedTask;
+    }
+
     public Task CheckDatabaseAsync(CancellationToken cancellationToken)
     {
         return Task.CompletedTask;

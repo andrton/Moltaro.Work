@@ -3,8 +3,8 @@ using System.Data.Common;
 namespace Moltaro.Work;
 
 /// <summary>
-/// A transaction of the application joined by <see cref="WorkClient.Join"/>: items are enqueued in it, and it is
-/// committed through the library so that the workers of its queues wake.
+/// A transaction of the application joined by <see cref="WorkClient.Join"/>: items are enqueued in it, and once the
+/// application has committed it, <see cref="WakeAsync"/> wakes the workers of its queues.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -12,9 +12,14 @@ namespace Moltaro.Work;
 /// the transaction commits. The library opens no transaction of its own around it.
 /// </para>
 /// <para>
+/// The <see cref="DbTransaction"/> is the application's, from its begin to its commit or rollback: the application
+/// commits it or rolls it back, wakes the workers through <see cref="WakeAsync"/> after a commit, and disposes it. The
+/// library never commits or rolls it back. ADO.NET reports no commit, so the library cannot wake the workers by
+/// itself.
+/// </para>
+/// <para>
 /// A <see cref="WorkTransaction"/> is used by one caller at a time, as its <see cref="DbTransaction"/> is: the caller
-/// awaits each call before the next. The <see cref="DbTransaction"/> stays the application's: a rollback is made on
-/// it, and the application disposes it.
+/// awaits each call before the next.
 /// </para>
 /// <para>
 /// An argument error and <see cref="InvalidOperationException"/> for a misuse are thrown by the call, before anything
@@ -27,14 +32,12 @@ public sealed class WorkTransaction
 
     private readonly DbTransaction _transaction;
 
-    // The names of the queues that an enqueue of this transaction reached, whose signals CommitAsync sets once each.
+    // The names of the queues that a successful enqueue of this transaction reached, whose signals WakeAsync sets once
+    // each.
     private readonly HashSet<string> _enqueuedQueues = new(StringComparer.Ordinal);
 
-    // Set once CommitAsync was called, whatever its outcome: the transaction takes no more enqueues and no second commit.
-    private bool _commitCalled;
-
     // Set once the task of an enqueue faulted or was cancelled: the database may have undone that statement alone, so a
-    // commit would keep the application's write without its item.
+    // commit of the application would keep its write without its item.
     private bool _enqueueFailed;
 
     internal WorkTransaction(IWorkStore store, DbTransaction transaction)
@@ -78,22 +81,22 @@ public sealed class WorkTransaction
     /// <para>
     /// After its checks the call hands its arguments unchanged to <see cref="IWorkStore.EnqueueAsync"/>, which runs on
     /// the transaction's connection at the transaction's isolation, and remembers the queue, so that
-    /// <see cref="CommitAsync"/> sets its signal.
+    /// <see cref="WakeAsync"/> sets its signal after the commit.
     /// </para>
     /// <para>
     /// The provider neither catches nor retries a database error here: the driver's <see cref="DbException"/>, a
     /// serialization failure or a deadlock for example, is reported by the task, and the transaction is as its
     /// database leaves it: rolled back, aborted, or with that statement alone undone. Each provider documents which
     /// errors its enqueue can raise at which isolation. The caller then rolls the transaction back and retries it, as
-    /// for any write. Because the database may have undone that statement alone, once an enqueue's task failed or was
-    /// cancelled the transaction takes no more enqueues and no <see cref="CommitAsync"/>, which would keep the
-    /// application's write without its item.
+    /// for any write, and does not call <see cref="WakeAsync"/>. Because the database may have undone that statement
+    /// alone, once an enqueue's task failed or was cancelled the transaction takes no more enqueues: a commit would
+    /// keep the application's write without its item.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentNullException">Thrown by the call: <paramref name="queue"/> is <see langword="null"/>.</exception>
     /// <exception cref="InvalidOperationException">
-    /// Thrown by the call: <see cref="CommitAsync"/> was called, the task of an earlier enqueue of this transaction
-    /// faulted or was cancelled, or the transaction has ended, so that its connection is <see langword="null"/>.
+    /// Thrown by the call: the task of an earlier enqueue of this transaction faulted or was cancelled, or its
+    /// connection is <see langword="null"/>, because the transaction has ended.
     /// </exception>
     /// <exception cref="ArgumentException">
     /// Thrown by the call, with the parameter's name: for a coalescing queue, <paramref name="key"/> is
@@ -102,7 +105,7 @@ public sealed class WorkTransaction
     /// <see cref="WorkQueue.Scoped"/>; <paramref name="payload"/> breaks its rule. The checks run in this order. After
     /// them the provider refuses a transaction whose connection is not one of its database, with the
     /// <see cref="ArgumentException.ParamName"/> <c>transaction</c>. An argument error writes nothing and leaves the
-    /// transaction open for enqueues and the commit.
+    /// transaction open for further enqueues and for the application's commit.
     /// </exception>
     /// <exception cref="NotSupportedException">
     /// Thrown by the call, after the checks: the provider does not implement the enqueue yet. It writes nothing and
@@ -121,11 +124,6 @@ public sealed class WorkTransaction
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(queue);
-
-        if (_commitCalled)
-        {
-            throw new InvalidOperationException("CommitAsync was called: the transaction takes no more enqueues.");
-        }
 
         if (_enqueueFailed)
         {
@@ -186,62 +184,46 @@ public sealed class WorkTransaction
     }
 
     /// <summary>
-    /// Commits the transaction and then sets the signal of every queue that it enqueued into. Not implemented yet.
+    /// Wakes the workers after the application committed the transaction: sets the signal of every queue that a
+    /// successful enqueue of this transaction reached. Not implemented yet.
     /// </summary>
     /// <param name="cancellationToken">
-    /// Ends the wait for the commit. A token that is already cancelled gives a cancelled task, and nothing is
-    /// committed. Once the transaction committed, the task completes even if the token is cancelled, because the sets
-    /// of the signals do not take it.
+    /// Ends the wait for the sets. A token that is already cancelled gives a cancelled task, and nothing is set.
     /// </param>
-    /// <returns>A task that completes once the transaction committed and the signals were set.</returns>
+    /// <returns>A task that completes once the sets were made.</returns>
     /// <remarks>
     /// <para>
-    /// Only after the commit succeeded does it set the signal of each queue enqueued into, once each, on the queue's
-    /// key in the group <c>moltaro.work</c>. An exception of the commit propagates, and nothing is set. Once committed
-    /// it reports nothing about the sets: a set that is lost or fails is covered by the workers, which do a full pass
-    /// after a reconnect, and by their idle bound.
+    /// The application calls it after it committed its <see cref="DbTransaction"/>. It sets the signal of each queue
+    /// that a successful enqueue of this transaction reached, once each, on the queue's key in the group
+    /// <c>moltaro.work</c>; a transaction with no successful enqueue sets nothing. It reports nothing about the sets: a
+    /// set that is lost or fails is covered by the workers, which do a full pass after a reconnect, and by their idle
+    /// bound.
     /// </para>
     /// <para>
-    /// A rollback is the application's, on its <see cref="DbTransaction"/>. The call counts once, whatever its
-    /// outcome: a second call is refused.
+    /// The library cannot tell from the transaction whether it was committed. A call before the commit wakes workers
+    /// that do not see the item yet, and the item then waits at most their idle bound. After a rollback the application
+    /// does not call it, because it would wake the workers for nothing. After a failed enqueue the application rolls
+    /// the transaction back and retries it, as <see cref="EnqueueAsync"/> says, so it does not call it either.
     /// </para>
     /// </remarks>
-    /// <exception cref="InvalidOperationException">
-    /// Thrown by the call: it was called before, or the task of an enqueue of this transaction faulted or was
-    /// cancelled.
-    /// </exception>
     /// <exception cref="NotSupportedException">
-    /// Thrown by the call after its checks: committing through the library is not implemented yet.
+    /// Thrown by the call: waking the workers is not implemented yet.
     /// </exception>
-    /// <exception cref="DbException">Reported by the task: the commit failed; the driver's exception.</exception>
     /// <exception cref="OperationCanceledException">
-    /// Reported by the task: <paramref name="cancellationToken"/> was cancelled before the transaction committed.
+    /// Reported by the task: <paramref name="cancellationToken"/> was cancelled.
     /// </exception>
-    public Task CommitAsync(CancellationToken cancellationToken = default)
+    public Task WakeAsync(CancellationToken cancellationToken = default)
     {
-        if (_commitCalled)
-        {
-            throw new InvalidOperationException("CommitAsync was called before.");
-        }
-
-        if (_enqueueFailed)
-        {
-            throw new InvalidOperationException(
-                "An enqueue of this transaction failed: roll the transaction back and retry it.");
-        }
-
-        _commitCalled = true;
-
         if (cancellationToken.IsCancellationRequested)
         {
             return Task.FromCanceled(cancellationToken);
         }
 
-        throw new NotSupportedException("Committing through the library is not implemented yet.");
+        throw new NotSupportedException("Waking the workers after a commit is not implemented yet.");
     }
 
-    // Awaits the store's enqueue; a success remembers the queue for CommitAsync, a failure or a cancellation closes the
-    // transaction to further enqueues and to the commit.
+    // Awaits the store's enqueue; a success remembers the queue for WakeAsync, a failure or a cancellation closes the
+    // transaction to further enqueues.
     private async Task<WorkEnqueueResult> RememberAsync(Task<WorkEnqueueResult> enqueue, WorkQueue queue)
     {
         WorkEnqueueResult result;
