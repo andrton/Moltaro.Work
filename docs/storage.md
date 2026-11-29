@@ -8,9 +8,10 @@ the provider's script and its own migration tool, and an application may read th
 **What exists.** The provider contract `IWorkStore` of the core, and three providers with their
 schema scripts: `Moltaro.Work.PostgreSql`, `Moltaro.Work.SqlServer` and `Moltaro.Work.MySql`. Each
 store checks its data source and refuses the transaction of an enqueue on another database. The
-PostgreSQL store applies its schema, checks the database and enqueues a coalescing item without a
-scope; its other operations, and every operation of the SQL Server and MySQL stores, throw
-`NotSupportedException`, and each is planned.
+PostgreSQL store applies its schema, checks the database, enqueues a coalescing item without a
+scope, claims the items of a queue that is not scoped, renews leases and completes a coalescing
+item without a scope; its other operations, and every operation of the SQL Server and MySQL
+stores, throw `NotSupportedException`, and each is planned.
 
 ## The provider contract
 

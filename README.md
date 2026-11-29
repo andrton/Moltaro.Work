@@ -17,11 +17,13 @@ every other entry point throws `NotSupportedException`. The providers
 contracts and their schema scripts of version 1, which [storage](docs/storage.md) describes.
 Each script creates the tables on its database: PostgreSQL 15, SQL Server 2019 or MySQL 8.4, or
 later. Each store checks its data source and refuses the transaction of an enqueue on another
-database. The PostgreSQL store applies its schema where it is missing, checks the database, and
-enqueues a coalescing item without a scope in the application's transaction; its other
-operations, and every operation of the SQL Server and MySQL stores, throw
-`NotSupportedException`. The hosting package `Moltaro.Work.Hosting` exists as its contract:
-`AddWork` and `AddWorkWorker` check their arguments and throw `NotSupportedException`. So an
+database. The PostgreSQL store applies its schema where it is missing, checks the database,
+enqueues a coalescing item without a scope in the application's transaction, claims the items of
+a queue that is not scoped in batches under a lease, renews the leases and completes a coalescing
+item without a scope, each write of a holder fenced; its other operations, and every operation of
+the SQL Server and MySQL stores, throw `NotSupportedException`. The hosting package
+`Moltaro.Work.Hosting` exists as its contract: `AddWork` and `AddWorkWorker` check their
+arguments and throw `NotSupportedException`. So an
 application on PostgreSQL can apply the schema, enqueue a coalescing item with its business write
 and wake the workers after its commit, as samples 02 and 09 show; no worker runs yet, so nothing
 below handles an item today. The first epic, the library up to its first release, is planned in
