@@ -673,121 +673,9 @@ words or by pointing to the type that states them.
   - `src/global.json` gains `"test": { "runner": "Microsoft.Testing.Platform" }`;
     `Directory.Packages.props` gains `Moltaro.Signals` 0.1.0 and `xunit.v3`; all three
     projects go into `Moltaro.Work.slnx`.
-- **Contract, namespace `Moltaro.Work`: the application's part.**
-
-  ```csharp
-  public enum WorkShapeEnum { Coalescing = 1, Log = 2, Run = 3 }
-
-  public sealed class WorkQueueOptions
-  {
-      public int AttemptLimit { get; set; } = 10;                              // 1 to 1000
-      public TimeSpan RetryDelay { get; set; } = TimeSpan.FromSeconds(10);
-      public TimeSpan MaxRetryDelay { get; set; } = TimeSpan.FromHours(1);    // at least RetryDelay
-      public TimeSpan Retention { get; set; } = TimeSpan.FromDays(7);
-      public bool Scoped { get; set; }
-  }
-
-  public sealed class WorkQueue
-  {
-      public WorkQueue(string name, WorkShapeEnum shape, WorkQueueOptions? options = null);
-      public string Name { get; }
-      public WorkShapeEnum Shape { get; }
-      public int AttemptLimit { get; }
-      public TimeSpan RetryDelay { get; }
-      public TimeSpan MaxRetryDelay { get; }
-      public TimeSpan Retention { get; }
-      public bool Scoped { get; }
-  }
-
-  public sealed class WorkClient
-  {
-      public WorkClient(IWorkStore store, ISignals signals);
-      public WorkTransaction Join(DbTransaction transaction);
-      public Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken = default);
-  }
-
-  public sealed class WorkTransaction
-  {
-      public Task<WorkEnqueueResult> EnqueueAsync(WorkQueue queue, string? key = null, string? scope = null,
-          string? payload = null, DateTimeOffset? dueAt = null, CancellationToken cancellationToken = default);
-      public Task CommitAsync(CancellationToken cancellationToken = default);
-  }
-
-  public enum WorkEnqueueStatusEnum { Added = 1, Coalesced = 2 }
-  public readonly record struct WorkEnqueueResult(WorkEnqueueStatusEnum Status, long ItemId);
-  public enum WorkRequeueStatusEnum { Requeued = 1, NotDead = 2, KeyActive = 3 }
-
-  public interface IWorkHandler
-  {
-      Task<WorkHandlerResultEnum> HandleAsync(WorkItem item, CancellationToken cancellationToken);
-  }
-  public enum WorkHandlerResultEnum { Completed = 1, Retry = 2 }
-
-  public sealed class WorkItem
-  {
-      public WorkItem(WorkQueue queue, long id, string? key, string? scope, string? payload, int attempt);
-      public WorkQueue Queue { get; }
-      public long Id { get; }
-      public string? Key { get; }
-      public string? Scope { get; }
-      public string? Payload { get; }
-      public int Attempt { get; }
-  }
-
-  public sealed class WorkWorkerOptions
-  {
-      public int Lanes { get; set; } = 1;                                        // 1 to 1000
-      public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromSeconds(30);
-      public TimeSpan HeartbeatInterval { get; set; } = TimeSpan.FromSeconds(10); // at most half of LeaseDuration
-      public TimeSpan IdleBound { get; set; } = TimeSpan.FromMinutes(1);
-      public TimeSpan FailureDelay { get; set; } = TimeSpan.FromSeconds(5);
-      public int RetentionBatchSize { get; set; } = 1000;                       // 1 to 100000
-      public TimeProvider TimeProvider { get; set; } = TimeProvider.System;      // not null
-  }
-
-  public sealed class WorkWorker
-  {
-      public WorkWorker(WorkClient client, WorkQueue queue, IWorkHandler handler, WorkWorkerOptions? options = null);
-      public WorkQueue Queue { get; }
-      public event EventHandler<WorkWorkerFailedEventArgs>? Failed;
-      public Task RunAsync(CancellationToken stoppingToken);
-  }
-
-  public sealed class WorkWorkerFailedEventArgs : EventArgs
-  {
-      internal WorkWorkerFailedEventArgs(Exception exception);
-      public Exception Exception { get; }
-  }
-  ```
-
-- **Contract, namespace `Moltaro.Work`: the provider contract.**
-
-  ```csharp
-  public interface IWorkStore
-  {
-      Task CheckDatabaseAsync(CancellationToken cancellationToken);
-      Task<WorkEnqueueResult> EnqueueAsync(DbTransaction transaction, WorkQueue queue, string? key, string? scope,
-          string? payload, DateTimeOffset? dueAt, CancellationToken cancellationToken);
-      Task<IReadOnlyList<WorkClaim>> ClaimAsync(WorkQueue queue, int count, TimeSpan lease, CancellationToken cancellationToken);
-      Task<IReadOnlyList<WorkClaim>> HeartbeatAsync(IReadOnlyList<WorkClaim> claims, TimeSpan lease, CancellationToken cancellationToken);
-      Task<bool> CompleteAsync(WorkClaim claim, CancellationToken cancellationToken);
-      Task<bool> RetryAsync(WorkClaim claim, TimeSpan delay, string reason, CancellationToken cancellationToken);
-      Task<bool> GiveUpAsync(WorkClaim claim, string reason, CancellationToken cancellationToken);
-      Task<bool> ReleaseAsync(WorkClaim claim, CancellationToken cancellationToken);
-      Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken);
-      Task<WorkNextDue> GetNextDueAsync(WorkQueue queue, CancellationToken cancellationToken);
-      Task<int> DeleteExpiredAsync(WorkQueue queue, int count, CancellationToken cancellationToken);
-  }
-
-  public sealed class WorkClaim
-  {
-      public WorkClaim(WorkItem item, long fence);
-      public WorkItem Item { get; }
-      public long Fence { get; }
-  }
-  public readonly record struct WorkNextDue(TimeSpan? UntilClaimable, TimeSpan? UntilExpired);
-  ```
-
+- **Contract, namespace `Moltaro.Work`.** The application's part and the provider contract,
+  as commit `60b921e` holds them; the code and [Changes of the contract](#changes-of-the-contract)
+  say what they are now.
 - **What each member checks, does and documents.**
   - `WorkShapeEnum`: each value documents its row of the concept's table, with W2–W4 and
     the answers to PQ1 and PQ2: what one item is per, what an enqueue does while one waits
@@ -1356,6 +1244,9 @@ changes, `WorkClaimResult` (S6) and sentences of documentation (S6, S7), are lis
     `HeartbeatAsync`, SQL Server's and MySQL's still refusing; the doubles
     `RecordingWorkStore` and `HandOutWorkStore`, the second reporting `MoreClaimable` while
     it has claims left; the conformance cases, which read `Claims`, `Renewed` and `Refused`.
+    A case that expects an accepted heartbeat to return nothing now expects `Refused` empty
+    and the claim in `Renewed`: a change of its assertion, which the coordinator agreed to on
+    29 November 2026.
   - Sentences of documentation: the remarks of `IWorkStore` and `docs/storage.md` say what a
     claim and a heartbeat report.
 - **Counting statements,** written once for S6, S7, S14 and S15 (the architect's entry 3
