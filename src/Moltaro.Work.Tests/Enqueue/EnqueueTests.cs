@@ -16,6 +16,9 @@ public sealed class EnqueueTests : IAsyncDisposable
 
     private static readonly CancellationToken Cancelled = new(canceled: true);
 
+    // The shortest delay above the longest, which breaks the last check of an argument.
+    private static readonly TimeSpan TooLong = TimeSpan.FromDays(3650) + TimeSpan.FromTicks(1);
+
     private readonly SignalHost _signals = LoopbackSignalHost.Create();
 
     private readonly RecordingWorkStore _store = new();
@@ -67,6 +70,19 @@ public sealed class EnqueueTests : IAsyncDisposable
         "line\nbreak\t\u007F",
     ];
 
+    public static TheoryData<TimeSpan> DelaysOutOfRange =>
+    [
+        -TimeSpan.FromTicks(1),
+        TooLong,
+    ];
+
+    public static TheoryData<TimeSpan> DelaysInRange =>
+    [
+        TimeSpan.Zero,
+        TimeSpan.FromTicks(1),
+        TimeSpan.FromDays(3650),
+    ];
+
     public ValueTask DisposeAsync()
     {
         return _signals.DisposeAsync();
@@ -79,7 +95,7 @@ public sealed class EnqueueTests : IAsyncDisposable
 
         Assert.Throws<ArgumentNullException>(
             "queue",
-            () => { _ = _transaction.EnqueueAsync(null!, key: "", cancellationToken: Cancelled); });
+            () => { _ = _transaction.EnqueueAsync(null!, key: "", delay: TooLong, cancellationToken: Cancelled); });
 
         Assert.Empty(_store.EnqueueCalls);
     }
@@ -93,7 +109,7 @@ public sealed class EnqueueTests : IAsyncDisposable
         await FailOneEnqueueAsync(cancelled);
 
         Assert.Throws<InvalidOperationException>(
-            () => { _ = _transaction.EnqueueAsync(Balances, key: null, payload: "{}", cancellationToken: Cancelled); });
+            () => { _ = _transaction.EnqueueAsync(Balances, key: null, payload: "{}", delay: TooLong, cancellationToken: Cancelled); });
 
         Assert.Single(_store.EnqueueCalls);
     }
@@ -104,7 +120,20 @@ public sealed class EnqueueTests : IAsyncDisposable
         _dbTransaction.Rollback();
 
         Assert.Throws<InvalidOperationException>(
-            () => { _ = _transaction.EnqueueAsync(Balances, key: null, payload: "{}", cancellationToken: Cancelled); });
+            () => { _ = _transaction.EnqueueAsync(Balances, key: null, payload: "{}", delay: TooLong, cancellationToken: Cancelled); });
+
+        Assert.Empty(_store.EnqueueCalls);
+    }
+
+    // Npgsql keeps the connection of an ended transaction, and may recycle the transaction object for a transaction of
+    // another connection.
+    [Fact]
+    public void An_enqueue_in_a_transaction_recycled_for_another_connection_is_refused_before_the_arguments_are_checked()
+    {
+        _dbTransaction.Recycle(new FakeDbConnection());
+
+        Assert.Throws<InvalidOperationException>(
+            () => { _ = _transaction.EnqueueAsync(Balances, key: null, payload: "{}", delay: TooLong, cancellationToken: Cancelled); });
 
         Assert.Empty(_store.EnqueueCalls);
     }
@@ -114,7 +143,7 @@ public sealed class EnqueueTests : IAsyncDisposable
     {
         Assert.Throws<ArgumentException>(
             "key",
-            () => { _ = _transaction.EnqueueAsync(Balances, key: null, scope: "", payload: "{}", cancellationToken: Cancelled); });
+            () => { _ = _transaction.EnqueueAsync(Balances, key: null, scope: "", payload: "{}", delay: TooLong, cancellationToken: Cancelled); });
 
         Assert.Empty(_store.EnqueueCalls);
     }
@@ -124,8 +153,23 @@ public sealed class EnqueueTests : IAsyncDisposable
     {
         Assert.Throws<ArgumentException>(
             "payload",
-            () => { _ = _transaction.EnqueueAsync(Balances, key: "", scope: "", payload: "{}", cancellationToken: Cancelled); });
+            () => { _ = _transaction.EnqueueAsync(Balances, key: "", scope: "", payload: "{}", delay: TooLong, cancellationToken: Cancelled); });
 
+        Assert.Empty(_store.EnqueueCalls);
+    }
+
+    [Theory]
+    [InlineData(WorkShapeEnum.Log)]
+    [InlineData(WorkShapeEnum.Run)]
+    public void A_log_or_run_item_without_a_payload_is_refused_with_a_message_that_names_the_empty_payload(WorkShapeEnum shape)
+    {
+        var queue = new WorkQueue("events", shape);
+
+        ArgumentException refused = Assert.Throws<ArgumentException>(
+            "payload",
+            () => { _ = _transaction.EnqueueAsync(queue, key: "", scope: "", payload: null, delay: TooLong, cancellationToken: Cancelled); });
+
+        Assert.Contains("\"\"", refused.Message, StringComparison.Ordinal);
         Assert.Empty(_store.EnqueueCalls);
     }
 
@@ -135,7 +179,7 @@ public sealed class EnqueueTests : IAsyncDisposable
     {
         Assert.Throws<ArgumentException>(
             "key",
-            () => { _ = _transaction.EnqueueAsync(Mail, key: key, scope: "", payload: "\0", cancellationToken: Cancelled); });
+            () => { _ = _transaction.EnqueueAsync(Mail, key: key, scope: "", payload: "\0", delay: TooLong, cancellationToken: Cancelled); });
 
         Assert.Empty(_store.EnqueueCalls);
     }
@@ -146,7 +190,7 @@ public sealed class EnqueueTests : IAsyncDisposable
     {
         Assert.Throws<ArgumentException>(
             "scope",
-            () => { _ = _transaction.EnqueueAsync(Imports, scope: scope, payload: "\0", cancellationToken: Cancelled); });
+            () => { _ = _transaction.EnqueueAsync(Imports, scope: scope, payload: "\0", delay: TooLong, cancellationToken: Cancelled); });
 
         Assert.Empty(_store.EnqueueCalls);
     }
@@ -156,7 +200,7 @@ public sealed class EnqueueTests : IAsyncDisposable
     {
         Assert.Throws<ArgumentException>(
             "scope",
-            () => { _ = _transaction.EnqueueAsync(Mail, scope: "customer-7", payload: "\0", cancellationToken: Cancelled); });
+            () => { _ = _transaction.EnqueueAsync(Mail, scope: "customer-7", payload: "\0", delay: TooLong, cancellationToken: Cancelled); });
 
         Assert.Empty(_store.EnqueueCalls);
     }
@@ -167,7 +211,18 @@ public sealed class EnqueueTests : IAsyncDisposable
     {
         Assert.Throws<ArgumentException>(
             "payload",
-            () => { _ = _transaction.EnqueueAsync(Mail, payload: payload, cancellationToken: Cancelled); });
+            () => { _ = _transaction.EnqueueAsync(Mail, payload: payload, delay: TooLong, cancellationToken: Cancelled); });
+
+        Assert.Empty(_store.EnqueueCalls);
+    }
+
+    [Theory]
+    [MemberData(nameof(DelaysOutOfRange))]
+    public void A_delay_that_is_negative_or_above_3650_days_is_refused(TimeSpan delay)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(
+            "delay",
+            () => { _ = _transaction.EnqueueAsync(Balances, key: "invoice-7", delay: delay, cancellationToken: Cancelled); });
 
         Assert.Empty(_store.EnqueueCalls);
     }
@@ -186,7 +241,7 @@ public sealed class EnqueueTests : IAsyncDisposable
     public async Task Valid_arguments_reach_the_store_unchanged_and_its_result_is_returned()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-        var dueAt = new DateTimeOffset(2026, 11, 27, 9, 30, 0, TimeSpan.FromHours(1));
+        TimeSpan delay = TimeSpan.FromMinutes(5);
         var stored = new WorkEnqueueResult(WorkEnqueueStatusEnum.Coalesced, 42);
         _store.EnqueueResult = Task.FromResult(stored);
 
@@ -195,7 +250,7 @@ public sealed class EnqueueTests : IAsyncDisposable
             key: "import-7",
             scope: "customer-7",
             payload: "{\"file\":\"7.csv\"}",
-            dueAt: dueAt,
+            delay: delay,
             cancellationToken: cancellationToken);
 
         Assert.Equal(stored, result);
@@ -205,8 +260,7 @@ public sealed class EnqueueTests : IAsyncDisposable
         Assert.Equal("import-7", call.Key);
         Assert.Equal("customer-7", call.Scope);
         Assert.Equal("{\"file\":\"7.csv\"}", call.Payload);
-        Assert.Equal(dueAt, call.DueAt);
-        Assert.Equal(dueAt.Offset, call.DueAt!.Value.Offset);
+        Assert.Equal(delay, call.Delay);
         Assert.Equal(cancellationToken, call.CancellationToken);
     }
 
@@ -219,7 +273,7 @@ public sealed class EnqueueTests : IAsyncDisposable
         Assert.Equal("invoice-7", call.Key);
         Assert.Null(call.Scope);
         Assert.Null(call.Payload);
-        Assert.Null(call.DueAt);
+        Assert.Null(call.Delay);
     }
 
     [Fact]
@@ -235,7 +289,7 @@ public sealed class EnqueueTests : IAsyncDisposable
     [MemberData(nameof(GoodKeys))]
     public async Task A_key_or_a_scope_that_fits_the_rule_reaches_the_store(string value)
     {
-        await _transaction.EnqueueAsync(Imports, key: value, scope: value, cancellationToken: TestContext.Current.CancellationToken);
+        await _transaction.EnqueueAsync(Imports, key: value, scope: value, payload: "", cancellationToken: TestContext.Current.CancellationToken);
 
         EnqueueCall call = Assert.Single(_store.EnqueueCalls);
         Assert.Equal(value, call.Key);
@@ -250,6 +304,16 @@ public sealed class EnqueueTests : IAsyncDisposable
 
         EnqueueCall call = Assert.Single(_store.EnqueueCalls);
         Assert.Equal(payload, call.Payload);
+    }
+
+    [Theory]
+    [MemberData(nameof(DelaysInRange))]
+    public async Task A_delay_of_zero_to_3650_days_reaches_the_store(TimeSpan delay)
+    {
+        await _transaction.EnqueueAsync(Balances, key: "invoice-7", delay: delay, cancellationToken: TestContext.Current.CancellationToken);
+
+        EnqueueCall call = Assert.Single(_store.EnqueueCalls);
+        Assert.Equal(delay, call.Delay);
     }
 
     [Fact]

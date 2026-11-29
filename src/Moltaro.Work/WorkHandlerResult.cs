@@ -1,0 +1,87 @@
+namespace Moltaro.Work;
+
+/// <summary>
+/// What a handler reports about the attempt it ran: the item is completed, retried, or given up, with a reason.
+/// </summary>
+/// <remarks>
+/// <para>
+/// A handler returns <see cref="Completed"/>, <see cref="Retry"/> or <see cref="GiveUp"/>. An exception it throws is
+/// a failure, and so is a <see langword="null"/> result. <see cref="Kind"/> and <see cref="Reason"/> are there so that
+/// an application can test its own handlers.
+/// </para>
+/// <para>
+/// A reason is kept with the item, so that a dead item and the history of a run say why. It is not empty and contains
+/// no U+0000 and no unpaired surrogate, the rule of a payload, so that every provider stores it. A reason longer than
+/// 4000 characters is kept whole here: the worker cuts it to 4000 when it writes it, never inside a surrogate pair, as
+/// it cuts the text of an exception.
+/// </para>
+/// <para>
+/// A result does not change after it was created, and every member may be called from any thread at any time.
+/// </para>
+/// </remarks>
+public sealed class WorkHandlerResult
+{
+    private WorkHandlerResult(WorkHandlerResultEnum kind, string? reason)
+    {
+        Kind = kind;
+        Reason = reason;
+    }
+
+    /// <summary>
+    /// The work of the item is done: the worker completes the item, as the queue's <see cref="WorkShapeEnum"/> says for
+    /// a success. One shared instance.
+    /// </summary>
+    public static WorkHandlerResult Completed { get; } = new(WorkHandlerResultEnum.Completed, reason: null);
+
+    /// <summary>
+    /// Whether the handler completed the item, asks for a retry or gives the item up.
+    /// </summary>
+    public WorkHandlerResultEnum Kind { get; }
+
+    /// <summary>
+    /// The reason of a retry or a give-up, as the handler gave it; <see langword="null"/> for <see cref="Completed"/>
+    /// and for a <see cref="Retry"/> without a reason.
+    /// </summary>
+    public string? Reason { get; }
+
+    /// <summary>
+    /// Asks for another attempt. As a failure does, the attempt counts: the item is due again after the queue's
+    /// backoff, or dead once the queue's attempt limit is reached, with the reason.
+    /// </summary>
+    /// <param name="reason">
+    /// The reason kept with the item; <see langword="null"/> keeps a fixed sentence saying that the handler asked for a
+    /// retry. The rule of the remarks of <see cref="WorkHandlerResult"/> applies.
+    /// </param>
+    /// <returns>A new result whose <see cref="Kind"/> is <see cref="WorkHandlerResultEnum.Retry"/>.</returns>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="reason"/> is empty, or contains U+0000 or an unpaired surrogate.
+    /// </exception>
+    public static WorkHandlerResult Retry(string? reason = null)
+    {
+        if (reason is not null)
+        {
+            WorkChecks.CheckReason(reason, nameof(reason));
+        }
+
+        return new WorkHandlerResult(WorkHandlerResultEnum.Retry, reason);
+    }
+
+    /// <summary>
+    /// Gives the item up: it is dead at once, with the reason, whatever attempts are left. A requeue puts it back.
+    /// </summary>
+    /// <param name="reason">
+    /// The reason kept with the item, by the rule of the remarks of <see cref="WorkHandlerResult"/>.
+    /// </param>
+    /// <returns>A new result whose <see cref="Kind"/> is <see cref="WorkHandlerResultEnum.GiveUp"/>.</returns>
+    /// <exception cref="ArgumentNullException"><paramref name="reason"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// <paramref name="reason"/> is empty, or contains U+0000 or an unpaired surrogate.
+    /// </exception>
+    public static WorkHandlerResult GiveUp(string reason)
+    {
+        ArgumentNullException.ThrowIfNull(reason);
+        WorkChecks.CheckReason(reason, nameof(reason));
+
+        return new WorkHandlerResult(WorkHandlerResultEnum.GiveUp, reason);
+    }
+}

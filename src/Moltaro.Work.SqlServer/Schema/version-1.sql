@@ -1,6 +1,7 @@
 -- Moltaro.Work schema version 1, SQL Server 2019 or later. Needs READ_COMMITTED_SNAPSHOT ON.
 -- The meaning of every table and column is in docs/storage.md. The tables are created in the connection's default
--- schema; the application applies this script once, with its own migration tool.
+-- schema; the store applies this script where it is missing, or the application applies it once, with its own
+-- migration tool.
 
 -- The SET options of filtered indexes, which every session that changes the tables needs. The script sets them itself,
 -- because sqlcmd leaves QUOTED_IDENTIFIER OFF.
@@ -45,7 +46,8 @@ CREATE UNIQUE INDEX moltaro_work_item_active_key ON moltaro_work_item (queue, ac
     WHERE active_key IS NOT NULL;
 CREATE INDEX moltaro_work_item_waiting ON moltaro_work_item (queue, due_at, id) WHERE state = 1;
 CREATE INDEX moltaro_work_item_held ON moltaro_work_item (queue, lease_until) WHERE state = 2;
-CREATE INDEX moltaro_work_item_ended ON moltaro_work_item (queue, finished_at) WHERE state IN (3, 4);
+-- The finished and the dead items each have a range of their own, under the retention of their state.
+CREATE INDEX moltaro_work_item_ended ON moltaro_work_item (queue, state, finished_at) WHERE state IN (3, 4);
 
 -- A large claim or delete locks its rows, never the whole table with every queue.
 ALTER TABLE moltaro_work_item SET (LOCK_ESCALATION = DISABLE);

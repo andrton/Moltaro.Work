@@ -28,9 +28,6 @@ internal static class EnqueueInTransaction
 
         await using var signals = new SignalHost(signalOptions);
 
-        // The queue is declared once, as in 01.
-        var invoiceTotals = new WorkQueue("invoice-totals", WorkShapeEnum.Coalescing);
-
         try
         {
             // Once at the start of the application: the tables of Moltaro.Work are created where they are missing, and
@@ -60,7 +57,7 @@ internal static class EnqueueInTransaction
             // The key names the invoice: however many lines change before a worker takes it, it is one item.
             WorkTransaction work = client.Join(transaction);
             WorkEnqueueResult enqueued = await work.EnqueueAsync(
-                invoiceTotals,
+                Queues.InvoiceTotals,
                 key: "invoice-42",
                 cancellationToken: cancellationToken);
 

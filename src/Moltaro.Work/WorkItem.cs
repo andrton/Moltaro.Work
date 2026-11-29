@@ -16,7 +16,10 @@ public sealed class WorkItem
     /// <param name="id">The id the database assigned to the item; at least 1.</param>
     /// <param name="key">The key of the item, or <see langword="null"/>.</param>
     /// <param name="scope">The scope of the item, or <see langword="null"/>.</param>
-    /// <param name="payload">The payload of the item, or <see langword="null"/>.</param>
+    /// <param name="payload">
+    /// The payload of a log or run item, never <see langword="null"/> for one: an item without data has <c>""</c>.
+    /// <see langword="null"/> for a coalescing item.
+    /// </param>
     /// <param name="attempt">The number of this attempt; at least 1.</param>
     /// <remarks>
     /// Nothing else is checked, because a provider creates it from a row that the enqueue checked.
@@ -59,8 +62,8 @@ public sealed class WorkItem
     public string? Scope { get; }
 
     /// <summary>
-    /// The payload of a log or run item, as the application enqueued it; <see langword="null"/> for a coalescing item
-    /// and for an item enqueued without one.
+    /// The payload of a log or run item, as the application enqueued it, never <see langword="null"/> for one: an item
+    /// without data has <c>""</c>. Always <see langword="null"/> for a coalescing item.
     /// </summary>
     public string? Payload { get; }
 

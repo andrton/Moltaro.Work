@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 196" width="840" height="196" role="img" aria-labelledby="run-title run-desc">
   <title id="run-title">Run: kept with its outcome</title>
-  <desc id="run-desc">The optional key nightly-import. An enqueue creates an item, which waits and then runs. A second enqueue with the same key while the item is active adds nothing. After success the item is kept with its outcome, completed, enqueued 10:00, finished 10:03, for the queue's retention.</desc>
+  <desc id="run-desc">The optional key nightly-import. An enqueue creates an item, which waits and then runs. A second enqueue with the same key while the item is active adds nothing. After success the item is kept with its outcome, completed, enqueued 10:00, finished 10:03, for the queue's finished retention.</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; font-size: 16px; fill: #f0f6fc; }
     .h { font-size: 20px; font-weight: 600; }
@@ -38,5 +38,5 @@
   <text class="rt c" x="323" y="141">run</text>
   <rect class="card" x="440" y="114" width="398" height="44" rx="8"/>
   <text class="c" x="639" y="141"><tspan class="ok">completed</tspan> · enqueued 10:00 · finished 10:03</text>
-  <text class="m c" x="639" y="182">after success: kept for the queue's retention</text>
+  <text class="m c" x="639" y="182">after success: kept for the finished retention</text>
 </svg>

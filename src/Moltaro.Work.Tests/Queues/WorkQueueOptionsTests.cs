@@ -115,24 +115,46 @@ public sealed class WorkQueueOptionsTests
 
     [Theory]
     [MemberData(nameof(TimesOutOfRange))]
-    public void A_retention_out_of_range_is_refused(TimeSpan retention)
+    public void A_finished_retention_out_of_range_is_refused(TimeSpan retention)
     {
-        var options = new WorkQueueOptions { Retention = retention };
+        var options = new WorkQueueOptions { FinishedRetention = retention };
 
         Assert.Throws<ArgumentOutOfRangeException>(
-            nameof(WorkQueueOptions.Retention),
+            nameof(WorkQueueOptions.FinishedRetention),
             () => new WorkQueue("mail", WorkShapeEnum.Log, options));
     }
 
     [Theory]
     [MemberData(nameof(TimesInRange))]
-    public void A_retention_in_range_is_kept(TimeSpan retention)
+    public void A_finished_retention_in_range_is_kept(TimeSpan retention)
     {
-        var options = new WorkQueueOptions { Retention = retention };
+        var options = new WorkQueueOptions { FinishedRetention = retention };
 
         var queue = new WorkQueue("mail", WorkShapeEnum.Log, options);
 
-        Assert.Equal(retention, queue.Retention);
+        Assert.Equal(retention, queue.FinishedRetention);
+    }
+
+    [Theory]
+    [MemberData(nameof(TimesOutOfRange))]
+    public void A_dead_retention_out_of_range_is_refused(TimeSpan retention)
+    {
+        var options = new WorkQueueOptions { DeadRetention = retention };
+
+        Assert.Throws<ArgumentOutOfRangeException>(
+            nameof(WorkQueueOptions.DeadRetention),
+            () => new WorkQueue("mail", WorkShapeEnum.Log, options));
+    }
+
+    [Theory]
+    [MemberData(nameof(TimesInRange))]
+    public void A_dead_retention_in_range_is_kept(TimeSpan retention)
+    {
+        var options = new WorkQueueOptions { DeadRetention = retention };
+
+        var queue = new WorkQueue("mail", WorkShapeEnum.Log, options);
+
+        Assert.Equal(retention, queue.DeadRetention);
     }
 
     [Theory]
@@ -153,7 +175,8 @@ public sealed class WorkQueueOptionsTests
         Assert.Equal(10, queue.AttemptLimit);
         Assert.Equal(TimeSpan.FromSeconds(10), queue.RetryDelay);
         Assert.Equal(TimeSpan.FromHours(1), queue.MaxRetryDelay);
-        Assert.Equal(TimeSpan.FromDays(7), queue.Retention);
+        Assert.Equal(TimeSpan.FromDays(7), queue.FinishedRetention);
+        Assert.Equal(TimeSpan.FromDays(30), queue.DeadRetention);
         Assert.False(queue.Scoped);
     }
 
@@ -165,7 +188,8 @@ public sealed class WorkQueueOptionsTests
             AttemptLimit = 3,
             RetryDelay = TimeSpan.FromSeconds(1),
             MaxRetryDelay = TimeSpan.FromMinutes(1),
-            Retention = TimeSpan.FromDays(1),
+            FinishedRetention = TimeSpan.FromDays(1),
+            DeadRetention = TimeSpan.FromDays(3),
             Scoped = true,
         };
         var queue = new WorkQueue("mail", WorkShapeEnum.Log, options);
@@ -173,13 +197,15 @@ public sealed class WorkQueueOptionsTests
         options.AttemptLimit = 5;
         options.RetryDelay = TimeSpan.FromSeconds(2);
         options.MaxRetryDelay = TimeSpan.FromMinutes(2);
-        options.Retention = TimeSpan.FromDays(2);
+        options.FinishedRetention = TimeSpan.FromDays(2);
+        options.DeadRetention = TimeSpan.FromDays(4);
         options.Scoped = false;
 
         Assert.Equal(3, queue.AttemptLimit);
         Assert.Equal(TimeSpan.FromSeconds(1), queue.RetryDelay);
         Assert.Equal(TimeSpan.FromMinutes(1), queue.MaxRetryDelay);
-        Assert.Equal(TimeSpan.FromDays(1), queue.Retention);
+        Assert.Equal(TimeSpan.FromDays(1), queue.FinishedRetention);
+        Assert.Equal(TimeSpan.FromDays(3), queue.DeadRetention);
         Assert.True(queue.Scoped);
     }
 }

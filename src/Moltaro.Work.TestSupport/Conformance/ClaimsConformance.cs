@@ -1,8 +1,10 @@
+using System.Data.Common;
+
 namespace Moltaro.Work.TestSupport.Conformance;
 
-// Claims, leases and fences (rules 1, 4, 5, 6 and 9 of concept section 3): a committed item is claimable, a claim is
-// exclusive, a heartbeat keeps a lease, an ended lease makes the item claimable again as another attempt, and only the
-// current holder writes.
+// Claims, leases and fences (rules 1, 4, 5, 6 and 9 of concept section 3): a committed item is claimable, one enqueued
+// with a delay once the database's clock passed it, a claim is exclusive, a heartbeat keeps a lease, an ended lease
+// makes the item claimable again as another attempt, and only the current holder writes.
 public abstract class ClaimsConformance
 {
     private readonly ConformanceDatabase _database;
@@ -26,6 +28,29 @@ public abstract class ClaimsConformance
         Assert.Equal(queue.Name, claim.Item.Queue.Name);
         Assert.Equal("invoice-7", claim.Item.Key);
         Assert.Equal(1, claim.Item.Attempt);
+    }
+
+    // The delay is counted from the database's now, so only a move of the database's clock makes the item due.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task An_item_enqueued_with_a_delay_is_claimed_only_once_the_database_clock_passed_it()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+
+        await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
+        {
+            await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+            await store.EnqueueAsync(transaction, queue, "invoice-7", null, null, TimeSpan.FromSeconds(30), cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        Assert.Empty(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
+
+        await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(30), cancellationToken);
+
+        Assert.Single(await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken));
     }
 
     // Each claimer has a store of its own, as the workers of several processes do, and claims until it finds nothing.

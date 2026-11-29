@@ -8,7 +8,8 @@ dead items, clean up by retention, wake at once with
 ## Status
 
 Contract stage. The [concept](docs/concept.md) is agreed. The core package `Moltaro.Work`
-exists as its public contract, documented: its types check their arguments and options,
+exists as its public contract, documented: its types check their arguments and options, the
+factories of `WorkHandlerResult` check their reason and return their result,
 `WorkClient.Join` and `WorkTransaction.EnqueueAsync` hand a checked enqueue to the provider,
 and every other entry point throws `NotSupportedException`. The providers
 `Moltaro.Work.PostgreSql`, `Moltaro.Work.SqlServer` and `Moltaro.Work.MySql` exist as their
@@ -28,7 +29,8 @@ deliver, records to recompute. With this library it declares a queue, enqueues i
 same transaction as the write that creates them, and writes a handler. The library does the
 rest:
 
-- an item exists if and only if the business write commits;
+- an item exists if and only if the business write commits: the application joins its ADO.NET
+  `DbTransaction`, and an ambient `TransactionScope` is not supported;
 - items come in [three shapes](#the-three-shapes):
   - coalescing: one item per key, however often it is enqueued;
   - log: every item counts;
@@ -67,10 +69,11 @@ while the item waits leave that one item. Changes made while it runs add one mor
 one per change. So the changes made during one run cost one more run, however many they
 are, and the last run reads the latest state.
 
-An enqueue that names no due time is due at once, and a worker starts on it right away. An
-application that wants a burst collected names a due time, for example a second ahead:
-every enqueue within that second then finds the item waiting, and the run starts once, on
-the latest state.
+An enqueue without a delay is due at once, and a worker starts on it right away. An
+application that wants a burst collected names a delay, for example a second: every enqueue
+within that second then finds the item waiting, and the run starts once, a second after the
+first enqueue, on the latest state. The delay is counted from the database's now, on the
+database's clock.
 
 - **An enqueue while the item waits** adds nothing, and the item's due time becomes the
   earlier of the two. The exception is an item that waits for a retry: it keeps its due
@@ -84,9 +87,10 @@ the latest state.
 
 ### Log: "here is an event, handle each one"
 
-A log queue holds one item per enqueue, with a payload that the application serializes.
-For example: "send the confirmation mail of order 17", "notify the webhook of order 18".
-Every event must be handled, so every event becomes its own item.
+A log queue holds one item per enqueue, with a payload that the application serializes;
+an enqueue always gives one, `""` for an item without data. For example: "send the
+confirmation mail of order 17", "notify the webhook of order 18". Every event must be
+handled, so every event becomes its own item.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/log-dark.svg">
@@ -94,25 +98,28 @@ Every event must be handled, so every event becomes its own item.
 </picture>
 
 - **After success** the item is deleted.
-- **An optional key** guards against duplicates: while an item with that key is active,
-  waiting or running, an enqueue with the same key adds nothing. A business transaction
-  that is retried while its first mail still waits then adds no second mail.
+- **An optional key** keeps a second item out while the first is active: while an item with
+  that key waits or runs, an enqueue with the same key adds nothing and reports `KeyActive`.
+  A business transaction that is retried while its first mail still waits then adds no
+  second mail. Afterwards the key is free: once the mail was sent, the same key adds a new
+  item. A mail that must go out at most once, ever, needs the application's own unique row,
+  written in the same transaction.
 
 ### Run: "an operation whose history matters"
 
 A run queue holds, like a log, one item per enqueue, with a payload. The difference is what
 remains: after success a run is kept, with its status, attempts, times and last error, for
-the queue's retention, so that an application can show its history. For example: "import
+the queue's finished retention, so that an application can show its history. For example: "import
 of file X: enqueued 10:00, 2 attempts, finished 10:03".
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/run-dark.svg">
-  <img alt="Run with the optional key nightly-import: an enqueue creates an item, which waits and then runs; a second enqueue with the same key while the item is active adds nothing; after success the item is kept with its outcome, completed, enqueued 10:00, finished 10:03, for the queue's retention." src="docs/images/run-light.svg">
+  <img alt="Run with the optional key nightly-import: an enqueue creates an item, which waits and then runs; a second enqueue with the same key while the item is active adds nothing; after success the item is kept with its outcome, completed, enqueued 10:00, finished 10:03, for the queue's finished retention." src="docs/images/run-light.svg">
 </picture>
 
 - **An optional key** keeps two runs with that key from being active at once. With the key
-  `nightly-import`, an enqueue of a second import adds nothing while one waits or runs;
-  once that run ends, the key is free again.
+  `nightly-import`, an enqueue of a second import adds nothing and reports `KeyActive` while
+  one waits or runs; once that run ends, the key is free again.
 
 ### Side by side
 
@@ -122,7 +129,7 @@ of file X: enqueued 10:00, 2 attempts, finished 10:03".
 | **Payload** | None; the handler reads the current state | Yes | Yes |
 | **A second enqueue while the first waits** | Adds nothing; the due time becomes the earlier of the two, unless it waits for a retry | A new item; with a key, nothing | A new item; with a key, nothing |
 | **An enqueue while the handler runs** | One mark: one more run after this one, not one per enqueue | A new item; with a key, nothing | A new item; with a key, nothing |
-| **After success** | Deleted, unless marked to run once more | Deleted | Kept with its outcome for the queue's retention |
+| **After success** | Deleted, unless marked to run once more | Deleted | Kept with its outcome for the queue's finished retention |
 
 ### Which one to choose
 
@@ -130,6 +137,114 @@ of file X: enqueued 10:00, 2 attempts, finished 10:03".
   **coalescing**.
 - When every event must be handled and no history is needed: **log**.
 - When someone needs to see what ran and how it ended: **run**.
+
+## Quick start
+
+The code below is taken from sample 04 of `src/Moltaro.Work.Samples`, shortened: an
+application in a .NET generic host, here on PostgreSQL. It compiles against the contract
+and runs once the library is implemented, as "Status" says.
+
+Declare each queue once, as a static field that the code that enqueues and the worker share:
+
+```csharp
+internal static class Queues
+{
+    // One item per price list, however often its prices change; the handler reads the list's current prices.
+    public static readonly WorkQueue PriceLists = new("price-lists", WorkShapeEnum.Coalescing);
+}
+```
+
+Write the handler of its items. It may run more than once for an item, so it is idempotent;
+besides `Completed` it can return `WorkHandlerResult.Retry(reason)` or
+`WorkHandlerResult.GiveUp(reason)`:
+
+```csharp
+internal sealed class PriceListHandler : IWorkHandler
+{
+    public Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken)
+    {
+        Console.WriteLine($"Recomputing {item.Key}, attempt {item.Attempt}.");
+
+        return Task.FromResult(WorkHandlerResult.Completed);
+    }
+}
+```
+
+Register the signal host of the process, the store and its client, and a worker, and apply
+the schema before the host runs:
+
+```csharp
+HostApplicationBuilder builder = Host.CreateApplicationBuilder();
+
+// The signal host first, so that its port is bound before the worker starts.
+builder.Services.AddSignalHost(options =>
+{
+    options.ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0);
+    options.Token = RandomNumberGenerator.GetHexString(32);
+});
+
+// The application's data source, which the container creates and disposes, and the store over it.
+builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
+builder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
+
+// One worker of the queue, with two handlers at once; each item gets a scope and a handler of its own.
+builder.Services.AddWorkWorker<PriceListHandler>(Queues.PriceLists, options => options.Lanes = 2);
+
+using IHost app = builder.Build();
+
+// The schema of Moltaro.Work, applied where it is missing through the container's store, before the start
+// runs the worker.
+await app.Services.GetRequiredService<IWorkStore>().ApplySchemaAsync(cancellationToken);
+
+await app.StartAsync(cancellationToken);
+```
+
+Enqueue in the transaction of the business write, commit it, then wake the workers. The
+item exists if and only if the transaction commits. The application joins its ADO.NET
+`DbTransaction`; an ambient `TransactionScope` is not supported:
+
+```csharp
+WorkClient client = app.Services.GetRequiredService<WorkClient>();
+NpgsqlDataSource dataSource = app.Services.GetRequiredService<NpgsqlDataSource>();
+
+await using (NpgsqlConnection connection = await dataSource.OpenConnectionAsync(cancellationToken))
+await using (NpgsqlTransaction transaction = await connection.BeginTransactionAsync(cancellationToken))
+{
+    WorkTransaction work = client.Join(transaction);
+    WorkEnqueueResult enqueued = await work.EnqueueAsync(
+        Queues.PriceLists,
+        key: "price-list-3",
+        cancellationToken: cancellationToken);
+    await transaction.CommitAsync(cancellationToken);
+    await work.WakeAsync(cancellationToken);
+}
+```
+
+An application joins its transaction once, where it begins it, and passes the
+`WorkTransaction` along with the `DbTransaction` to the code that writes; sample 09 does so
+with an EF Core `DbContext` and its execution strategy.
+
+## Deployment
+
+The workers are woken through [Moltaro.Signals](https://github.com/andrton/Moltaro.Signals).
+One process of a deployment, usually the one that runs the workers, registers the signal
+host with `AddSignalHost`, at an address and port that the other processes can reach. Every
+other process registers `AddSignalClient` to that host, with the same token; a process that
+only enqueues registers `AddWork` and no worker. Sample 08 runs both in one run; the process
+that enqueues registers:
+
+```csharp
+webBuilder.Services.AddSignalClient(options =>
+{
+    options.HostEndPoint = hostEndPoint;
+    options.Token = token;
+});
+webBuilder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
+webBuilder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
+```
+
+Without a reachable signal host a wake reaches no worker. The workers still find the items,
+but only at their idle bound, `WorkWorkerOptions.IdleBound`, one minute by default.
 
 ## Packages
 

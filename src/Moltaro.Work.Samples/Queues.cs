@@ -1,0 +1,71 @@
+namespace Moltaro.Work.Samples;
+
+// Every queue of the samples, declared once, as an application declares its queues: a static field that the code that
+// enqueues and the worker that handles the items share, so that both use one name, one shape and one set of options.
+// The samples share one database across runs, so each sample has queue names of its own.
+internal static class Queues
+{
+    // 01 and 02: one item per invoice, however often its lines change; the handler reads the invoice itself.
+    public static readonly WorkQueue InvoiceTotals = new("invoice-totals", WorkShapeEnum.Coalescing);
+
+    // 01: one item per mail to send, with the mail as its payload; deleted once sent.
+    public static readonly WorkQueue MailOut = new(
+        "mail-out",
+        WorkShapeEnum.Log,
+        new WorkQueueOptions { AttemptLimit = 5, RetryDelay = TimeSpan.FromSeconds(30) });
+
+    // 01: one run per import, kept for a month once finished so that its history can be shown; one import per customer
+    // at a time.
+    public static readonly WorkQueue Imports = new(
+        "imports",
+        WorkShapeEnum.Run,
+        new WorkQueueOptions { FinishedRetention = TimeSpan.FromDays(30), Scoped = true });
+
+    // 03: one item per product, however often its stock changes; the handler reads the product's current stock.
+    public static readonly WorkQueue StockLevels = new("stock-levels", WorkShapeEnum.Coalescing);
+
+    // 04: one item per price list, however often its prices change; the handler reads the list's current prices.
+    public static readonly WorkQueue PriceLists = new("price-lists", WorkShapeEnum.Coalescing);
+
+    // 05: one item per invoice to export; a retry waits 200 milliseconds, then twice as long after each failure, up to a
+    // second.
+    public static readonly WorkQueue InvoiceExports = new(
+        "invoice-exports",
+        WorkShapeEnum.Coalescing,
+        new WorkQueueOptions { RetryDelay = TimeSpan.FromMilliseconds(200), MaxRetryDelay = TimeSpan.FromSeconds(1) });
+
+    // 05: one item per order whose state a partner's webhook receives, dead after three failed attempts.
+    public static readonly WorkQueue WebhookDeliveries = new(
+        "webhook-deliveries",
+        WorkShapeEnum.Coalescing,
+        new WorkQueueOptions
+        {
+            AttemptLimit = 3,
+            RetryDelay = TimeSpan.FromMilliseconds(200),
+            MaxRetryDelay = TimeSpan.FromSeconds(1),
+        });
+
+    // 06: every mail is its own item.
+    public static readonly WorkQueue OrderMails = new("order-mails", WorkShapeEnum.Log);
+
+    // 06: every import is a run whose history is shown for a month.
+    public static readonly WorkQueue NightlyImports = new(
+        "nightly-imports",
+        WorkShapeEnum.Run,
+        new WorkQueueOptions { FinishedRetention = TimeSpan.FromDays(30) });
+
+    // 07: one run per file a customer sends; the scope is the customer, so one import per customer runs at a time.
+    public static readonly WorkQueue CustomerImports = new(
+        "customer-imports",
+        WorkShapeEnum.Run,
+        new WorkQueueOptions { Scoped = true });
+
+    // 08: one item per order whose shipping label the worker service prints.
+    public static readonly WorkQueue ShippingLabels = new("shipping-labels", WorkShapeEnum.Coalescing);
+
+    // 09: one item per order whose totals are recomputed.
+    public static readonly WorkQueue OrderTotals = new("order-totals", WorkShapeEnum.Coalescing);
+
+    // 10: one item per report, which its handler schedules again after every run.
+    public static readonly WorkQueue DailyReports = new("daily-reports", WorkShapeEnum.Coalescing);
+}

@@ -9,7 +9,8 @@ namespace Moltaro.Work;
 /// lease ends.
 /// </param>
 /// <param name="UntilExpired">
-/// The time until the queue's next dead item or finished run outlives the retention: zero when one already has;
+/// The time until the queue's next finished run outlives its <see cref="WorkQueue.FinishedRetention"/>, or its next
+/// dead item its <see cref="WorkQueue.DeadRetention"/>, whichever comes first: zero when one already has;
 /// <see langword="null"/> when there is none.
 /// </param>
 /// <remarks>

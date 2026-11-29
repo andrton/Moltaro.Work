@@ -30,6 +30,17 @@ public sealed class WorkClientTests
     }
 
     [Fact]
+    public async Task Join_refuses_a_transaction_without_a_connection()
+    {
+        await using var signals = LoopbackSignalHost.Create();
+        var client = new WorkClient(new RecordingWorkStore(), signals);
+        var transaction = new FakeDbTransaction(new FakeDbConnection());
+        transaction.Commit();
+
+        Assert.Throws<ArgumentException>("transaction", () => client.Join(transaction));
+    }
+
+    [Fact]
     public async Task Join_returns_a_new_transaction_for_every_call_and_does_not_end_the_transaction()
     {
         await using var signals = LoopbackSignalHost.Create();

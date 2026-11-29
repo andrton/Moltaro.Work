@@ -105,7 +105,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         string? key,
         string? scope,
         string? payload,
-        DateTimeOffset? dueAt,
+        TimeSpan? delay,
         CancellationToken cancellationToken)
     {
         if (transaction.Connection is not NpgsqlConnection)

@@ -5,7 +5,7 @@ internal sealed class ThrowingHandler : IWorkHandler
 {
     public static readonly InvalidOperationException Failure = new("The balance is locked.");
 
-    public Task<WorkHandlerResultEnum> HandleAsync(WorkItem item, CancellationToken cancellationToken)
+    public Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken)
     {
         throw Failure;
     }

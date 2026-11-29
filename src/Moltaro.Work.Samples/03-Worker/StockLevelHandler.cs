@@ -9,12 +9,12 @@ internal sealed class StockLevelHandler : IWorkHandler
     // Completes with the first item the handler handled.
     public Task<WorkItem> Handled => _handled.Task;
 
-    public Task<WorkHandlerResultEnum> HandleAsync(WorkItem item, CancellationToken cancellationToken)
+    public Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken)
     {
         Console.WriteLine($"Recomputing the stock levels of {item.Key}, attempt {item.Attempt}.");
 
         _handled.TrySetResult(item);
 
-        return Task.FromResult(WorkHandlerResultEnum.Completed);
+        return Task.FromResult(WorkHandlerResult.Completed);
     }
 }

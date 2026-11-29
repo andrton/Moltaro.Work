@@ -72,15 +72,37 @@ public sealed class WorkClient
     /// </param>
     /// <returns>A new <see cref="WorkTransaction"/> over <paramref name="transaction"/>, returned at once.</returns>
     /// <remarks>
-    /// It neither reads nor changes the transaction. Each call returns a new object; an application joins a
-    /// transaction once and enqueues through that one object.
+    /// <para>
+    /// It reads the transaction's <see cref="DbTransaction.Connection"/> once and remembers it, so that an enqueue
+    /// after the transaction ended is refused, as <see cref="WorkTransaction.EnqueueAsync"/> says; it changes nothing.
+    /// Each call returns a new object.
+    /// </para>
+    /// <para>
+    /// An application joins a transaction once, where it begins the transaction, and passes the
+    /// <see cref="WorkTransaction"/> along with the <see cref="DbTransaction"/> to the code that writes and enqueues in
+    /// it; where it commits the transaction, it calls <see cref="WorkTransaction.WakeAsync"/>.
+    /// </para>
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="transaction"/> is <see langword="null"/>.</exception>
+    /// <exception cref="ArgumentException">
+    /// The <see cref="DbTransaction.Connection"/> of <paramref name="transaction"/> is <see langword="null"/>, because
+    /// the transaction has ended.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// <paramref name="transaction"/> was disposed, and its driver throws when its connection is read, as Npgsql does.
+    /// </exception>
     public WorkTransaction Join(DbTransaction transaction)
     {
         ArgumentNullException.ThrowIfNull(transaction);
 
-        return new WorkTransaction(Store, transaction);
+        DbConnection? connection = transaction.Connection;
+
+        if (connection is null)
+        {
+            throw new ArgumentException("The transaction has ended: it has no connection.", nameof(transaction));
+        }
+
+        return new WorkTransaction(Store, transaction, connection);
     }
 
     /// <summary>

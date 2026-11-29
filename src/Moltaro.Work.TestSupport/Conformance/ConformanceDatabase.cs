@@ -34,7 +34,8 @@ public abstract class ConformanceDatabase : IAsyncDisposable
         return new WorkQueue("conformance-" + Guid.NewGuid().ToString("N"), shape, options);
     }
 
-    // Enqueues an item in a transaction of its own and commits it, so that the item is waiting once this returns.
+    // Enqueues an item in a transaction of its own and commits it, so that the item is waiting once this returns. A log
+    // or run item carries the payload "{}", as every one carries a payload.
     public async Task<WorkEnqueueResult> EnqueueCommittedAsync(
         IWorkStore store,
         WorkQueue queue,
@@ -50,8 +51,8 @@ public abstract class ConformanceDatabase : IAsyncDisposable
             queue,
             key,
             scope,
-            payload: null,
-            dueAt: null,
+            payload: queue.Shape == WorkShapeEnum.Coalescing ? null : "{}",
+            delay: null,
             cancellationToken);
 
         await transaction.CommitAsync(cancellationToken);

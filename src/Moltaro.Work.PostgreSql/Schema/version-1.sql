@@ -1,6 +1,7 @@
 -- Moltaro.Work schema version 1, PostgreSQL 15 or later.
 -- The meaning of every table and column is in docs/storage.md. The tables are created in the connection's default
--- schema; the application applies this script once, with its own migration tool.
+-- schema; the store applies this script where it is missing, or the application applies it once, with its own
+-- migration tool.
 
 CREATE TABLE moltaro_work_schema (
     version integer NOT NULL,
@@ -38,7 +39,8 @@ CREATE UNIQUE INDEX moltaro_work_item_active_key ON moltaro_work_item (queue, ac
     WHERE active_key IS NOT NULL;
 CREATE INDEX moltaro_work_item_waiting ON moltaro_work_item (queue, due_at, id) WHERE state = 1;
 CREATE INDEX moltaro_work_item_held ON moltaro_work_item (queue, lease_until) WHERE state = 2;
-CREATE INDEX moltaro_work_item_ended ON moltaro_work_item (queue, finished_at) WHERE state IN (3, 4);
+-- The finished and the dead items each have a range of their own, under the retention of their state.
+CREATE INDEX moltaro_work_item_ended ON moltaro_work_item (queue, state, finished_at) WHERE state IN (3, 4);
 
 -- A row exists exactly while an item of its scope is held: its primary key is the scope rule.
 CREATE TABLE moltaro_work_scope (

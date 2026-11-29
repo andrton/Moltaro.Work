@@ -4,7 +4,7 @@ namespace Moltaro.Work.Hosting.Tests.Doubles;
 // application stops; it records that it ended before it returns.
 internal sealed class WaitingHandler(IServiceProvider services, HandledItems handled) : IWorkHandler
 {
-    public async Task<WorkHandlerResultEnum> HandleAsync(WorkItem item, CancellationToken cancellationToken)
+    public async Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken)
     {
         handled.Start(new HandledItem(item, services, cancellationToken));
 
@@ -17,6 +17,6 @@ internal sealed class WaitingHandler(IServiceProvider services, HandledItems han
             handled.End(item.Id);
         }
 
-        return WorkHandlerResultEnum.Completed;
+        return WorkHandlerResult.Completed;
     }
 }

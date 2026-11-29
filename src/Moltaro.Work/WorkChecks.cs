@@ -1,15 +1,15 @@
 namespace Moltaro.Work;
 
 // The rules that several public members share, so that each rule lives once. The schemas of the providers rely on the
-// rules of names, keys, scopes and payloads: their column lengths, their binary collations and their text without
-// U+0000. The queue and the worker share the checks of options. Each check reports the ParamName it is given.
+// rules of names, keys, scopes, payloads and reasons: their column lengths, their binary collations and their text
+// without U+0000. The queue and the worker share the checks of options. Each check reports the ParamName it is given.
 internal static class WorkChecks
 {
     private const int MaxQueueNameLength = 100;
 
     private const int MaxKeyLength = 200;
 
-    // The longest TimeSpan of a queue's options.
+    // The longest TimeSpan of a queue's options, and the longest delay of an enqueue.
     internal static readonly TimeSpan LongestQueueTime = TimeSpan.FromDays(3650);
 
     // The longest timer of TimeProvider: the most a TimeSpan of a worker's options may be.
@@ -43,12 +43,20 @@ internal static class WorkChecks
         }
     }
 
-    // U+0000 is refused because PostgreSQL cannot store it in text, an unpaired surrogate because UTF-8 cannot encode it.
     internal static void CheckPayload(string payload, string paramName)
     {
-        if (payload.Contains('\0') || HasUnpairedSurrogate(payload))
+        if (!IsStorableText(payload))
         {
             throw new ArgumentException("A payload contains no U+0000 and no unpaired surrogate.", paramName);
+        }
+    }
+
+    // A reason is stored as text, as a payload is; an empty one would say nothing about the item.
+    internal static void CheckReason(string reason, string paramName)
+    {
+        if (reason.Length == 0 || !IsStorableText(reason))
+        {
+            throw new ArgumentException("A reason is not empty and contains no U+0000 and no unpaired surrogate.", paramName);
         }
     }
 
@@ -67,6 +75,12 @@ internal static class WorkChecks
     private static bool IsQueueNameCharacter(char character)
     {
         return char.IsAsciiLetterOrDigit(character) || character is '_' or '-';
+    }
+
+    // U+0000 is refused because PostgreSQL cannot store it in text, an unpaired surrogate because UTF-8 cannot encode it.
+    private static bool IsStorableText(string value)
+    {
+        return !value.Contains('\0') && !HasUnpairedSurrogate(value);
     }
 
     private static bool HasUnpairedSurrogate(string value)

@@ -20,8 +20,9 @@ concurrently.
   its database below. Every other operation runs on a connection and in a transaction of the
   store's own, at the isolation the provider names.
 - **Time.** Every time is the database's. Due times, lease ends and retention are compared with the
-  database's clock; no operation takes an instant from the caller but the due time of an enqueue,
-  where `null`, or an instant the database's clock has passed, means its now.
+  database's clock, and no operation takes an instant from the caller. An enqueue takes a delay,
+  counted from the database's now, where `null` or zero means at once; "now plus the enqueue's delay"
+  below is the due time it asks for. A retry takes a delay too, the backoff of its attempt.
 - **The fence.** A fenced write — heartbeat, complete, retry, give up, release — applies only to an
   item that is held with the claim's fence: held, and its fence is the one the claim was given.
   Otherwise it writes nothing and reports the refusal: `false`, or the claim among those
@@ -34,23 +35,24 @@ What each operation does to an item, all times by the database's clock:
 
 | Operation | Applies to | Effect |
 | --- | --- | --- |
-| Enqueue | No row with that active key | A waiting row; `due_at` the later of the due time and now |
-| | Coalescing, waiting | `due_at` the earlier of the two, unless it waits for a retry (attempts above zero) |
-| | Coalescing, held | `again_due_at` the earlier of the two |
-| | Coalescing, dead | Waiting, `due_at` as a new one, `attempts` 0, the reason kept |
-| | Log or run, active key | Nothing; `Coalesced` |
+| Enqueue | No row with that active key | A waiting row; `due_at` now plus the enqueue's delay |
+| | Coalescing, waiting | `due_at` the earlier of `due_at` and now plus the enqueue's delay, unless it waits for a retry (attempts above zero) |
+| | Coalescing, held | `again_due_at` the earlier of `again_due_at` and now plus the enqueue's delay |
+| | Coalescing, dead | Waiting, `due_at` now plus the enqueue's delay, `attempts` 0, the reason kept |
+| | Log or run, active key | Nothing, and the payload is dropped; `KeyActive` |
 | Claim | Waiting with `due_at` reached, or held with `lease_until` reached | Held; `fence` and `attempts` plus one; `lease_until` now plus the lease; `claimed_at` now; at most one item per scope, with its scope row |
 | Heartbeat | Held, with the claim's fence | `lease_until` now plus the lease |
 | Complete | Held, with the claim's fence | Coalescing: deleted, or waiting at `again_due_at` with `attempts` 0; log: deleted; run: finished |
-| Retry | Held, with the claim's fence | Waiting at now plus the delay, with the reason |
+| Retry | Held, with the claim's fence | Waiting at now plus the retry's delay, the backoff, with the reason |
 | Give up | Held, with the claim's fence | Dead with the reason; a coalescing item with a mark is revived at once, as by an enqueue: waiting at `again_due_at`, `attempts` 0, the reason kept |
 | Release | Held, with the claim's fence | Waiting at now, with the attempts it had before the claim; a mark stays, as with a retry |
 | Requeue | Dead | Waiting at now, `attempts` 0, the reason kept |
-| Delete expired | Finished or dead, `finished_at` older than the retention | Deleted, at most the batch, oldest first |
+| Delete expired | Finished, `finished_at` older than the queue's finished retention; dead, `finished_at` older than its dead retention | Deleted, at most the batch, oldest first |
 
 A fenced write that ends a hold also deletes the item's scope row. A finished or dead log or run
-item gives up its `active_key`. An enqueue reports `Added` when an item became waiting that was
-neither waiting nor held, and `Coalesced` with the id of the item that absorbed it. A requeue
+item gives up its `active_key`, so its key is free again. An enqueue reports `Added` when an item
+became waiting that was neither waiting nor held, `Coalesced` with the id of the coalescing item that
+absorbed it, and `KeyActive` with the id of the active log or run item that has its key. A requeue
 reports `NotDead` when the queue has no dead item with that id, and `KeyActive` when a dead log or
 run item's key belongs to an active item.
 
@@ -64,7 +66,8 @@ applies the script with its own migration tool. It does not check the database's
 `CheckDatabaseAsync` checks the schema version and the settings the provider needs, and names in
 its `InvalidOperationException` what it found. `GetNextDueAsync` returns two durations from the
 database's now: until an item may be claimed, zero once a lease has ended and never the time until
-a lease ends, and until an item is expired.
+a lease ends, and until an item is expired, a finished run by the finished retention and a dead item
+by the dead retention.
 
 ## The schema, version 1
 
@@ -97,7 +100,8 @@ Its indexes serve one operation each: the unique index on `queue` and `active_ke
 `active_key` is set, for one item per key; the waiting items of a queue in the order of `due_at`
 and `id`, for claims;
 the held items of a queue by `lease_until`, for leases that ended; the finished and dead items of a
-queue by `finished_at`, for retention.
+queue by `state` and `finished_at`, for retention, so that the finished and the dead items each have a
+range of their own under the retention of their state.
 
 `moltaro_work_scope` has a row exactly while an item of a scope is held, with `queue`, `scope` and
 the held item's `item_id`. Its primary key on `queue` and `scope` is the scope rule, kept without
@@ -119,8 +123,9 @@ Rules every provider keeps:
 - **Limits that the schema fixes.** A queue name is at most 100 characters, a key and a scope at
   most 200, as their columns fix; the core refuses a longer one. A reason is at most 4000
   characters, as SQL Server's `nvarchar(4000)` fixes it, while PostgreSQL's and MySQL's `reason` is
-  `text`: the worker is to cut a longer reason to that length, never inside a surrogate pair,
-  which is planned and not implemented yet. These limits change only with the schema's version.
+  `text`: the worker is to cut a longer reason, the text of an exception or a handler's own, to that
+  length, never inside a surrogate pair, which is planned and not implemented yet. These limits
+  change only with the schema's version.
 
 ## Reading the tables
 
@@ -184,7 +189,7 @@ CREATE UNIQUE INDEX moltaro_work_item_active_key ON moltaro_work_item (queue, ac
     WHERE active_key IS NOT NULL;
 CREATE INDEX moltaro_work_item_waiting ON moltaro_work_item (queue, due_at, id) WHERE state = 1;
 CREATE INDEX moltaro_work_item_held ON moltaro_work_item (queue, lease_until) WHERE state = 2;
-CREATE INDEX moltaro_work_item_ended ON moltaro_work_item (queue, finished_at) WHERE state IN (3, 4);
+CREATE INDEX moltaro_work_item_ended ON moltaro_work_item (queue, state, finished_at) WHERE state IN (3, 4);
 
 CREATE TABLE moltaro_work_scope (
     queue   varchar(100) COLLATE "C" NOT NULL,
@@ -268,7 +273,7 @@ CREATE UNIQUE INDEX moltaro_work_item_active_key ON moltaro_work_item (queue, ac
     WHERE active_key IS NOT NULL;
 CREATE INDEX moltaro_work_item_waiting ON moltaro_work_item (queue, due_at, id) WHERE state = 1;
 CREATE INDEX moltaro_work_item_held ON moltaro_work_item (queue, lease_until) WHERE state = 2;
-CREATE INDEX moltaro_work_item_ended ON moltaro_work_item (queue, finished_at) WHERE state IN (3, 4);
+CREATE INDEX moltaro_work_item_ended ON moltaro_work_item (queue, state, finished_at) WHERE state IN (3, 4);
 ALTER TABLE moltaro_work_item SET (LOCK_ESCALATION = DISABLE);
 
 CREATE TABLE moltaro_work_scope (
@@ -298,8 +303,11 @@ CREATE TABLE moltaro_work_scope (
   is on.
 
 MySQL has no partial index. A unique index over the nullable `active_key` admits any number of
-`NULL`, which gives the same one item per active key. The waiting and held indexes lead with
-`state`; the ended one needs none, because the checks set `finished_at` exactly for ended items.
+`NULL`, which gives the same one item per active key. The waiting, held and ended indexes begin
+with `queue` and then `state`, which the partial indexes of the other databases filter on or, for
+the ended one, have as their second column as well. Without a partial index the ended index holds
+every row, so it is updated on every change of an item's state, the price of a retention that reads
+a range of its own per state.
 `datetime(6)` keeps microseconds and holds UTC, because it has no time zone. The collations
 `ascii_bin` and `utf8mb4_0900_bin` compare bytes and code points, and `utf8mb4_0900_bin` does not
 pad:
@@ -337,7 +345,7 @@ CREATE TABLE moltaro_work_item (
     UNIQUE INDEX moltaro_work_item_active_key (queue, active_key),
     INDEX moltaro_work_item_waiting (queue, state, due_at, id),
     INDEX moltaro_work_item_held (queue, state, lease_until),
-    INDEX moltaro_work_item_ended (queue, finished_at)
+    INDEX moltaro_work_item_ended (queue, state, finished_at)
 ) ENGINE = InnoDB;
 
 CREATE TABLE moltaro_work_scope (
