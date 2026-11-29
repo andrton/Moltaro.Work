@@ -1,21 +1,33 @@
 using System.Data.Common;
 
-namespace Moltaro.Work.Hosting.Tests.Doubles;
+namespace Moltaro.Work.TestSupport.Doubles;
 
-// The provider of the hosting tests, which touches no database. It records the transactions of its enqueues and hands
-// out the claims a test gave it, each once; every fenced write succeeds, and nothing falls due later. With
-// ClaimException set, every claim fails with it, as a claim on an unreachable database does; with RefusesWrites set,
-// every fenced write is refused, as for a holder whose lease was reclaimed.
-internal sealed class HandOutWorkStore : IWorkStore
+// The provider of the tests that need no database: the tests of the worker in the core and of the hosting package. It
+// records the transactions of its enqueues and hands out the claims a test gave it, each once; every fenced write
+// succeeds, every heartbeat renews, and nothing falls due later. A test changes that with the properties below, each
+// standing for what a real database does: ClaimException, CompleteException and HeartbeatException make that operation
+// fail, as on an unreachable database; RefusesWrites refuses every fenced write, as for a holder whose lease was
+// reclaimed; HeartbeatSkipsLocked has every heartbeat neither renew nor refuse its claims, as when another transaction
+// locks their rows.
+public sealed class HandOutWorkStore : IWorkStore
 {
-    // Guards _claims and Enqueues, which the lanes of a worker and the test reach at once.
+    // Guards _claims and _enqueues, which the lanes of a worker and the test reach at once.
     private readonly Lock _lock = new();
 
     private readonly Queue<WorkClaim> _claims = new();
 
     private readonly List<DbTransaction> _enqueues = [];
 
+    // Changed only by Interlocked, from the lanes of a worker.
+    private int _completions;
+
     public Exception? ClaimException { get; set; }
+
+    public Exception? CompleteException { get; set; }
+
+    public Exception? HeartbeatException { get; set; }
+
+    public bool HeartbeatSkipsLocked { get; set; }
 
     public bool RefusesWrites { get; set; }
 
@@ -30,6 +42,9 @@ internal sealed class HandOutWorkStore : IWorkStore
             }
         }
     }
+
+    // The completions asked for so far, also those that failed or were refused.
+    public int Completions => Volatile.Read(ref _completions);
 
     // Gives the next claims an item of queue with id itemId, at its first attempt.
     public void HandOut(WorkQueue queue, long itemId)
@@ -99,15 +114,38 @@ internal sealed class HandOutWorkStore : IWorkStore
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        WorkHeartbeatResult result = RefusesWrites
-            ? new WorkHeartbeatResult(Renewed: [], Refused: claims)
-            : new WorkHeartbeatResult(Renewed: claims, Refused: []);
+        if (HeartbeatException is not null)
+        {
+            return Task.FromException<WorkHeartbeatResult>(HeartbeatException);
+        }
+
+        WorkHeartbeatResult result;
+
+        if (HeartbeatSkipsLocked)
+        {
+            result = new WorkHeartbeatResult(Renewed: [], Refused: []);
+        }
+        else if (RefusesWrites)
+        {
+            result = new WorkHeartbeatResult(Renewed: [], Refused: claims);
+        }
+        else
+        {
+            result = new WorkHeartbeatResult(Renewed: claims, Refused: []);
+        }
 
         return Task.FromResult(result);
     }
 
     public Task<bool> CompleteAsync(WorkClaim claim, CancellationToken cancellationToken)
     {
+        Interlocked.Increment(ref _completions);
+
+        if (CompleteException is not null)
+        {
+            return Task.FromException<bool>(CompleteException);
+        }
+
         return Task.FromResult(!RefusesWrites);
     }
 

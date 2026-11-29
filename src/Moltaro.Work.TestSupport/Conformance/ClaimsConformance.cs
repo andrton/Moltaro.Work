@@ -5,8 +5,9 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // Claims, leases and fences (rules 1, 4, 5, 6 and 9 of concept section 3): a committed item is claimable, one enqueued
 // with a delay once the database's clock passed it, a claim is exclusive and says whether more is claimable, an enqueue
 // moves a waiting item's due time earlier and marks a held one to run once more, a heartbeat keeps a lease, an ended
-// lease makes the item claimable again as another attempt and is taken first, only the current holder writes, and a
-// transaction that locks an item delays its completion but no heartbeat.
+// lease makes the item claimable again as another attempt and is taken first, only the current holder writes, a
+// transaction that locks an item delays its completion but no heartbeat, and the next claimable time is the earliest
+// due time or an ended lease, never a lease end to come.
 public abstract class ClaimsConformance
 {
     // How long a case waits for an event that a right store brings at once: an operation that must not wait for a lock
@@ -448,6 +449,53 @@ public abstract class ClaimsConformance
 
         // Once the transaction ended, the item it locked is renewed as well.
         Assert.Same(locked, Assert.Single((await store.HeartbeatAsync([locked], ConformanceDatabase.Lease, cancellationToken)).Renewed));
+    }
+
+    // W6: the next claimable time is a duration from the database's now, which a worker adds to the now of its own clock.
+    // The later item is enqueued first, so that the earliest due time, not the first row, is returned.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task The_next_claimable_time_is_the_time_until_the_earliest_waiting_item_and_zero_once_it_is_due()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+
+        WorkNextDue empty = await store.GetNextDueAsync(queue, cancellationToken);
+        Assert.Null(empty.UntilClaimable);
+        Assert.Null(empty.UntilExpired);
+
+        await EnqueueCommittedAsync(store, queue, "invoice-later", TimeSpan.FromSeconds(60), cancellationToken);
+        await EnqueueCommittedAsync(store, queue, "invoice-earlier", TimeSpan.FromSeconds(30), cancellationToken);
+        WorkNextDue waiting = await store.GetNextDueAsync(queue, cancellationToken);
+        Assert.InRange(waiting.UntilClaimable!.Value, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(30));
+        Assert.Null(waiting.UntilExpired);
+
+        await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(30), cancellationToken);
+        Assert.Equal(TimeSpan.Zero, (await store.GetNextDueAsync(queue, cancellationToken)).UntilClaimable);
+
+        // Long past its due time, the item is still claimable at once, never by a negative time.
+        await _database.MoveClockAsync(queue, TimeSpan.FromHours(1), cancellationToken);
+        Assert.Equal(TimeSpan.Zero, (await store.GetNextDueAsync(queue, cancellationToken)).UntilClaimable);
+    }
+
+    // W7: a worker does not wait for a lease end, which heartbeats keep moving. The held item's lease ends half a minute
+    // before the waiting item is due, yet the next claimable time is the waiting item's until the lease has ended.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task The_next_claimable_time_is_never_a_lease_end_and_zero_once_a_lease_ended()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-1", null, cancellationToken);
+        Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Assert.Null((await store.GetNextDueAsync(queue, cancellationToken)).UntilClaimable);
+
+        await EnqueueCommittedAsync(store, queue, "invoice-2", TimeSpan.FromSeconds(60), cancellationToken);
+        TimeSpan? untilClaimable = (await store.GetNextDueAsync(queue, cancellationToken)).UntilClaimable;
+        Assert.InRange(untilClaimable!.Value, TimeSpan.FromSeconds(50), TimeSpan.FromSeconds(60));
+
+        await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
+        Assert.Equal(TimeSpan.Zero, (await store.GetNextDueAsync(queue, cancellationToken)).UntilClaimable);
     }
 
     // A store whose statements are counted claims a batch, renews it and completes each item, as one worker does.

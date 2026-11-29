@@ -1,5 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Moltaro.Work.Hosting.Tests.Doubles;
+using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Hosting.Tests.Arguments;
 

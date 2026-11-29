@@ -26,11 +26,12 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
 
     private NpgsqlDataSource? _dataSource;
 
-    // Guards _countingDataSources and _listener, which the cases of the run reach at once.
-    private readonly Lock _countingLock = new();
+    // Guards _storeDataSources and _listener, which the cases of the run reach at once.
+    private readonly Lock _storeLock = new();
 
-    // The data sources of the stores that count their statements, disposed with the run.
-    private readonly List<NpgsqlDataSource> _countingDataSources = [];
+    // The data sources of the stores made for one case, which count their statements or reach no server, disposed with
+    // the run.
+    private readonly List<NpgsqlDataSource> _storeDataSources = [];
 
     // Listens to Npgsql's ActivitySource, without which Npgsql runs no filter of its tracing; created with the first
     // counting store and disposed with the run. It samples nothing, so no activity is created.
@@ -64,9 +65,9 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
     {
         _listener?.Dispose();
 
-        foreach (NpgsqlDataSource countingDataSource in _countingDataSources)
+        foreach (NpgsqlDataSource storeDataSource in _storeDataSources)
         {
-            await countingDataSource.DisposeAsync();
+            await storeDataSource.DisposeAsync();
         }
 
         if (_dataSource is not null)
@@ -116,10 +117,24 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
             .ConfigureBatchFilter(_ => Count(statements)));
         NpgsqlDataSource dataSource = builder.Build();
 
-        lock (_countingLock)
+        lock (_storeLock)
         {
-            _countingDataSources.Add(dataSource);
+            _storeDataSources.Add(dataSource);
             _listener ??= ListenToNpgsql();
+        }
+
+        return new PostgreSqlWorkStore(dataSource);
+    }
+
+    // The run's server, but on port 1 of the loopback address, where no server listens: every connection is refused.
+    public override IWorkStore CreateUnreachableStore()
+    {
+        var builder = new NpgsqlConnectionStringBuilder(ConnectionString) { Host = "127.0.0.1", Port = 1 };
+        NpgsqlDataSource dataSource = NpgsqlDataSource.Create(builder);
+
+        lock (_storeLock)
+        {
+            _storeDataSources.Add(dataSource);
         }
 
         return new PostgreSqlWorkStore(dataSource);
