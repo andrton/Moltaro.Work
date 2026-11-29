@@ -6,8 +6,7 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // with a delay once the database's clock passed it, a claim is exclusive and says whether more is claimable, an enqueue
 // moves a waiting item's due time earlier and marks a held one to run once more, a heartbeat keeps a lease, an ended
 // lease makes the item claimable again as another attempt and is taken first, only the current holder writes, and a
-// transaction that locks an item delays its completion but no heartbeat, and no deadlock around the completion keeps it
-// from completing.
+// transaction that locks an item delays its completion but no heartbeat.
 public abstract class ClaimsConformance
 {
     // How long a case waits for an event that a right store brings at once: an operation that must not wait for a lock
@@ -411,54 +410,6 @@ public abstract class ClaimsConformance
         Assert.NotEqual(claim.Item.Id, next.ItemId);
     }
 
-    // Two transactions of the application cross on the keys of two held items while a completion of the first item waits
-    // for the first transaction: the first waits for the second on the other key, then the second for the first on the
-    // first key. The database ends one of the three, and a completion it ends is tried again, so the completion is done
-    // in every case and one of the two transactions fails as its enqueue documents. Which one, and whether the
-    // completion finds the survivor's mark or deletes the item before the survivor adds it again, the database decides.
-    [Fact]
-    public async Task A_completion_while_the_application_transactions_deadlock_around_its_row_completes()
-    {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
-        IWorkStore store = _database.CreateStore();
-        await _database.EnqueueCommittedAsync(store, queue, "invoice-1", null, cancellationToken);
-        await _database.EnqueueCommittedAsync(store, queue, "invoice-2", null, cancellationToken);
-        IReadOnlyList<WorkClaim> claims = (await store.ClaimAsync(queue, 2, ConformanceDatabase.Lease, cancellationToken)).Claims;
-        WorkClaim completed = claims.Single(claim => claim.Item.Key == "invoice-1");
-
-        await using DbConnection firstConnection = await _database.OpenConnectionAsync(cancellationToken);
-        await using DbConnection secondConnection = await _database.OpenConnectionAsync(cancellationToken);
-        await using DbTransaction first = await firstConnection.BeginTransactionAsync(cancellationToken);
-        await using DbTransaction second = await secondConnection.BeginTransactionAsync(cancellationToken);
-
-        await store.EnqueueAsync(first, queue, "invoice-1", null, null, null, cancellationToken);
-        Task<bool> completion = store.CompleteAsync(completed, cancellationToken);
-        await WaitUntilBlockedAsync(firstConnection, cancellationToken);
-
-        await store.EnqueueAsync(second, queue, "invoice-2", null, null, null, cancellationToken);
-        Task<WorkEnqueueResult> firstOnSecondKey = store.EnqueueAsync(first, queue, "invoice-2", null, null, null, cancellationToken);
-        await WaitUntilBlockedAsync(secondConnection, cancellationToken);
-        Task<WorkEnqueueResult> secondOnFirstKey = store.EnqueueAsync(second, queue, "invoice-1", null, null, null, cancellationToken);
-
-        // The database ends the transaction it chose at once, and the other goes on.
-        DbException? firstFailure = await FailureOfAsync(firstOnSecondKey);
-        DbException? secondFailure = await FailureOfAsync(secondOnFirstKey);
-        DbException deadlock = Assert.Single(new[] { firstFailure, secondFailure }.OfType<DbException>());
-        Assert.True(deadlock.IsTransient, $"The enqueue failed with an error that is not transient: {deadlock}");
-        await (firstFailure is null ? second : first).RollbackAsync(cancellationToken);
-        await (firstFailure is null ? first : second).CommitAsync(cancellationToken);
-
-        Assert.True(await completion);
-
-        // The transaction that committed enqueued the first key: its item waits, either the completed one with the mark
-        // applied or one added after the completion deleted it.
-        WorkClaim again = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
-        Assert.Equal("invoice-1", again.Item.Key);
-        Assert.Equal(1, again.Item.Attempt);
-    }
-
     // The open transaction enqueues the key of one held item, as a caller's request does, and keeps its row locked while
     // the heartbeat of both claims runs.
     [Fact]
@@ -534,21 +485,6 @@ public abstract class ClaimsConformance
 
         TestContext.Current.TestOutputHelper?.WriteLine(FormattableString.Invariant(
             $"Statements per item in a batch of {batch}: claim {(double)claim / batch}, heartbeat {(double)heartbeat / batch}, completion {(double)completion / batch}."));
-    }
-
-    // The failure of a task, or null when it succeeded.
-    private static async Task<DbException?> FailureOfAsync(Task task)
-    {
-        try
-        {
-            await task;
-
-            return null;
-        }
-        catch (DbException failure)
-        {
-            return failure;
-        }
     }
 
     // Waits until a session waits for a lock of blocker's transaction, at most Deadline.

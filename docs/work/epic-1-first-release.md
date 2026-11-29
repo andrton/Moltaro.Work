@@ -1497,10 +1497,6 @@ if one is taken, and the approval of Stage 3's contract.
 - **From S5.** A retry delay is added as whole microseconds, as S5's enqueue adds its delay:
   Npgsql sends a `TimeSpan` of a day or more as an interval of days, which PostgreSQL adds
   as calendar days in the session's time zone.
-- **From S6.** Every fenced write that waits for a row lock — retry, give up, release — tries its
-  own transaction again when PostgreSQL ends it as a deadlock victim (40P01), as `CompleteAsync`
-  does, until it is done, the fence refuses it or its token is cancelled (the coordinator, after
-  review round 1 of S6).
 - **Out of scope.** Scopes, retention.
 
 ### S11 · Scopes

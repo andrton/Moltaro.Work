@@ -29,9 +29,9 @@ namespace Moltaro.Work;
 /// <para>
 /// A fenced write, <see cref="CompleteAsync"/>, <see cref="RetryAsync"/>, <see cref="GiveUpAsync"/>,
 /// <see cref="ReleaseAsync"/> and the renewals of <see cref="HeartbeatAsync"/>, succeeds only while the claim's fence
-/// is the item's current one and the item is held. Otherwise it writes nothing and reports the refusal, except a
-/// heartbeat's claim whose item another transaction locks: a holder whose lease was reclaimed cannot change the item. A
-/// write that ends a hold also ends the hold of the item's scope.
+/// is the item's current one and the item is held. Otherwise it writes nothing and reports the refusal: a holder whose
+/// lease was reclaimed cannot change the item. A heartbeat reports a claim whose item another transaction locks in
+/// neither list. A write that ends a hold also ends the hold of the item's scope.
 /// </para>
 /// <para>
 /// A failure of the database is reported by the task, as the driver's <see cref="DbException"/>.
@@ -195,8 +195,7 @@ public interface IWorkStore
     /// <para>
     /// Unlike a heartbeat, it waits for a transaction that locks the item, such as a caller's enqueue of its key: the
     /// mark of an enqueue that commits is applied, and one that rolls back leaves none. A claim with the current fence
-    /// is never refused for such a lock. A completion that the database ends as a deadlock victim, because the
-    /// application's transactions deadlock around the row it waits for, is tried again.
+    /// is never refused for such a lock.
     /// </para>
     /// </remarks>
     Task<bool> CompleteAsync(WorkClaim claim, CancellationToken cancellationToken);

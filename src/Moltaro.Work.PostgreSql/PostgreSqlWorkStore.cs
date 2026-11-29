@@ -544,38 +544,26 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     }
 
     // Completes a coalescing item, on a connection and in a READ COMMITTED transaction of the store's own, as
-    // CompleteCoalescingSql says. While the completion waits for the row, it holds the row's tuple lock, so a transaction
-    // that then locks the row queues behind it; when the application's transactions also cross on another row, the
-    // completion is in a deadlock, and PostgreSQL ends the one that waited longest, the completion, with
-    // deadlock_detected (40P01). The transaction is the store's own, which the application cannot try again, so the
-    // store does, until the completion is done, the fence refuses it or the token is cancelled. Each new try follows a
-    // deadlock that the database resolved, so no count bounds it. Any other error reaches the caller.
+    // CompleteCoalescingSql says.
     private async Task<bool> CompleteCoalescingAsync(WorkClaim claim, CancellationToken cancellationToken)
     {
         await using var connection = (NpgsqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using NpgsqlTransaction transaction = await connection
+            .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            .ConfigureAwait(false);
+        bool completed;
 
-        while (true)
+        await using (var complete = new NpgsqlCommand(CompleteCoalescingSql, connection, transaction))
         {
-            // Disposed at the end of each try, which rolls back a transaction that the deadlock ended.
-            await using NpgsqlTransaction transaction = await connection
-                .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
-                .ConfigureAwait(false);
-            await using var complete = new NpgsqlCommand(CompleteCoalescingSql, connection, transaction);
             complete.Parameters.Add(new NpgsqlParameter<long>("id", claim.Item.Id));
             complete.Parameters.Add(new NpgsqlParameter<long>("fence", claim.Fence));
 
-            try
-            {
-                bool completed = (bool)(await complete.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
-                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-
-                return completed;
-            }
-            catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.DeadlockDetected)
-            {
-                // The database chose this transaction as the victim of a deadlock; the next try begins another.
-            }
+            completed = (bool)(await complete.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
         }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+        return completed;
     }
 
     // Reads the schema's version and applies the script where the schema is missing, in one transaction, all or
