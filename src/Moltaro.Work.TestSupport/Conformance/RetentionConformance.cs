@@ -349,8 +349,9 @@ public abstract class RetentionConformance
             await CommitAndWakeAsync(client, queue, "invoice-long", cancellationToken);
             await started.Task.WaitAsync(cancellationToken);
 
-            // The worker waits for the expiry with a timer of its own, as no lane is free.
-            await clock.WaitForTimerAsync(expiresAt, cancellationToken);
+            // The worker waits for the expiry with a timer of its own, as no lane is free: two timers are due by it, that
+            // one and the timer of its wait for the signal before the claim, which the subscription keeps armed.
+            await clock.WaitForTimersDueByAsync(2, expiresAt, cancellationToken);
             int busy = statements.Value;
 
             await _database.MoveClockAsync(queue, ShortRetention, cancellationToken);
@@ -558,7 +559,9 @@ public abstract class RetentionConformance
             await clock.WaitForTimerAsync(expiresAt, cancellationToken);
             await CommitAndWakeAsync(client, queue, "invoice-long", cancellationToken);
             await started.Task.WaitAsync(cancellationToken);
-            await clock.WaitForTimerAsync(expiresAt, cancellationToken);
+
+            // The worker's own timer for the expiry, and that of its wait for the signal before the claim.
+            await clock.WaitForTimersDueByAsync(2, expiresAt, cancellationToken);
 
             // The database's clock moves before the transaction locks the row, which would hold the move.
             await _database.MoveClockAsync(queue, ShortRetention, cancellationToken);
@@ -788,10 +791,12 @@ public abstract class RetentionConformance
 
         try
         {
-            // The worker knows the first expiry, then its one lane takes the long item.
+            // The worker knows the first expiry, then its one lane takes the long item, and it waits for the expiry with
+            // a timer of its own beside that of its wait for the signal before the claim.
             await clock.WaitForTimerAsync(start + TimeSpan.FromSeconds(30), cancellationToken);
             await CommitAndWakeAsync(client, queue, "invoice-long", cancellationToken);
             await started.Task.WaitAsync(cancellationToken);
+            await clock.WaitForTimersDueByAsync(2, start + TimeSpan.FromSeconds(30), cancellationToken);
 
             using ISignalSubscription idle = signals.Subscribe("moltaro.work." + queue.Name, "moltaro.work");
             Assert.Equal(SignalWaitResultEnum.Joined, await idle.WaitAsync(null, cancellationToken));

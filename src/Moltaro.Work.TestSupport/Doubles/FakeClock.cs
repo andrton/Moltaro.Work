@@ -7,6 +7,10 @@ namespace Moltaro.Work.TestSupport.Doubles;
 // before it advances the time; advanced too early, the time would pass before the timer is armed, and the worker would
 // wait for a later deadline. One clock serves the signal host and the clients over it, as W6 requires.
 //
+// A timer counts as armed until it fires, is changed or is disposed. A subscription to a signal keeps the timer of its
+// last wait armed after that wait ended, so a timer due at an instant shows only that some wait had that deadline; a
+// test that waits for the worker's own timer at the instant of an earlier wait for the signal waits for both.
+//
 // Every timer that becomes due fires on the thread that advances the time before Advance returns, as long as no other
 // thread reads the clock or changes a timer meanwhile; the tests advance only after an observed event, while the code
 // under test waits.
@@ -24,6 +28,12 @@ public sealed class FakeClock : FakeTimeProvider
     public Task WaitForTimerAsync(DateTimeOffset dueBy, CancellationToken cancellationToken)
     {
         return WaitForTimersAsync(DateTimeOffset.MinValue, dueBy, 1, cancellationToken);
+    }
+
+    // Completes once count timers of this clock are armed to fire at or before dueBy; at once if they already are.
+    public Task WaitForTimersDueByAsync(int count, DateTimeOffset dueBy, CancellationToken cancellationToken)
+    {
+        return WaitForTimersAsync(DateTimeOffset.MinValue, dueBy, count, cancellationToken);
     }
 
     // Completes once count timers of this clock are armed to fire at dueAt exactly; at once if they already are. A
