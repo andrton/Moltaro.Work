@@ -600,7 +600,9 @@ public abstract class RetentionConformance
     // The breaker's S9 of S12, W7: an open transaction revives the expired dead item and keeps its row locked, and 20
     // items, each committed and woken after the one before ended, run on the worker's two lanes. Each costs its claim, the
     // look after it, its completion and the look after that, and no delete: the next delete is due an idle bound after
-    // the look that followed the delete that took nothing, and the case moves no clock.
+    // the look that followed the delete that took nothing, and the case moves no clock. Each item is committed once the
+    // worker waits again after the look that followed the completion before it; committed sooner, it would be found by
+    // that look and claimed at once, and its wake, still pending, would cost a claim and a look for nothing.
     [Fact]
     public async Task A_locked_expired_item_while_woken_items_run_costs_no_delete_between_idle_bounds()
     {
@@ -632,11 +634,12 @@ public abstract class RetentionConformance
         {
             await CommitAndWakeAsync(client, queue, $"invoice-{invoice}", cancellationToken);
             Assert.Equal(WorkAttemptOutcomeEnum.Completed, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
+
+            // The look after the completion was sent, and returned, once the worker waits for its idle bound again.
+            await statements.WaitForAsync(before + (invoice * 4), cancellationToken);
+            await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
         }
 
-        // The look after the last completion was sent once the worker waits for its idle bound again.
-        await statements.WaitForAsync(before + (items * 4), cancellationToken);
-        await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
         int sent = statements.Value - before;
         TestContext.Current.TestOutputHelper?.WriteLine(FormattableString.Invariant(
             $"Statements per item of {items} woken items while a transaction locks an expired item: {(double)sent / items}."));
