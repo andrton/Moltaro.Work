@@ -1,5 +1,4 @@
 using Moltaro.Work.Policy;
-using Moltaro.Work.TestSupport;
 
 namespace Moltaro.Work.Tests.Policy;
 
@@ -15,7 +14,7 @@ public sealed class AttemptPolicyTests
 
     private static readonly TimeSpan LongestQueueTime = TimeSpan.FromDays(3650);
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void An_attempt_up_to_the_limit_is_not_beyond_it()
     {
         Assert.False(AttemptPolicy.IsBeyondLimit(attempt: 1, attemptLimit: 1));
@@ -24,7 +23,7 @@ public sealed class AttemptPolicyTests
     }
 
     // The attempt before it was the last one, and its lease ended without an outcome.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void An_attempt_after_the_limit_is_beyond_it()
     {
         Assert.True(AttemptPolicy.IsBeyondLimit(attempt: 2, attemptLimit: 1));
@@ -32,7 +31,7 @@ public sealed class AttemptPolicyTests
     }
 
     // A completion is written whatever else happened, at the limit and during a stop alike.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(1, false)]
     [InlineData(10, false)]
     [InlineData(1, true)]
@@ -42,7 +41,7 @@ public sealed class AttemptPolicyTests
         Assert.Equal(AttemptWriteEnum.Complete, AttemptPolicy.GetWrite(AttemptEndEnum.Completed, attempt, 10, stopping));
     }
 
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(1)]
     [InlineData(9)]
     public void A_retry_below_the_limit_is_retried(int attempt)
@@ -50,7 +49,7 @@ public sealed class AttemptPolicyTests
         Assert.Equal(AttemptWriteEnum.Retry, AttemptPolicy.GetWrite(AttemptEndEnum.Retry, attempt, 10, stopping: false));
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void A_retry_at_the_limit_is_given_up()
     {
         Assert.Equal(AttemptWriteEnum.GiveUp, AttemptPolicy.GetWrite(AttemptEndEnum.Retry, 10, 10, stopping: false));
@@ -58,7 +57,7 @@ public sealed class AttemptPolicyTests
     }
 
     // Whatever attempts are left.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(1)]
     [InlineData(10)]
     public void A_give_up_is_given_up(int attempt)
@@ -68,7 +67,7 @@ public sealed class AttemptPolicyTests
 
     // W9: the stop, not the item, ended the attempt, so a failure during a stop keeps neither its reason nor its backoff,
     // and a give-up or a retry at the limit is not written either.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(false, 1)]
     [InlineData(false, 10)]
     [InlineData(true, 1)]
@@ -80,13 +79,13 @@ public sealed class AttemptPolicyTests
         Assert.Equal(AttemptWriteEnum.Release, AttemptPolicy.GetWrite(end, attempt, 10, stopping: true));
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void The_retry_of_the_first_attempt_waits_the_first_delay()
     {
         Assert.Equal(RetryDelay, AttemptPolicy.GetRetryDelay(1, RetryDelay, MaxRetryDelay));
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void The_delay_doubles_after_each_further_attempt()
     {
         Assert.Equal(TimeSpan.FromSeconds(20), AttemptPolicy.GetRetryDelay(2, RetryDelay, MaxRetryDelay));
@@ -95,7 +94,7 @@ public sealed class AttemptPolicyTests
     }
 
     // 10 seconds doubled nine times is 5120 seconds, beyond the hour.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void The_delay_stops_at_the_longest_delay()
     {
         Assert.Equal(MaxRetryDelay, AttemptPolicy.GetRetryDelay(10, RetryDelay, MaxRetryDelay));
@@ -104,7 +103,7 @@ public sealed class AttemptPolicyTests
 
     // The edges of the queue's options: 1000 attempts, and delays of 3650 days, which doubled without a bound would
     // overflow long before.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void The_delay_of_attempt_1000_is_the_longest_delay_without_an_overflow()
     {
         Assert.Equal(MaxRetryDelay, AttemptPolicy.GetRetryDelay(1000, RetryDelay, MaxRetryDelay));
@@ -114,7 +113,7 @@ public sealed class AttemptPolicyTests
     }
 
     // The smallest delay of the queue's options doubles as any other.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void A_delay_of_one_tick_doubles_up_to_the_longest_delay()
     {
         TimeSpan tick = TimeSpan.FromTicks(1);

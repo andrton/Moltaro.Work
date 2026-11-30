@@ -4,7 +4,6 @@ using Microsoft.Extensions.Logging;
 using Moltaro.Signals;
 using Moltaro.Signals.Hosting;
 using Moltaro.Work.Hosting.Tests.Doubles;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Hosting.Tests.Registration;
@@ -95,7 +94,7 @@ public sealed class AddWorkWorkerTests
         Assert.Throws<ArgumentException>("queue", () => services.AddWorkWorker<WaitingHandler>(sameName));
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_attempt_whose_handler_threw_and_whose_item_is_retried_is_logged_as_a_warning_with_its_queue_item_and_attempt()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -119,7 +118,7 @@ public sealed class AddWorkWorkerTests
 
     // The handler waits until its token is cancelled, here at once by an attempt timeout of one millisecond, and then
     // throws.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_attempt_that_ran_longer_than_its_timeout_is_logged_as_a_warning_with_a_TimeoutException()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -142,7 +141,7 @@ public sealed class AddWorkWorkerTests
     }
 
     // The item's first attempt is its last one.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_dead_item_is_logged_as_an_error_with_its_queue_item_attempt_reason_and_exception()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

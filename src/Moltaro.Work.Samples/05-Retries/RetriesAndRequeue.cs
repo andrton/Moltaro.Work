@@ -9,17 +9,7 @@ namespace Moltaro.Work.Samples.Retries;
 // reason, and the requeue that puts the dead item back once the cause is fixed.
 internal static class RetriesAndRequeue
 {
-    // The worker leaves an attempt that does not complete to its lease, and reports no outcome of it, until it writes
-    // retries and give-ups; the workers below would wait for outcomes that do not come, so the sample stops before them.
-    public static Task RunAsync(string connectionString, CancellationToken cancellationToken)
-    {
-        Console.WriteLine("Stops here: the worker's write of a retry and of a give-up is not implemented yet.");
-
-        return Task.CompletedTask;
-    }
-
-    // The sample itself, which RunAsync runs once the worker writes retries and give-ups.
-    private static async Task RunWorkersAsync(string connectionString, CancellationToken cancellationToken)
+    public static async Task RunAsync(string connectionString, CancellationToken cancellationToken)
     {
         await using NpgsqlDataSource dataSource = NpgsqlDataSource.Create(connectionString);
 

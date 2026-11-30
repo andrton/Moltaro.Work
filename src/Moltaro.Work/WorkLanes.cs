@@ -3,7 +3,8 @@ using Moltaro.Work.Policy;
 namespace Moltaro.Work;
 
 // The attempts on a worker's lanes and their leases. Every member runs on the worker's loop, or is awaited by it, so the
-// loop alone reads and changes the lanes.
+// loop alone reads and changes the lanes, and it owns the attempts' token sources: an attempt is disposed when it is
+// taken out, never while a heartbeat may renew it.
 internal sealed class WorkLanes
 {
     private readonly WorkWorker _worker;
@@ -11,11 +12,11 @@ internal sealed class WorkLanes
     private readonly CancellationToken _stoppingToken;
 
     // The run of each attempt on a lane, with its attempt. Start adds a run, and TakeEnded takes an ended one out.
-    private readonly Dictionary<Task<WorkAttemptEndedEventArgs?>, WorkAttempt> _running = [];
+    private readonly Dictionary<Task<WorkAttemptEndedEventArgs>, WorkAttempt> _running = [];
 
     // The first end among the runs of _running, made again only when an attempt starts or an end is taken out, so that
     // a wait registers no continuation on every run each time; null while no attempt runs.
-    private Task<Task<WorkAttemptEndedEventArgs?>>? _firstEnd;
+    private Task<Task<WorkAttemptEndedEventArgs>>? _firstEnd;
 
     // When the last heartbeat began, by the client's clock, whether it sent a statement or not; null before the first.
     private DateTimeOffset? _lastHeartbeatAt;
@@ -82,14 +83,15 @@ internal sealed class WorkLanes
     // runs. It changes nothing of the lanes.
     public Task? Ended => _firstEnd;
 
-    // Once Ended completed, takes the attempt whose run ended out of the lanes, its lane free again, and returns that run
-    // for the loop to report. A run that ended cancelled, as when the store's write threw OperationCanceledException
-    // without a cancellation of its own, has nothing written to report.
-    public Task<WorkAttemptEndedEventArgs?> TakeEnded()
+    // Once Ended completed, takes the attempt whose run ended out of the lanes, its lane free again, disposes it, and
+    // returns that run for the loop to report. A run that ended cancelled, as when the store's write threw
+    // OperationCanceledException without a cancellation of its own, has nothing written to report.
+    public Task<WorkAttemptEndedEventArgs> TakeEnded()
     {
-        Task<WorkAttemptEndedEventArgs?> ended = _firstEnd!.Result;
+        Task<WorkAttemptEndedEventArgs> ended = _firstEnd!.Result;
 
-        _running.Remove(ended);
+        _running.Remove(ended, out WorkAttempt? attempt);
+        attempt!.Dispose();
         _firstEnd = _running.Count > 0 ? Task.WhenAny(_running.Keys) : null;
 
         if (_running.Count == 0)
@@ -101,11 +103,11 @@ internal sealed class WorkLanes
         return ended;
     }
 
-    // One HeartbeatAsync for the attempts still renewed; cancels the handler of each that the fence refused; one neither
-    // renewed nor refused keeps its last renewal, and its own lease timer cancels its handler once LeasePolicy counts the
-    // lease as lost. The heartbeat ends at the earliest end of a lease it renews, so that one that waits for a connection
-    // or a lock does not hold the loop past it; that end is no failure, and the next heartbeat goes at once, without
-    // the lease that ended. The store's exception propagates.
+    // One HeartbeatAsync for the attempts still renewed, which leaves out each lease whose end LeasePolicy gives as
+    // reached; ends the lease of each that the fence refused; one neither renewed nor refused keeps its last renewal, and
+    // its lease's token source cancels its handler at the lease's end. The heartbeat ends at the earliest end of a lease
+    // it renews, so that one that waits for a connection or a lock does not hold the loop past it; that end is no
+    // failure, and the next heartbeat goes at once, without the lease that ended. The store's exception propagates.
     public async Task HeartbeatAsync(CancellationToken cancellationToken)
     {
         TimeProvider clock = _worker.Client.TimeProvider;
@@ -113,9 +115,9 @@ internal sealed class WorkLanes
         _lastHeartbeatAt = sentAt;
         _heartbeatRetryAt = null;
 
-        // A lease that has ended is renewed no more, also before its lease timer has run, and neither is one that ends at
-        // or before the deadline of a heartbeat that the end of a lease ended. The heartbeat reports objects of the claims
-        // it was given, which a claim's own equality, by reference, finds.
+        // A lease that has ended is renewed no more, also before its token source has fired, and neither is one that ends
+        // at or before the deadline of a heartbeat that the end of a lease ended. The heartbeat reports objects of the
+        // claims it was given, which a claim's own equality, by reference, finds.
         DateTimeOffset endedBy = _heartbeatCutAt > sentAt ? _heartbeatCutAt.Value : sentAt;
         _heartbeatCutAt = null;
         Dictionary<WorkClaim, WorkAttempt> renewing = _running.Values

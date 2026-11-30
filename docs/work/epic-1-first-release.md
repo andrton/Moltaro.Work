@@ -467,8 +467,9 @@ owner with this plan. Briefs point to these entries; the contract of Stage 1 car
   database is unreachable, say — is reported through `WorkWorker.Failed`, and the worker
   tries again after `WorkWorkerOptions.FailureDelay`; it never stops on a database error.
 - **W13. Handler outcomes.** A handler returns `Completed` or `Retry`; an exception is a
-  failure. The reason kept with a failed attempt is the exception's `ToString()`, cut to at
-  most 4000 characters and never inside a surrogate pair; for `Retry` it is a fixed sentence.
+  failure. The reason kept with a failed attempt is the exception's `ToString()`, with U+0000
+  and each unpaired surrogate replaced by U+FFFD, cut to at most 4000 characters and never
+  inside a surrogate pair; for `Retry` it is a fixed sentence.
   Since S4B a handler returns a `WorkHandlerResult`: a retry may carry its reason, and
   `GiveUp` makes the item dead at once with its reason.
 - **W14. Batch size.** A claim asks for as many items as the worker has free lanes, so the

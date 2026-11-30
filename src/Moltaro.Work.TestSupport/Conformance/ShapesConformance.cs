@@ -24,12 +24,13 @@ public abstract class ShapesConformance
     }
 
     // An empty payload is an item without data, not one without a payload; text outside ASCII is stored as it is.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData("")]
     [InlineData("{\"order\":17,\"mail\":\"confirmation\"}")]
     [InlineData("{\"greeting\":\"Grüße \U0001F600\"}")]
     public async Task A_log_items_payload_reaches_its_handler(string payload)
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Log);
         IWorkStore store = _database.CreateStore();
@@ -50,11 +51,12 @@ public abstract class ShapesConformance
         Assert.Null(handled.Key);
     }
 
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(WorkShapeEnum.Log)]
     [InlineData(WorkShapeEnum.Run)]
     public async Task Two_enqueues_without_a_key_are_two_items(WorkShapeEnum shape)
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(shape);
         IWorkStore store = _database.CreateStore();
@@ -70,11 +72,12 @@ public abstract class ShapesConformance
     }
 
     // The key is active while its item waits and while it is held; once the item completed, it is free.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(WorkShapeEnum.Log)]
     [InlineData(WorkShapeEnum.Run)]
     public async Task Once_the_item_of_a_key_completed_the_key_adds_a_new_item(WorkShapeEnum shape)
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(shape);
         IWorkStore store = _database.CreateStore();
@@ -93,11 +96,12 @@ public abstract class ShapesConformance
     }
 
     // The second transaction's enqueue waits for the first one's uncommitted item of the key, then finds it active.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task An_enqueue_of_a_key_that_an_uncommitted_enqueue_added_waits_for_it_and_adds_no_second_active_item(bool commit)
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Log);
         IWorkStore store = _database.CreateStore();
@@ -138,9 +142,10 @@ public abstract class ShapesConformance
 
     // The enqueue that found the key active keeps the active item's row locked, as a coalescing enqueue does, so the
     // holder's heartbeat skips it until the caller's transaction ends.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_enqueue_that_finds_its_key_active_keeps_the_active_item_locked_until_its_transaction_ends()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run);
         IWorkStore store = _database.CreateStore();
@@ -172,9 +177,10 @@ public abstract class ShapesConformance
     }
 
     // PQ2: a log item keeps no history.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_log_item_is_deleted_after_success()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Log);
         IWorkStore store = _database.CreateStore();
@@ -189,9 +195,10 @@ public abstract class ShapesConformance
     // PQ4: the run's row, as an application reads its history: finished, with both attempts, its times in order and the
     // reason of its failed attempt. The case moves the database's clock between the attempts, which moves every time of
     // the queue's rows alike.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_run_is_kept_finished_with_its_attempts_its_times_and_its_last_reason()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run);
         IWorkStore store = _database.CreateStore();
@@ -216,11 +223,12 @@ public abstract class ShapesConformance
         Assert.Empty((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
     }
 
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(WorkShapeEnum.Log)]
     [InlineData(WorkShapeEnum.Run)]
     public async Task A_dead_log_or_run_item_gives_up_its_key(WorkShapeEnum shape)
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(shape);
         IWorkStore store = _database.CreateStore();
@@ -233,9 +241,10 @@ public abstract class ShapesConformance
     }
 
     // W8: the dead run stays dead while another run of its key is active, and is requeued once that run finished.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_requeue_of_a_dead_run_reports_KeyActive_while_an_active_item_has_its_key()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run);
         IWorkStore store = _database.CreateStore();
@@ -253,11 +262,12 @@ public abstract class ShapesConformance
     // W8: the enqueue of the key, in a transaction still open, has added an active run. The requeue waits for that
     // transaction and reports KeyActive once it committed, never the database's unique violation; once it rolled back,
     // the key is free and the dead run is requeued.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task A_requeue_of_a_dead_run_while_an_uncommitted_enqueue_adds_its_key_waits_and_reports_KeyActive_only_if_it_committed(bool commit)
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run);
         IWorkStore store = _database.CreateStore();

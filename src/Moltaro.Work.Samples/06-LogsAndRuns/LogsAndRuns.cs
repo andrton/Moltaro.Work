@@ -17,33 +17,26 @@ internal static class LogsAndRuns
         long mailId = 0;
         long importId = 0;
 
-        try
-        {
-            await WorkerWithoutHost.RunWorkerAsync(
-                dataSource,
-                Queues.OrderMails,
-                _ => mailHandler,
-                options: null,
-                SendMailAsync,
-                cancellationToken);
+        await WorkerWithoutHost.RunWorkerAsync(
+            dataSource,
+            Queues.OrderMails,
+            _ => mailHandler,
+            options: null,
+            SendMailAsync,
+            cancellationToken);
 
-            // There is no read API: the application reads the tables with its own SQL.
-            await PrintItemAsync(dataSource, mailId, cancellationToken);
+        // There is no read API: the application reads the tables with its own SQL.
+        await PrintItemAsync(dataSource, mailId, cancellationToken);
 
-            await WorkerWithoutHost.RunWorkerAsync(
-                dataSource,
-                Queues.NightlyImports,
-                _ => importHandler,
-                options: null,
-                ImportAsync,
-                cancellationToken);
+        await WorkerWithoutHost.RunWorkerAsync(
+            dataSource,
+            Queues.NightlyImports,
+            _ => importHandler,
+            options: null,
+            ImportAsync,
+            cancellationToken);
 
-            await PrintItemAsync(dataSource, importId, cancellationToken);
-        }
-        catch (NotSupportedException exception)
-        {
-            Console.WriteLine($"Stops here: {exception.Message}");
-        }
+        await PrintItemAsync(dataSource, importId, cancellationToken);
 
         async Task SendMailAsync(WorkClient client, WorkWorker worker, CancellationToken token)
         {

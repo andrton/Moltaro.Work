@@ -71,9 +71,10 @@ public abstract class RetentionConformance
     // W6: the next expiry is a duration from the database's now. The dead run ends half an hour before the finished one,
     // under a dead retention twice the finished one: the finished run expires first, an hour from now, which a next
     // expiry that applied one retention to both states, or swapped them, would put elsewhere.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_next_expiry_is_the_end_of_the_retention_of_the_earliest_finished_run_or_dead_item_by_its_state()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         var options = new WorkQueueOptions { FinishedRetention = Retention, DeadRetention = Retention * 2 };
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run, options);

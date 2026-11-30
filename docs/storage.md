@@ -8,11 +8,12 @@ the provider's script and its own migration tool, and an application may read th
 **What exists.** The provider contract `IWorkStore` of the core, and three providers with their
 schema scripts: `Moltaro.Work.PostgreSql`, `Moltaro.Work.SqlServer` and `Moltaro.Work.MySql`. Each
 store checks its data source and refuses the transaction of an enqueue on another database. The
-PostgreSQL store applies its schema, checks the database, enqueues a coalescing item without a
+PostgreSQL store applies its schema, checks the database, enqueues an item of every shape without a
 scope, claims the items of a queue that is not scoped and says when such a queue next has an item
-to claim or to delete, renews leases and completes a coalescing item without a scope; its other
-operations, and every operation of the SQL Server and MySQL stores, throw `NotSupportedException`,
-and each is planned.
+to claim or to delete, renews leases, completes, retries, gives up and releases an item without a
+scope, and requeues a dead item. Its operations on an item with a scope or on a scoped queue, its
+delete of expired items, and every operation of the SQL Server and MySQL stores throw
+`NotSupportedException`, and each is planned.
 
 ## The provider contract
 
@@ -44,7 +45,7 @@ What each operation does to an item, all times by the database's clock:
 | | Coalescing, waiting | `due_at` the earlier of `due_at` and now plus the enqueue's delay, unless it waits for a retry (attempts above zero) |
 | | Coalescing, held | `again_due_at` the earlier of `again_due_at` and now plus the enqueue's delay |
 | | Coalescing, dead | Waiting, `due_at` now plus the enqueue's delay, `attempts` 0, the reason kept |
-| | Log or run, active key | Nothing, and the payload is dropped; `KeyActive` |
+| | Log or run, active key | Nothing, and the payload is dropped; the active row stays locked until the caller's transaction ends; `KeyActive` |
 | Claim | Waiting with `due_at` reached, or held with `lease_until` reached | Held; `fence` and `attempts` plus one; `lease_until` now plus the lease; `claimed_at` now; at most one item per scope, with its scope row |
 | Heartbeat | Held, with the claim's fence | `lease_until` now plus the lease |
 | Complete | Held, with the claim's fence | Coalescing: deleted, or waiting at `again_due_at` with `attempts` 0; log: deleted; run: finished |
@@ -68,8 +69,12 @@ its count, skipping locked rows, and takes its count; the row it read and did no
 until the claim's transaction ends. A heartbeat reports the claims it renewed and the claims it
 refused, whose item is not held with the claim's fence or is gone. It skips a row that another
 transaction locks, usually a caller's enqueue of its key, so that it delays no other claim, and
-reports that claim in neither list. A completion, unlike a heartbeat, waits for such a lock: it
-applies the mark of an enqueue that commits, and is never refused with the current fence.
+reports that claim in neither list. A completion, a retry, a give-up and a release, unlike a
+heartbeat, wait for such a lock and decide by the item as that transaction left it: they keep or
+apply the mark of an enqueue that commits, and are never refused with the current fence. An enqueue
+of a log or run key that an uncommitted enqueue of another transaction added waits for that
+transaction, and a requeue of a dead log or run item waits in the same way: each reports
+`KeyActive` once that transaction committed.
 
 Three operations change no item. `ApplySchemaAsync` creates the version of the schema that the
 store needs where the schema is missing, changes nothing where that version is in place, and fails
@@ -139,15 +144,31 @@ Rules every provider keeps:
 - **Limits that the schema fixes.** A queue name is at most 100 characters, a key and a scope at
   most 200, as their columns fix; the core refuses a longer one. A reason is at most 4000
   characters, as SQL Server's `nvarchar(4000)` fixes it, while PostgreSQL's and MySQL's `reason` is
-  `text`: the worker is to cut a longer reason, the text of an exception or a handler's own, to that
-  length, never inside a surrogate pair, which is planned and not implemented yet. These limits
-  change only with the schema's version.
+  `text`: the worker cuts a longer reason, the text of an exception or a handler's own, to that
+  length, never inside a surrogate pair, and replaces U+0000 and each unpaired surrogate in it with
+  U+FFFD, so that every provider stores it. These limits change only with the schema's version.
 
 ## Reading the tables
 
 There is no read API. The tables, their columns and the states above are part of the contract, so
 an application reads them with its own SQL, read only: the history of its runs, or its dead items
 with their reasons. It writes to them only through the store.
+
+The history of a run queue is its rows, for example the latest runs of the queue `imports`:
+
+```sql
+SELECT id, state, attempts, enqueued_at, claimed_at, finished_at, reason
+FROM moltaro_work_item
+WHERE queue = 'imports'
+ORDER BY enqueued_at DESC
+```
+
+A run is waiting (1) or held (2) while it is active. After success it is finished (3), with its
+attempts, its times and its last reason, for the queue's finished retention; given up, it is dead
+(4), with the reason, for the dead retention, and its `id` is what a requeue takes. `attempts`
+counts its claims since it was added or requeued, less those a release gave back, `claimed_at` is
+its last claim and `finished_at` the time it finished or died. A coalescing or log item is deleted
+after success, so only its waiting, held and dead rows are there.
 
 ## PostgreSQL
 
@@ -169,11 +190,11 @@ with their reasons. It writes to them only through the store.
   change of its key fails with `serialization_failure` (40001). At any isolation an enqueue may fail
   with `deadlock_detected` (40P01). Both reach the caller as a `PostgresException`, and the
   transaction is then aborted: it takes nothing but a rollback.
-- **A completion in a deadlock.** A completion waits for a lock on its item's row; when a
-  transaction locks that row while it waits — an enqueue of its key in a short window of its
-  statement, or a lock taken outside the store — the database may end the completion as a deadlock
-  victim (`deadlock_detected`, 40P01): the task reports it, and the item is claimed again after its
-  lease.
+- **A fenced write in a deadlock.** A completion, a retry, a give-up and a release wait for a lock
+  on their item's row; when a transaction locks that row while one waits — an enqueue of its key in
+  a short window of its statement, or a lock taken outside the store — the database may end the
+  write as a deadlock victim (`deadlock_detected`, 40P01): the task reports it, and the item is
+  claimed again after its lease.
 - **A transaction that has ended.** Npgsql keeps the connection of a transaction after its commit
   or its rollback, so the core cannot see that it ended: an enqueue on it is refused by Npgsql,
   whose `InvalidOperationException` reaches the caller through the task, and nothing is written.

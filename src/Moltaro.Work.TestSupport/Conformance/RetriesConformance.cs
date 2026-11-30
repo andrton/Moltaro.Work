@@ -29,9 +29,10 @@ public abstract class RetriesConformance
         _database = database;
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_retry_that_the_handler_asked_for_is_reported_as_Retried_with_its_reason()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -46,9 +47,10 @@ public abstract class RetriesConformance
         Assert.Null(ended.Exception);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_failure_at_the_attempt_limit_is_reported_as_Dead_with_the_exception_and_its_text()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { AttemptLimit = 1 });
         IWorkStore store = _database.CreateStore();
@@ -64,9 +66,10 @@ public abstract class RetriesConformance
         Assert.Contains("The invoice is locked.", ended.Reason, StringComparison.Ordinal);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_handler_that_gives_up_makes_its_item_dead_at_once_with_its_reason()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -87,9 +90,10 @@ public abstract class RetriesConformance
         Assert.Equal(WorkRequeueStatusEnum.Requeued, await store.RequeueAsync(queue, enqueued.ItemId, cancellationToken));
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_attempt_that_a_stop_ended_is_reported_as_Released_and_gives_its_attempt_back()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -117,9 +121,10 @@ public abstract class RetriesConformance
     }
 
     // The handler ends with a throw when its token is cancelled at the timeout.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_handler_that_throws_after_its_attempt_timeout_is_retried_as_a_timeout()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -142,9 +147,10 @@ public abstract class RetriesConformance
     }
 
     // The attempt timeout is far shorter than the lease, and the handler goes on after its token was cancelled.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_handler_that_ignores_its_token_after_the_attempt_timeout_loses_the_item_to_the_next_claim()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -188,9 +194,10 @@ public abstract class RetriesConformance
         Assert.Equal(WorkAttemptOutcomeEnum.Refused, ended.Outcome);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_retried_item_is_due_again_after_its_delay_as_its_next_attempt()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -209,9 +216,10 @@ public abstract class RetriesConformance
 
     // The backoff protects an item that failed: an enqueue while the item waits for its retry coalesces and keeps the
     // retry's due time, where it would make an item that waits with no attempt due at once (PQ8).
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_enqueue_while_the_item_waits_for_a_retry_keeps_its_due_time()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -231,9 +239,10 @@ public abstract class RetriesConformance
         Assert.Equal(2, second.Item.Attempt);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_given_up_item_is_dead_until_a_requeue_makes_it_waiting_with_its_attempts_from_zero()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -255,9 +264,10 @@ public abstract class RetriesConformance
     }
 
     // A new store stands for a process that started after the first one stopped.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_new_store_continues_the_attempts_and_the_delay_of_an_item()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore before = _database.CreateStore();
@@ -277,9 +287,10 @@ public abstract class RetriesConformance
 
     // W16: the worker learns the retry's due time from the database and waits for it on its own clock; nothing sets the
     // queue's key.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_failed_item_starts_again_after_its_backoff_by_the_database_clock_without_a_signal()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -321,9 +332,10 @@ public abstract class RetriesConformance
     // W16: the worker knows the due time of its retried item, and its one lane is busy with another item when that time
     // comes. The second member stands for another worker that has not looked since the retry: it is woken only when the
     // busy worker sets the queue's key, once for that time.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_retried_item_whose_workers_one_lane_another_item_keeps_busy_wakes_another_member_at_its_due_time_once()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         var options = new WorkWorkerOptions();
@@ -394,9 +406,10 @@ public abstract class RetriesConformance
     }
 
     // Rule 7: the backoff doubles after each failed attempt, by the database's clock, and the last attempt gives up.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_item_that_keeps_failing_is_retried_after_a_doubling_backoff_and_is_dead_after_its_attempt_limit_with_its_text()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         var queueOptions = new WorkQueueOptions
@@ -445,9 +458,10 @@ public abstract class RetriesConformance
 
     // Rule 6: the holder of the last attempt died, so its lease ended without an outcome, and that attempt counted. The
     // next claim is beyond the limit: the worker gives the item up without its handler, and no exception is reported.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_lease_lost_on_the_last_attempt_makes_the_item_dead_at_the_next_claim_without_running_the_handler()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { AttemptLimit = 1 });
         IWorkStore store = _database.CreateStore();
@@ -480,9 +494,10 @@ public abstract class RetriesConformance
 
     // W16: the stopping worker has left its queue's signal, so the other member, which stands for another worker, is the
     // one that a set of the key reaches. The released item is waiting for it, with the attempt given back (PQ7).
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_stop_that_releases_a_running_item_wakes_another_member()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -514,9 +529,10 @@ public abstract class RetriesConformance
 
     // Rule 8: a worker of a process that starts later, over a store of its own, continues from the item's attempts; the
     // first process stopped once its attempt was retried.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_new_worker_continues_the_attempts_of_an_item_and_gives_it_up_at_its_limit()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { AttemptLimit = 2 });
         await _database.EnqueueCommittedAsync(_database.CreateStore(), queue, "invoice-7", null, cancellationToken);
@@ -542,9 +558,10 @@ public abstract class RetriesConformance
 
     // W8: once the requeue committed, the client sets the queue's signal, and the waiting worker takes the item at once,
     // as its first attempt again.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_requeue_through_the_client_wakes_a_worker_that_handles_the_item_again_from_its_first_attempt()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { AttemptLimit = 1 });
@@ -583,9 +600,10 @@ public abstract class RetriesConformance
     // A waiting item, a held one, a dead item of another queue, and an id that no item has. Each requeue writes nothing:
     // the waiting item is claimed as its first attempt, the held one keeps its holder, and the other queue's dead item is
     // requeued in its own queue.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_requeue_of_an_item_that_is_not_a_dead_item_of_its_queue_reports_NotDead_and_writes_nothing()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         WorkQueue otherQueue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -611,12 +629,13 @@ public abstract class RetriesConformance
 
     // Rule 5: the item was claimed again after its lease ended; the first claim's writes change nothing, and the item is
     // still held with the current fence.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData("retry")]
     [InlineData("give-up")]
     [InlineData("release")]
     public async Task A_retry_a_give_up_or_a_release_with_a_reclaimed_fence_is_refused_and_writes_nothing(string write)
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -637,11 +656,12 @@ public abstract class RetriesConformance
     // The enqueue of the key, in a transaction still open, marks the held item to run again and locks its row. A retry
     // waits for that lock and keeps the mark it finds: after the retry's attempt the mark makes the item waiting again,
     // as a new count of attempts; without a mark the completed item is deleted, and the key adds a new one.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task A_retry_with_the_current_fence_waits_for_an_uncommitted_enqueue_of_the_key_and_keeps_its_mark(bool commit)
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -664,11 +684,12 @@ public abstract class RetriesConformance
 
     // As for a retry: the release waits for the lock, makes the item waiting at once with the attempt given back, and
     // keeps the mark it finds.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task A_release_with_the_current_fence_waits_for_an_uncommitted_enqueue_of_the_key_and_keeps_its_mark(bool commit)
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -689,11 +710,12 @@ public abstract class RetriesConformance
 
     // PQ1: a give-up that finds the mark of the committed enqueue revives the item at once, as its first attempt; one
     // that finds no mark leaves it dead, until a requeue.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task A_give_up_with_the_current_fence_waits_for_an_uncommitted_enqueue_of_the_key_and_is_revived_by_its_mark(bool commit)
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -713,9 +735,10 @@ public abstract class RetriesConformance
     }
 
     // PQ1: the dead item is waiting again, with the same id, as its first attempt.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_enqueue_of_a_dead_coalescing_item_revives_it_with_its_attempts_from_zero()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -734,9 +757,10 @@ public abstract class RetriesConformance
 
     // PQ1: an enqueue while the item was held marked it to run again; the give-up applies the mark as an enqueue of a
     // dead item would, so the item is waiting, not dead.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_give_up_of_a_coalescing_item_that_an_enqueue_marked_while_held_revives_it_with_its_attempts_from_zero()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -754,9 +778,10 @@ public abstract class RetriesConformance
     }
 
     // Question B: the longest delay of an enqueue is counted on the database's clock to its end, not cut short.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_enqueue_delay_of_3650_days_ends_at_its_whole_duration_by_the_database_clock()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -772,9 +797,10 @@ public abstract class RetriesConformance
         await AssertEndsAtItsWholeDurationAsync(queue, delay, () => ClaimsAnyAsync(store, queue, cancellationToken), cancellationToken);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_retry_delay_of_3650_days_ends_at_its_whole_duration_by_the_database_clock()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -788,9 +814,10 @@ public abstract class RetriesConformance
     }
 
     // The lease ends: the item is claimed again, as its next attempt.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_lease_of_two_days_ends_at_its_whole_duration_by_the_database_clock()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -802,9 +829,10 @@ public abstract class RetriesConformance
     }
 
     // The dead item expires: the next expiry is due.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_dead_retention_of_3650_days_ends_at_its_whole_duration_by_the_database_clock()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         TimeSpan retention = TimeSpan.FromDays(3650);
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = retention });
@@ -825,9 +853,10 @@ public abstract class RetriesConformance
 
     // A store whose statements are counted retries a batch, releases one, gives one up and requeues the dead items, as
     // workers and an application do.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_statements_per_item_of_a_retry_a_release_a_give_up_and_a_requeue_are_written_to_the_output()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         const int batch = 10;
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);

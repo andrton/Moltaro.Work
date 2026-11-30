@@ -1,5 +1,4 @@
 using Moltaro.Signals;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Tests.Workers;
@@ -16,7 +15,7 @@ public sealed class AttemptReasonTests
     // holding the run.
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(30);
 
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task A_reason_of_4001_characters_is_written_cut_to_4000(bool giveUp)
@@ -32,7 +31,7 @@ public sealed class AttemptReasonTests
     }
 
     // The 4000th character is the high half of a pair, so the 4000 characters would end inside it.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_reason_whose_4000th_character_begins_a_surrogate_pair_is_written_cut_to_3999()
     {
         var store = new HandOutWorkStore();
@@ -46,7 +45,7 @@ public sealed class AttemptReasonTests
         Assert.Equal(new string('r', 3999), ended.Reason);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_null_result_is_written_as_the_failure_that_the_handler_returned_no_result()
     {
         var store = new HandOutWorkStore();
@@ -60,7 +59,7 @@ public sealed class AttemptReasonTests
         Assert.Equal(failure.ToString(), ended.Reason);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_retry_without_a_reason_is_written_as_the_sentence_that_the_handler_asked_for_a_retry()
     {
         var store = new HandOutWorkStore();
@@ -73,7 +72,7 @@ public sealed class AttemptReasonTests
     }
 
     // An exception's text is the application's, and may hold what no provider stores.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_exception_text_with_U0000_and_an_unpaired_surrogate_is_written_with_U_FFFD_in_their_place()
     {
         var store = new HandOutWorkStore();

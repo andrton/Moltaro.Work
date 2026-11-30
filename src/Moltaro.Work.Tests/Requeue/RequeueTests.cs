@@ -1,6 +1,5 @@
 using Moltaro.Signals;
 using Moltaro.Work.Tests.Doubles;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Tests.Requeue;
@@ -47,18 +46,8 @@ public sealed class RequeueTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => requeue);
     }
 
-    [Fact]
-    public async Task A_requeue_that_passes_its_checks_is_not_supported_yet()
-    {
-        await using var signals = LoopbackSignalHost.Create();
-        var client = new WorkClient(new RecordingWorkStore(), signals);
-
-        Assert.Throws<NotSupportedException>(
-            () => { _ = client.RequeueAsync(Mail, 1, TestContext.Current.CancellationToken); });
-    }
-
     // The member stands for a worker of the queue, which waits for its signal.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_requeue_that_requeued_its_item_sets_the_signal_of_its_queue_once_after_the_store_answered()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -81,7 +70,7 @@ public sealed class RequeueTests
         Assert.Equal(1, sets.Value);
     }
 
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(WorkRequeueStatusEnum.NotDead)]
     [InlineData(WorkRequeueStatusEnum.KeyActive)]
     public async Task A_requeue_that_wrote_nothing_reports_its_status_and_sets_no_signal(WorkRequeueStatusEnum status)
@@ -96,7 +85,7 @@ public sealed class RequeueTests
     }
 
     // The store completes a requeue that committed with its status, also when the token was cancelled meanwhile.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_requeue_whose_token_is_cancelled_after_the_store_began_completes_with_its_status_and_sets_the_signal()
     {
         await using var signals = LoopbackSignalHost.Create();
@@ -115,7 +104,7 @@ public sealed class RequeueTests
     }
 
     // The signals were disposed, so the set fails: the requeue has committed, and the workers' idle bound covers it.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_requeue_whose_set_of_the_signal_fails_reports_its_status()
     {
         SignalHost signals = LoopbackSignalHost.Create();

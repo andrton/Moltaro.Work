@@ -106,7 +106,7 @@ public sealed class WorkClient
     }
 
     /// <summary>
-    /// Puts a dead item back: it is waiting at once, with its attempts counted from zero. Not implemented yet.
+    /// Puts a dead item back: it is waiting at once, with its attempts counted from zero.
     /// </summary>
     /// <param name="queue">The queue of the item.</param>
     /// <param name="itemId">The id of the dead item.</param>
@@ -133,9 +133,6 @@ public sealed class WorkClient
     /// </remarks>
     /// <exception cref="ArgumentNullException">Thrown by the call: <paramref name="queue"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentOutOfRangeException">Thrown by the call: <paramref name="itemId"/> is below 1.</exception>
-    /// <exception cref="NotSupportedException">
-    /// Thrown by the call after its argument checks: requeueing is not implemented yet.
-    /// </exception>
     /// <exception cref="DbException">Reported by the task: the database failed; the driver's exception.</exception>
     /// <exception cref="OperationCanceledException">
     /// Reported by the task: <paramref name="cancellationToken"/> was cancelled before the requeue committed.
@@ -150,6 +147,29 @@ public sealed class WorkClient
             return Task.FromCanceled<WorkRequeueStatusEnum>(cancellationToken);
         }
 
-        throw new NotSupportedException("Requeueing a dead item is not implemented yet.");
+        return RequeueAndWakeAsync(queue, itemId, cancellationToken);
+    }
+
+    // The store's requeue completes with its status once its transaction committed, also when the token was cancelled
+    // meanwhile; the set that follows takes no token, so that such a requeue completes too (W8).
+    private async Task<WorkRequeueStatusEnum> RequeueAndWakeAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
+    {
+        WorkRequeueStatusEnum status = await Store.RequeueAsync(queue, itemId, cancellationToken).ConfigureAwait(false);
+
+        if (status != WorkRequeueStatusEnum.Requeued)
+        {
+            return status;
+        }
+
+        try
+        {
+            await Signals.SetAsync(queue.SignalKey, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (ObjectDisposedException)
+        {
+            // The requeue has committed, so its status is the result; the workers' idle bound covers the set.
+        }
+
+        return status;
     }
 }
