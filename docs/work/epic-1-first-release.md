@@ -240,38 +240,30 @@ here for the owner, with the sprint and the reason.
   handing on take the words of W7 and W16. After a failed wait for the signal, the worker
   raises neither event during its stop, and `RunAsync` ends with the wait's exception alone:
   the planner's answer to Q5. S7 makes both.
-- **S9, the lease's token.** The token of `IWorkHandler.HandleAsync` is cancelled at the
-  lease's end by a token source on the worker's clock, as the attempt's timeout already is. Its
-  sentence "The token is cancelled when the lease's end is reached by the worker's clock; a
-  system timer can fire a few milliseconds late, …" becomes "The token is cancelled at the
-  lease's end by the worker's clock, as a system timer fires: up to one tick of it early, or a
-  few milliseconds late, when another worker may already hold the item. The fence, not the
+- **S9, the lease's token.** A token source on the worker's clock cancels the handler's token
+  at the lease's end, as for the timeout (question A of the architect's review of Stage 2). The
+  sentences of `IWorkHandler.HandleAsync` and `RunAsync` on it become: "The token is cancelled
+  at the lease's end by the worker's clock, as a system timer fires: up to one tick of it early,
+  or a few milliseconds late, when another worker may already hold the item. The fence, not the
   token, decides who may write: it refuses this holder's write once another claim took the
-  item.", and the paragraph of `RunAsync` on the token says the same. Question A of the
-  architect's review of Stage 2, joined to S9 by the coordinator on 30 November 2026: the
-  hand-made lease timer and its lock go, about 60 lines. S9 makes it.
-- **S9, a give-up before the handler.** A claim beyond the attempt limit, after the lease of
-  the last attempt ended, gives the item up without running its handler, as S9's acceptance
-  already says; `WorkAttemptEndedEventArgs.Exception` is `null` also then, the summary of
-  `WorkAttemptOutcomeEnum.Dead` names that case, and `RunAsync` names it with the other writes.
-  The planner, with Stage 3's contract. S9 makes it.
+  item." S9 makes it.
+- **S9, a give-up before the handler.** A claim beyond the attempt limit gives its item up
+  without the handler: `WorkAttemptEndedEventArgs.Exception` is `null` then, and the summary of
+  `WorkAttemptOutcomeEnum.Dead` and `RunAsync` name the case. The planner. S9 makes it.
 - **S11, the next claimable time of a scoped queue.** `WorkNextDue.UntilClaimable` leaves out a
   waiting item whose scope is held. The owner decided it on 29 November 2026 (Q2), so that a
   due item behind a held scope does not hide the later due times of the other scopes. S11
   makes it.
-- **S12, `WorkMetrics`.** A public static class whose `MeterName` is `"Moltaro.Work"` and whose
-  remarks name the seven instruments of S12's brief, with their units and their tag
-  `moltaro.work.queue`. The plan fixed the names before Stage 3; this is where an application
-  finds them. S12 makes it.
-- **S12, `WorkNextDue.Depth` and `OldestDueAge`.** The look of `IWorkStore.GetNextDueAsync`
-  also returns the number of the queue's waiting items and the age of its oldest due one, which
-  the gauges report as of the worker's last look, adding no statement: a change of the provider
-  contract that the plan left to the owner with this stage. S12 makes it; S14 and S15 compute
-  both.
-- **S12, a look at a backlog.** The remarks of `RunAsync` gain: "While its claims keep finding
-  more than its free lanes take, it looks once its last look is an idle bound old, so that it
-  still deletes expired items and reports its gauges." The planner's answer to Q10. S12 makes
-  it.
+- **S12, `WorkMetrics`.** A public static class with `MeterName`, `"Moltaro.Work"`, whose
+  remarks name the seven instruments of S12's brief; the plan fixed their names. S12 makes it.
+- **S12, `WorkNextDue.Depth` and `OldestDueAge`.** The look also returns the number of the
+  queue's waiting items and the age of its oldest due one, for the gauges: no statement more,
+  but every look counts the waiting index, and S12 reports that time over 100 000 waiting
+  items. A change of the provider contract, left to the owner with this stage. S12 makes it.
+- **S12, a look at a backlog.** `RunAsync`'s remarks gain W16's sentence of Q10: "A claim that
+  fills its free lanes is followed by a look once the last look is an idle bound old, so that a
+  worker whose claims keep finding more still deletes expired items and reports its gauges." S12
+  makes it.
 
 ## Open questions
 
@@ -443,9 +435,10 @@ owner with this plan. Briefs point to these entries; the contract of Stage 1 car
   zero again, the item is locked by a transaction whose end wakes a worker — a commit and its
   `WakeAsync`, or another worker's write (W16) — so the worker waits for the signal or the
   idle bound, not for that time, and the idle bound covers a rollback. A delete that takes
-  fewer than its batch is followed by a look, after which a reached expiry counts as none: the
-  rows left are locked by a requeue or a reviving enqueue, whose end wakes a worker, and the
-  idle bound covers a rollback (the planner, 30 November 2026, with S12's contract). The
+  nothing is followed by a look, after which a reached expiry counts as none, with or without a
+  free lane: the rows are locked by a requeue, a reviving enqueue or a give-up's revival, whose
+  end wakes a worker. With a free lane the idle bound covers a rollback; without one the next
+  look comes at an attempt's end or at the look of Q10 (W16). The planner, 30 November 2026. The
   owner's answer to Q2 of 29 November 2026 added the held scope and the look after a claim that
   took nothing; the second look after a zero one is the coordinator's, which the owner decides
   with Stage 2.
@@ -493,9 +486,9 @@ owner with this plan. Briefs point to these entries; the contract of Stage 1 car
   the retry's delay. While no lane is free it does not wait for its signal, which a set then
   hands to another member or leaves pending for its next wait. A worker woken for nothing
   costs a claim and a look. The owner's answer to Q3 of 29 November 2026 made the claim
-  report whether more is claimable. A claim that filled its free lanes is followed by a look
-  once the last look is an idle bound old, so that a worker whose claims keep finding more
-  still learns its next expiry: the planner's answer to Q10 of 30 November 2026.
+  report whether more is claimable. A claim that fills its free lanes is followed by a look
+  once the last look is an idle bound old, so that a worker whose claims keep finding more still
+  deletes expired items and reports its gauges: the planner's answer to Q10.
 
 ### Rules and their tests
 
@@ -509,7 +502,7 @@ tested in `Moltaro.Work.Tests`; "conformance" is the suite on each real database
 | 3. Waiting is bounded without polling | Policy: the wait is the shorter of the next due time and the idle bound; conformance, worker: no statement while idle, none for a locked due row (W7), two workers share a burst (W16) | S7 |
 | 4. A claim is exclusive | Conformance: many claimers at once never return one item twice | S6 |
 | 5. Every write of a holder is fenced | Conformance: every write with a reclaimed fence is refused | S6 |
-| 6. A lease is kept alive | Conformance: a heartbeat moves the lease; an ended lease makes the item claimable and counts the attempt; policy: when a lease counts as lost | S6, S7 |
+| 6. A lease is kept alive | Conformance: a heartbeat moves the lease; an ended lease makes the item claimable and counts the attempt; policy: the lease's end | S6, S7 |
 | 7. Retried, then given up | Policy: delay of each attempt, give up after the limit; conformance: retry, dead with reason, requeue | S9 |
 | 8. Retry state lives in the item | Conformance: a new store and worker continue the attempts | S9 |
 | 9. At least once | Conformance: of two holders of one item, only the current one completes | S6 |
@@ -1516,10 +1509,8 @@ approved by the owner that day. Its public changes, `WorkClaimResult` and `WorkH
 
 ## Stage 3: hardening and widening on PostgreSQL
 
-Its contract is written out below, with what Stage 2 and the architect's review of 30 November
-2026 taught. Its public changes are sentences of documentation (S9, S12), `WorkMetrics` and two
-values of `WorkNextDue` (S12), listed under [Changes of the contract](#changes-of-the-contract)
-with S11's; every other type and member named here is internal, approved by the coordinator.
+Its contract is written out below. Its public changes are listed under [Changes of the
+contract](#changes-of-the-contract); every other type and member is internal.
 
 ### S9 · Retries, dead items, release and requeue; logs and runs
 
@@ -1530,21 +1521,22 @@ with S11's; every other type and member named here is internal, approved by the 
   limit the item is dead with its reason; a requeue puts it back; a stop releases what runs.
   Log and run queues on PostgreSQL: payloads, keys while active (W2), log items deleted
   after success (PQ2), runs kept with their outcome. It carries S10, which the owner merged
-  into it on 29 November 2026.
-- **Contract, public.** No new member. `RetryAsync`, `GiveUpAsync`, `ReleaseAsync` and
-  `RequeueAsync` of PostgreSQL, `EnqueueAsync` and `CompleteAsync` for log and run items, and
-  `WorkClient.RequeueAsync` work, and their `NotSupportedException` goes with the "Not
-  implemented yet" sentences of `RunAsync` and `IWorkHandler` on these writes. Sentences of
-  documentation, in the commit that carries what they describe: the lease's token (question A)
-  and the give-up before the handler, as [Changes of the contract](#changes-of-the-contract)
-  words them.
+  into it on 29 November 2026. If one agent cannot carry it, it splits at the shapes: logs and
+  runs run as S10 after it — their enqueue, completion and the release of the key, requeue's
+  `KeyActive`, area `Shapes` and sample 06.
+- **Contract, public.** No new member. The writes, requeue, and the enqueue and completion of
+  log and run items work on PostgreSQL. `WorkClient.RequeueAsync` loses its "Not implemented
+  yet." and its `NotSupportedException`, `RunAsync` and `IWorkHandler` their sentences on these
+  writes. The sentences of [Changes of the contract](#changes-of-the-contract) come with what
+  they describe.
 - **Contract, internal: the decision of an attempt,** in `Moltaro.Work.Policy`, tested in
   folder `Policy`.
 
   ```csharp
   namespace Moltaro.Work.Policy;
 
-  internal enum AttemptEndEnum { Completed = 1, Retry = 2, GiveUp = 3, Failed = 4 }      // how the handler ended
+  // How the handler ended, a failure as Retry: not WorkHandlerResultEnum, as Policy uses nothing of the library.
+  internal enum AttemptEndEnum { Completed = 1, Retry = 2, GiveUp = 3 }
   internal enum AttemptWriteEnum { Complete = 1, Retry = 2, GiveUp = 3, Release = 4 }   // what the worker writes
 
   internal static class AttemptPolicy   // rules 6 and 7, W9, W13
@@ -1554,7 +1546,7 @@ with S11's; every other type and member named here is internal, approved by the 
       public static bool IsBeyondLimit(int attempt, int attemptLimit);
 
       // After the handler: Complete for Completed, also after the timeout or the stop; Release for anything else once
-      // the stop began (W9); GiveUp for GiveUp, and for Retry or Failed at the limit; Retry otherwise.
+      // the stop began (W9); GiveUp for GiveUp, and for Retry at the limit; Retry otherwise.
       public static AttemptWriteEnum GetWrite(AttemptEndEnum end, int attempt, int attemptLimit, bool stopping);
 
       // The delay of a retry of attempt n: retryDelay doubled n − 1 times, at most maxRetryDelay, without overflow.
@@ -1569,8 +1561,10 @@ with S11's; every other type and member named here is internal, approved by the 
   }
   ```
 
-  The three tests of `LeasePolicyTests` state the same edges of `GetLeaseEnd`, a change of
-  their assertions that the coordinator approves with this contract.
+  The three tests of `LeasePolicyTests` become one: a lease ends its duration after its renewal
+  was sent. Their edge, lost at the end itself, moves to where the end is compared: the lease's
+  token source, which `LostLeaseTests` hold, and the heartbeat's "reached" check. The
+  coordinator approved the change with this contract.
 - **Contract, internal: the attempt,** with question A.
 
   ```csharp
@@ -1592,11 +1586,11 @@ with S11's; every other type and member named here is internal, approved by the 
 
   - **The lease** is a `CancellationTokenSource` on the client's clock, as the timeout already
     is, due at `TimerDelay.Until(LeasePolicy.GetLeaseEnd(…), now)`: `Renewed` moves it with
-    `CancelAfter`, `LoseLease` cancels it, and the handler's token links the stop, the timeout
-    and the lease. The `ITimer`, its callback and the lock go. The loop owns the sources:
-    `WorkLanes` disposes an attempt when it takes it out, so that no renewal meets a disposed
-    source, and `RunAsync` disposes nothing. `WorkLanes.HeartbeatAsync` leaves out a lease whose
-    `GetLeaseEnd` is reached and ends at the earliest `GetLeaseEnd` it renews.
+    `CancelAfter`, `LoseLease` cancels it with `CancelAsync`, off the loop, and the handler's
+    token links the stop, the timeout and the lease. The `ITimer`, its callback and the lock go.
+    The loop owns the sources: `WorkLanes` disposes an attempt when it takes it out, so that no
+    renewal meets a disposed source, and `RunAsync` disposes nothing. `WorkLanes.HeartbeatAsync`
+    leaves out a lease whose `GetLeaseEnd` is reached, and ends at the earliest end it renews.
   - **`RunAsync`.** At its top, a claim that `IsBeyondLimit` is given up without the handler,
     with the reason "Attempt {n} is beyond the attempt limit of {limit}: the lease of the attempt
     before it ended without an outcome." and no exception. Otherwise it runs the handler and keeps
@@ -1607,39 +1601,35 @@ with S11's; every other type and member named here is internal, approved by the 
     write, which takes `CancellationToken.None` (W9), and a retry takes `GetRetryDelay`.
   - **Reasons.** A retry or a give-up writes the handler's reason; for a failure, the
     exception's `ToString()`; for a `Retry()` without one, "The handler asked for a retry.".
-    `WorkChecks.CutReason(string reason)` returns a reason of up to 4000 characters unchanged,
-    and otherwise its first 4000, or 3999 when the 4000th is a high surrogate. `AttemptEnded`
-    reports the reason written with `Retried` and `Dead`, and the exception whenever the handler
-    failed.
+    `WorkChecks.CutReason(string reason)` replaces U+0000 and each unpaired surrogate with
+    U+FFFD, so that every provider stores it, and keeps at most 4000 characters, 3999 when the
+    4000th is a high surrogate. `AttemptEnded` reports the reason written with `Retried` and
+    `Dead`, and the exception whenever the handler failed.
 - **The loop.** When it reports `Retried`, the claimable time it knows becomes the earlier of
   itself and its now plus `GetRetryDelay` of that attempt, so that its next deadline is at most
   the retry's delay also when the freed lane claimed without a look (W16). When it reports
   `Released`, it sets the queue's key with `CancellationToken.None`, because the stop has
   cancelled its own token (W16). `RunAsync` no longer returns `null`, so `TakeEnded` of
   `WorkLanes` returns `Task<WorkAttemptEndedEventArgs>`.
-- **On PostgreSQL,** each operation is one statement, in `InOwnTransactionAsync` (S7R) at READ
-  COMMITTED but for the enqueue, which runs in the caller's transaction (W10). A fenced write
-  waits for a transaction that locks its row and decides by the row as that transaction left
-  it, as `CompleteAsync` does, so that the current fence is never refused. An item with a scope
-  is refused until S11, as `CompleteAsync` refuses it.
-
-  | Member | Effect |
-  | --- | --- |
-  | `RetryAsync` | Waiting at now plus the delay; the reason; attempts and mark kept |
-  | `GiveUpAsync` | Dead, `finished_at` now, the reason; a log or run item gives up its `active_key`; a coalescing item with a mark is revived at the mark with attempts 0 (PQ1) |
-  | `ReleaseAsync` | Waiting at now with one attempt fewer; mark and reason kept |
-  | `CompleteAsync` | A log item deleted; a run finished, `finished_at` now, its `active_key` given up |
-  | `EnqueueAsync` | A log or run item waiting with its payload; with a key an active item has, `KeyActive` with that item's id and the payload dropped; it waits for an uncommitted enqueue of the key, as the coalescing upsert does |
-  | `RequeueAsync` | A dead item of the queue waiting at now, attempts 0, the reason kept; a log or run item takes its `active_key` again, or reports `KeyActive` when an active item has the key, also one whose enqueue commits while the requeue waits for it, and never the unique violation. Its commit does not take the token, so that a requeue that committed completes with its result (`IWorkStore`) |
-
-  `WorkClient.RequeueAsync` sets the queue's key after `Requeued`, with `CancellationToken.None`,
-  and reports nothing of the set, as its remarks say.
+- **On PostgreSQL,** one statement each, in `InOwnTransactionAsync` (S7R) at READ COMMITTED but
+  for the enqueue (W10); `docs/storage.md` and `IWorkStore` say what each does. Beyond them:
+  - a fenced write waits for a transaction that locks its row and decides by the row as it left
+    it, as `CompleteAsync` does, so the current fence is never refused; a scope stays refused
+    until S11;
+  - a log or run enqueue waits for an uncommitted enqueue of its key, and one that reports
+    `KeyActive` locks the active row until the caller commits, as a coalescing enqueue does, so
+    the holder's heartbeats skip it meanwhile; `docs/storage.md`'s "Nothing" says so;
+  - a requeue reports `KeyActive` also against an enqueue that commits while it waits, never the
+    unique violation, and commits without its token, so that a requeue that committed completes
+    with its result: `InOwnTransactionAsync` gains `bool commitWithoutToken = false`, which only
+    the requeue sets. `WorkClient.RequeueAsync` then sets the key with `CancellationToken.None`.
 - **Acceptance.**
   - Policy: each member of `AttemptPolicy` and `GetLeaseEnd` at its edges, `GetRetryDelay` at
     attempt 1000 with delays of 3650 days included.
   - `Moltaro.Work.Tests`, area `Workers`, over doubles: a reason of 4001 characters is written
-    cut to 4000, one whose 4000th character begins a surrogate pair to 3999; a `null` result and
-    a `Retry()` without a reason write their sentences; `LostLeaseTests` pass unchanged.
+    cut to 4000, one whose 4000th character begins a surrogate pair to 3999; a `null` result, a
+    `Retry()` without a reason and an exception text with U+0000 write their sentences;
+    `LostLeaseTests` pass unchanged.
   - Conformance, area `Retries`: a failing handler's item is due again after the backoff by the
     database's clock, with the next attempt, and starts then without a signal (W16); a retried
     item whose worker's one lane another item keeps busy wakes another member at its due time,
@@ -1710,14 +1700,15 @@ with S11's; every other type and member named here is internal, approved by the 
     transaction, in its one statement where it can; a held item whose lease ended is claimed
     again with the row that names it, and no other item of its scope. Each fenced write that
     ends a hold — `CompleteAsync`, with a mark applied or not, `RetryAsync`, `GiveUpAsync`, with
-    a revival or not, and `ReleaseAsync` — deletes the row in its own statement where the fence
-    held; a refused write leaves it. S9's refusal of an item with a scope goes.
+    a revival or not, and `ReleaseAsync` — deletes the row in its own statement, after it locked
+    its item, where the fence held; a refused write leaves it. S9's refusal of a scope goes.
   - A scoped claim takes, of the claimable items in S6's order, at most one per scope and none
     whose scope has a row; items without a scope are not serialized. It leaves out held and
     repeated scopes before it counts, so that the waiting items of a held scope never fill a
     batch. Claims insert their scope rows in the order of the scope, so that two claims never
-    wait for each other's rows in a cycle. `MoreClaimable` counts only an item that a larger
-    count would have taken.
+    wait for each other's rows in a cycle; of two claims racing for one free scope, the item
+    whose row the other inserted is left out, never a unique violation. `MoreClaimable` counts
+    only an item a larger count would have taken, so it is false when the claim took fewer.
   - `EnqueueAsync` stores the scope with the item it adds, for every shape; a coalescing item
     keeps the scope of the enqueue that added it (W3).
   - `GetNextDueAsync`: `UntilClaimable` as for an unscoped queue, over the waiting items whose
@@ -1791,12 +1782,11 @@ with S11's; every other type and member named here is internal, approved by the 
     | `moltaro.work.depth` | `Gauge<long>` | `{item}` | `Depth`, at each look |
     | `moltaro.work.oldest_due_age` | `Gauge<double>` | `s` | `OldestDueAge` in seconds, 0 for `null`, at each look |
 
-  - `idle_claims` counts the items found only at the idle bound, not at a signal or a known due
-    time: a rising count says that wakes are missing or late — `WakeAsync` not called, or
-    called before the commit — or that the signal host is out of reach. It also counts the items
-    whose holder died and the rows that W7 waits out, which the idle bound brings by design, so
-    it rises after a crash too. It replaces the Warning of the hosting package that S8 was to
-    design, by the coordinator's decision of 29 November 2026.
+  - A rising `idle_claims` says that wakes are missing or late, or the signal host out of
+    reach; it also counts items whose holder died and rows that W7 waits out. It replaces the
+    Warning that S8 was to design (the coordinator, 29 November 2026).
+  - The summary of `WorkWorker.Failed` names a failed delete, and `RunAsync`'s "Not implemented
+    yet" on deletes goes.
 - **Contract, internal: the wait.**
 
   ```csharp
@@ -1808,10 +1798,10 @@ with S11's; every other type and member named here is internal, approved by the 
       // claimableAt and Expired at expiredAt, Claimable at a tie, when it is at most idleBound after lookedAt, else
       // IdleBound at lookedAt plus idleBound. Without one: the earlier of HandOn at claimableAt and Expired at
       // expiredAt, HandOn at a tie, or null. A reached claimableAt counts as none when afterEmptyClaim, and a reached
-      // expiredAt when afterPartialDelete, the look after a delete that took fewer than its batch (W7).
+      // expiredAt, in both branches, when afterEmptyDelete, the look after a delete that took nothing (W7).
       public static WaitDeadline? GetDeadline(
           DateTimeOffset lookedAt, DateTimeOffset? claimableAt, DateTimeOffset? expiredAt, TimeSpan idleBound,
-          bool laneFree, bool afterEmptyClaim, bool afterPartialDelete);
+          bool laneFree, bool afterEmptyClaim, bool afterEmptyDelete);
   }
   ```
 
@@ -1820,12 +1810,10 @@ with S11's; every other type and member named here is internal, approved by the 
     exactly while a lane is free (W16), and otherwise for a timer to the deadline, whatever its
     kind. S7 tells the two apart by `HandOn`, which `Expired` without a free lane breaks.
   - **The delete pass.** At an `Expired` deadline the worker deletes up to
-    `RetentionBatchSize`, again while a batch is full, then looks; it needs no free lane. A
-    claim or a look that an attempt's end asks for goes before its next batch, and a delete that
-    fails is a pass that failed (W12).
-  - **A look at a backlog.** A claim that filled its free lanes is followed by a look once the
-    last look is an idle bound old, so that a worker whose claims keep finding more still learns
-    its next expiry and takes its gauges (W16, Q10).
+    `RetentionBatchSize`, then looks; the next batch comes at that look's `Expired` deadline,
+    after a due claim at a tie, so attempt ends, heartbeats and signals come between batches.
+    It needs no free lane and costs one look per batch; a failed delete is a failed pass (W12).
+  - **A look at a backlog,** as W16 says (Q10).
   - **How a wait ended** is recorded where the `IdleBound` deadline is reached and read by the
     claim that follows its look, with `idle_claims` and its test, in the fewest places that hold
     the rule: S7R removed the record that S7 wrote in six places and nothing read.
@@ -1833,13 +1821,15 @@ with S11's; every other type and member named here is internal, approved by the 
   after their retention by the database's clock, and not before; a delete removes at most
   its batch, oldest first; a waiting or held item is never deleted, and a delete neither
   waits for nor removes an item that a requeue or a reviving enqueue holds locked, which
-  costs no statement until that transaction ends or the idle bound (W7); a worker
-  deletes expired items at their expiry without a signal, also while every lane is busy, and
-  one whose claims keep its lanes full deletes them at most an idle bound late; S4B's case: a
-  finished run and a dead item are each deleted after their own retention. Area `Claims`:
-  `Depth` and `OldestDueAge` of a look over waiting items due and not due. Policy: the wait
-  with an expiry before the next due time, with and without a free lane, at a tie, and after
-  a delete that took fewer than its batch. A `MeterListener` in area `Worker` sees each
+  costs no statement until that transaction's wake or the idle bound, and without a free lane
+  until an attempt's end (W7); a worker deletes at the expiry without a signal, also while
+  every lane is busy, and one whose claims keep its lanes full at most an idle bound late; an
+  item that falls due during a delete of many batches starts at its due time, and heartbeats go
+  on during the pass; S4B's case: a finished run and a dead item are each deleted after their
+  own retention. Area `Claims`: `Depth` and `OldestDueAge` over waiting items due and not due,
+  and the time of a look over 100 000 waiting items written to the output, as S6 writes its
+  statements. Policy: the wait with an expiry, with and without a free lane, at a tie, and
+  after a delete that took nothing. A `MeterListener` in area `Worker` sees each
   instrument with its tag after the event it counts, `moltaro.work.idle_claims` after a claim
   at the idle bound and not after one at a signal, and the gauges after a look; the idle
   statement count of S7 is unchanged. "Deployment" of `README.md` says that `idle_claims`
@@ -1848,7 +1838,7 @@ with S11's; every other type and member named here is internal, approved by the 
   1. Retention never deletes an item that is not finished or dead, nor before its state's
      retention by the database's clock, also against a requeue, a reviving enqueue and a
      give-up's revival, and never waits for a locked row.
-  2. Bounded batches, oldest first, each state under its own retention.
+  2. Bounded batches with a look between them, oldest first, each state under its retention.
   3. No statement while nothing is due: deletes at expiry without a signal, the idle statement
      count, a delete behind a lock that costs nothing until the lock ends or the idle bound
      (W7); deletes under a backlog at most an idle bound late; the hand-on once per due time
@@ -1945,8 +1935,7 @@ of Stage 4 with its refactoring sprint if one is taken.
 - **Measured.** Statements per item for claim and completion in a batch, through the
   drivers' tracing; from a due time, and from a commit and its `WakeAsync`, to the start of
   the handler (targets: one second, one wake-up); statements of an idle queue (target: one
-  per idle bound); an item whose holder died starts within an idle bound, not a second (W7); a
-  look over 100 000 waiting items, which counts the depth (S12).
+  per idle bound); an item whose holder died starts within an idle bound, not a second (W7).
   Each figure names the processor, the system and the versions, never a host; the
   coordinator records them in `README.md`.
 - **Acceptance.** The figures, as "Measured" says. Both forms of each explanation say the

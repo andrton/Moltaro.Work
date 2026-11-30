@@ -68,7 +68,7 @@ An entry is numbered `Q1`, `Q2`, … and keeps its number for good:
 | **Question** | A worker whose claim fills its free lanes and reports more claimable work hands the signal on and does not look (W16). Under a backlog that does not drain it never looks: it learns no next expiry, so it deletes nothing (rule 11), and gauges taken at each look keep the values of the last look before the backlog. What keeps rule 11 and the gauges under a backlog? |
 | **Until answered** | Nothing deletes or reports gauges yet; S12 builds the answer |
 | **Decides** | The planner, as it follows from rule 11, and it reports to the owner |
-| **Answered** | 30 November 2026, by the planner: a claim that filled its free lanes is followed by a look once the last look is an idle bound old, one statement per idle bound under a backlog, which is not a statement while nothing is due. The rule lives in W16 of the [plan](epic-1-first-release.md#where-the-concept-is-silent) and in S12's brief, and its sentence of `RunAsync` under "Changes of the contract" |
+| **Answered** | 30 November 2026, by the planner: a claim that fills its free lanes is followed by a look once the last look is an idle bound old, one statement per idle bound under a backlog, which is not a statement while nothing is due. The rule lives in W16 of the [plan](epic-1-first-release.md#where-the-concept-is-silent) and in S12's brief, and its sentence of `RunAsync` under "Changes of the contract" |
 
 ### Q4. A cancellation that the SQL Server driver reports as its own error
 
