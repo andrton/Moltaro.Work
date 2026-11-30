@@ -1962,8 +1962,10 @@ shared case, the scope race among them, which S12R moved from `ScopeRaceTests` i
   `UPDLOCK, HOLDLOCK` would take key-range locks, which make claims of neighbouring scopes wait for
   each other. So the primary key ignores a duplicate: the insert waits for the other claim's
   uncommitted row and, once that committed, discards its own with a warning, not an error, or, once
-  it rolled back, inserts it. The claim takes an item of a scope only where the scope row names that
-  item after the insert, as it reads it in the batch, whatever `OUTPUT` reports of a discarded row.
+  it rolled back, inserts it. The claim takes an item of a scope only where its own insert added the
+  scope row, as `@@ROWCOUNT` of that one-row insert tells, as PostgreSQL's takes it only where
+  `RETURNING` of `ON CONFLICT DO NOTHING` returns it: a row that another transaction committed may
+  name the very item.
   It inserts the rows one after another in the order of the scope, because `INSERT … SELECT … ORDER
   BY` does not promise the order of its locks.
 - **The scoped claim's lock in order.** It chooses the first due item of each free scope on the

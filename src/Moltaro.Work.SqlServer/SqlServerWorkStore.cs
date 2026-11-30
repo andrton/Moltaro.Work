@@ -34,13 +34,16 @@ namespace Moltaro.Work.SqlServer;
 /// The transactions of its own operations run at READ COMMITTED. The caller's transaction of
 /// <see cref="EnqueueAsync"/> may run at any isolation. At any isolation an enqueue may fail as a deadlock victim
 /// (1205), and under SNAPSHOT with an update conflict (3960), both as a <see cref="SqlException"/>: the caller rolls
-/// its transaction back and retries it, as for any write.
+/// its transaction back and retries it, as for any write. Inside its batch the enqueue handles the duplicate key that a
+/// concurrent insert of its key causes, once that insert committed, as an enqueue into that item; every other error
+/// reaches the caller unchanged.
 /// </para>
 /// <para>
 /// Once the token of any of its operations is cancelled, a failure of the driver ends the task cancelled, with the
 /// driver's exception as its inner one. Microsoft.Data.SqlClient reports the cancellation of a command it sent as a
-/// <see cref="SqlException"/> of error number 0, "Operation cancelled by user.", and of a command not yet sent as an
-/// <see cref="InvalidOperationException"/>: that is the caller's cancellation, not a database error.
+/// <see cref="SqlException"/> of error number 0 or 3980, with "Operation cancelled by user." among its errors, and of a
+/// command not yet sent as an <see cref="InvalidOperationException"/>: that is the caller's cancellation, not a database
+/// error.
 /// </para>
 /// <para>
 /// Every member may be called from any thread at any time. Every member is implemented, for items of every shape, with

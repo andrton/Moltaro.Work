@@ -200,7 +200,10 @@ Rules every provider keeps:
 
 There is no read API. The tables, their columns and the states above are part of the contract, so
 an application reads them with its own SQL, read only: the history of its runs, or its dead items
-with their reasons. It writes to them only through the store.
+with their reasons. It writes to them only through the store. It reads them at READ COMMITTED: on
+SQL Server a read at REPEATABLE READ or SERIALIZABLE keeps locks that claims, heartbeats, deletes and
+the writes of an item's holder wait for until its transaction ends, and a transaction that then
+enqueues may deadlock with one of them.
 
 The history of a run queue is its rows, for example the latest runs of the queue `imports`:
 
@@ -273,12 +276,15 @@ bytes.
   enqueue may run at any isolation.
 - **Errors of an enqueue.** At any isolation an enqueue may fail as a deadlock victim (1205), and
   under SNAPSHOT with an update conflict (3960). Both reach the caller as a `SqlException`, and SQL
-  Server has then rolled the transaction back.
+  Server has then rolled the transaction back. Inside its batch the enqueue handles the duplicate key
+  that a concurrent insert of its key causes, once that insert committed, as an enqueue into that
+  item; every other error reaches the caller unchanged.
 - **Cancellation.** Once the token of any of the store's operations is cancelled, a failure of the
   driver ends the task cancelled, with the driver's exception as its inner one.
   Microsoft.Data.SqlClient reports the cancellation of a command it sent as a `SqlException` of
-  error number 0, "Operation cancelled by user.", and of a command not yet sent as an
-  `InvalidOperationException`: that is the caller's cancellation, not a database error.
+  error number 0 or 3980, with "Operation cancelled by user." among its errors, and of a command not
+  yet sent as an `InvalidOperationException`: that is the caller's cancellation, not a database
+  error.
 
 The filtered indexes stand for PostgreSQL's partial ones, and the checks are spelled out, because
 T-SQL does not compare two conditions. `datetime2(6)` keeps microseconds, in UTC, and the collation
