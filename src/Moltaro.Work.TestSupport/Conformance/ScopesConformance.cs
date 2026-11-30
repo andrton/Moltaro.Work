@@ -319,17 +319,19 @@ public abstract class ScopesConformance
 
     // The claim inserts the scope row, which names the item it took. The write ends the hold and deletes the row, so the
     // next claim takes the scope's other item, which was due before a retried or released item is again, and inserts its
-    // row.
+    // row. The completion of a log item deletes it and that of a run finishes it, each with a statement of its own.
     [Theory]
-    [InlineData("complete")]
-    [InlineData("retry")]
-    [InlineData("give-up")]
-    [InlineData("release")]
-    public async Task A_write_that_ends_a_hold_deletes_its_scope_row_and_the_next_item_of_the_scope_is_claimed(string write)
+    [InlineData(WorkShapeEnum.Coalescing, "complete")]
+    [InlineData(WorkShapeEnum.Coalescing, "retry")]
+    [InlineData(WorkShapeEnum.Coalescing, "give-up")]
+    [InlineData(WorkShapeEnum.Coalescing, "release")]
+    [InlineData(WorkShapeEnum.Log, "complete")]
+    [InlineData(WorkShapeEnum.Run, "complete")]
+    public async Task A_write_that_ends_a_hold_deletes_its_scope_row_and_the_next_item_of_the_scope_is_claimed(WorkShapeEnum shape, string write)
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
+        WorkQueue queue = ConformanceDatabase.CreateQueue(shape, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
         await _database.EnqueueCommittedAsync(store, queue, "invoice-1", "customer-7", cancellationToken);
         await _database.EnqueueCommittedAsync(store, queue, "invoice-2", "customer-7", cancellationToken);
@@ -585,6 +587,78 @@ public abstract class ScopesConformance
         await clock.WaitForTimersAsync(1, start + (options.IdleBound * 2), cancellationToken);
 
         Assert.Equal(idle + 1, statements.Value);
+    }
+
+    // W16: the stopping worker holds the scope's first item with its one lane, and the other worker has looked, found
+    // the scope's second item behind the hold, and waits for its idle bound. The stop's leave hands on the signal that the
+    // stopping worker held since it joined; the other worker claims and looks for nothing, because the hold has not
+    // ended, and waits again. Only then does the handler complete, after its token was cancelled, and the stopping worker,
+    // which claims nothing, hands on after that write: the other worker starts the second item without a clock moved.
+    [Fact]
+    public async Task A_completion_during_a_stop_hands_the_next_item_of_its_scope_on_to_another_worker()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        using CancellationTokenSource deadline = StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-1", "customer-7", cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-2", "customer-7", cancellationToken);
+        var statements = new StatementCount();
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        var options = new WorkWorkerOptions();
+        var holding = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var complete = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var holdingHandler = new DelegateHandler(async (_, token) =>
+        {
+            holding.TrySetResult();
+
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            }
+            catch (OperationCanceledException)
+            {
+            }
+
+            await complete.Task;
+
+            return WorkHandlerResult.Completed;
+        });
+        var started = new TaskCompletionSource<WorkItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var otherHandler = new DelegateHandler((item, _) =>
+        {
+            started.TrySetResult(item);
+
+            return Task.FromResult(WorkHandlerResult.Completed);
+        });
+
+        await using var stopping = ConformanceWorker.Start(new WorkClient(store, signals, clock), queue, holdingHandler, options);
+        await holding.Task.WaitAsync(cancellationToken);
+        var otherClient = new WorkClient(_database.CreateStore(statements), signals, clock);
+        await using var other = ConformanceWorker.Start(otherClient, queue, otherHandler, options);
+        await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
+        int waiting = statements.Value;
+        Task stop = stopping.StopAsync();
+
+        try
+        {
+            await statements.WaitForAsync(waiting + 2, cancellationToken);
+            await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
+            Assert.False(started.Task.IsCompleted);
+        }
+        finally
+        {
+            // The handler ends also when an assertion failed, so that the stop does not wait for it for ever.
+            complete.TrySetResult();
+        }
+
+        await stop.WaitAsync(cancellationToken);
+        Assert.Equal(WorkAttemptOutcomeEnum.Completed, (await stopping.NextAttemptEndedAsync(cancellationToken)).Outcome);
+        Assert.Equal("invoice-2", (await started.Task.WaitAsync(cancellationToken)).Key);
+        Assert.Equal(start, clock.GetUtcNow());
     }
 
     // A store whose statements are counted claims batches of one item of each of ten scopes and ends each hold with one

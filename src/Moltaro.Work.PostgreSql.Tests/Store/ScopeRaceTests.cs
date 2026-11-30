@@ -1,5 +1,4 @@
 using Moltaro.Work.PostgreSql.Tests.Database;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Conformance;
 using Npgsql;
 
@@ -28,7 +27,39 @@ public sealed class ScopeRaceTests
     [InlineData(false)]
     public async Task A_claim_whose_scope_row_another_transaction_inserts_first_waits_for_it_and_leaves_its_item_out_only_if_it_committed(bool commit)
     {
-        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkClaimResult claimed = await ClaimBehindAnOpenScopeRowAsync(10, commit, TestContext.Current.CancellationToken);
+
+        string[] expected = commit ? ["invoice-2"] : ["invoice-1", "invoice-2"];
+        Assert.Equal(expected, claimed.Claims.Select(claim => claim.Item.Key).Order());
+        Assert.False(claimed.MoreClaimable);
+    }
+
+    // A claim of one takes the contested item and reads the other scope's item beyond it. Lost to the other transaction,
+    // the contested item is left out, and the claim, which took fewer than it asked for, reports no more claimable work,
+    // although it read an item beyond its count.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_claim_of_one_that_loses_the_race_for_its_scope_takes_nothing_and_reports_no_more_claimable(bool commit)
+    {
+        WorkClaimResult claimed = await ClaimBehindAnOpenScopeRowAsync(1, commit, TestContext.Current.CancellationToken);
+
+        if (commit)
+        {
+            Assert.Empty(claimed.Claims);
+            Assert.False(claimed.MoreClaimable);
+        }
+        else
+        {
+            Assert.Equal("invoice-1", Assert.Single(claimed.Claims).Item.Key);
+            Assert.True(claimed.MoreClaimable);
+        }
+    }
+
+    // invoice-1 of customer-7 is due first and invoice-2 of customer-8 after it. An open transaction inserts the row of
+    // customer-7; the claim of count starts, and once it waits for that row the transaction commits or rolls back.
+    private async Task<WorkClaimResult> ClaimBehindAnOpenScopeRowAsync(int count, bool commit, CancellationToken cancellationToken)
+    {
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
         WorkEnqueueResult contested = await _database.EnqueueCommittedAsync(store, queue, "invoice-1", "customer-7", cancellationToken);
@@ -49,7 +80,7 @@ public sealed class ScopeRaceTests
                 await insert.ExecuteNonQueryAsync(cancellationToken);
             }
 
-            claiming = store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken);
+            claiming = store.ClaimAsync(queue, count, ConformanceDatabase.Lease, cancellationToken);
 
             using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
             {
@@ -69,10 +100,6 @@ public sealed class ScopeRaceTests
             }
         }
 
-        WorkClaimResult claimed = await claiming;
-
-        string[] expected = commit ? ["invoice-2"] : ["invoice-1", "invoice-2"];
-        Assert.Equal(expected, claimed.Claims.Select(claim => claim.Item.Key).Order());
-        Assert.False(claimed.MoreClaimable);
+        return await claiming;
     }
 }

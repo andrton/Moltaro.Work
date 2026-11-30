@@ -254,6 +254,12 @@ here for the owner, with the sprint and the reason.
   waiting item whose scope is held. The owner decided it on 29 November 2026 (Q2), so that a
   due item behind a held scope does not hide the later due times of the other scopes. S11
   makes it.
+- **S11, `RunAsync` on scopes.** Its remarks say that a worker hands on once at its stop when a
+  completion, a retry or a give-up of its own ended an attempt since its last claim or look (W16);
+  that a due item a transaction locks holds back the other items of its scope until that
+  transaction ends; and that a due time learned before another item of its scope was claimed costs
+  a claim and a look, or a hand-on. The coordinator decided them after review round 1 of S11, from
+  the breaker's findings F2 and F3 and the reviewer's P3-1. S11 makes them.
 - **S12, `WorkMetrics`.** A public static class with `MeterName`, `"Moltaro.Work"`, whose
   remarks name the seven instruments of S12's brief; the plan fixed their names. S12 makes it.
 - **S12, `WorkNextDue.Depth` and `OldestDueAge`.** The look also returns the number of the
@@ -480,8 +486,10 @@ owner with this plan. Briefs point to these entries; the contract of Stage 1 car
 - **W16. Handing on.** A set wakes one member of a group (W11), so a worker that knows of
   claimable work it does not take sets the queue's key itself: after a claim that filled its
   free lanes and reported more claimable work, when a due time it knows is reached while no
-  lane is free, once for that time, and after it released an item at its stop. After any
-  other write of its own that ends an attempt, it takes what that write made claimable on
+  lane is free, once for that time, after it released an item at its stop, and once at its stop
+  when a completion, a retry or a give-up of its own ended an attempt since its last claim or
+  look, because a stopping worker claims nothing (the coordinator, after review round 1 of S11).
+  After any other write of its own that ends an attempt, it takes what that write made claimable on
   the lane the write freed: it claims again when its last claim reported more, and otherwise
   looks, which finds an item that the write made waiting at once — a completion that applies
   a mark, the end of a hold in a scoped queue. After a retry, its next deadline is at most
@@ -1895,6 +1903,8 @@ one is taken, and the approval of Stage 4's contract.
     sessions that wait for a lock, and its `CreateUnreachableStore`, which refuse until then.
   - Until S14 a worker over `SqlServerWorkStore` raises `Failed` every `FailureDelay` without
     end, because its `CheckDatabaseAsync` refuses with `NotSupportedException`; S14 ends it.
+- **From S11.** The provider-neutral part of `ScopeRaceTests` of `Moltaro.Work.PostgreSql.Tests`,
+  two claims that race for one free scope, moves into `ScopesConformance` with this provider.
 - **Out of scope.** Versions before 2019.
 
 ### S15 · The MySQL provider
@@ -1928,6 +1938,8 @@ one is taken, and the approval of Stage 4's contract.
   its durations as it holds SQL Server's. Until S15 a
   worker over `MySqlWorkStore` raises `Failed` every `FailureDelay` without end, as S14 says of
   SQL Server; S15 ends it.
+- **From S11.** As S14: the provider-neutral part of `ScopeRaceTests` moves into
+  `ScopesConformance` with this provider, if S14 has not moved it.
 - **Out of scope.** MariaDB.
 
 ## Stage 5: measured, explained, released
@@ -1950,7 +1962,9 @@ of Stage 4 with its refactoring sprint if one is taken.
 - **Measured.** Statements per item for claim and completion in a batch, through the
   drivers' tracing; from a due time, and from a commit and its `WakeAsync`, to the start of
   the handler (targets: one second, one wake-up); statements of an idle queue (target: one
-  per idle bound); an item whose holder died starts within an idle bound, not a second (W7).
+  per idle bound); an item whose holder died starts within an idle bound, not a second (W7); the
+  drain of a backlog of a scoped queue, whose claim and look read every due or waiting item of the
+  queue (S11), the number with which the owner decides on an index while schema 1 is a draft.
   Each figure names the processor, the system and the versions, never a host; the
   coordinator records them in `README.md`.
 - **Acceptance.** The figures, as "Measured" says. Both forms of each explanation say the

@@ -65,14 +65,7 @@ A claim takes first the held items whose lease ended, by `lease_until`, then the
 `due_at` and `id`. It reports its claims, at most its count, and whether it found a claimable item
 beyond those it took. It knows that from its own statement: it reads one claimable item more than
 its count, skipping locked rows, and takes its count; the row it read and did not take stays locked
-until the claim's transaction ends. In a scoped queue it takes at most one item per scope and none
-whose scope has a row: it leaves out the waiting items of a held scope, and all but the first of a
-free one, before it counts, so that they never fill its count, and only an item that a larger
-count would have taken is more claimable. A held item whose lease ended is claimed again with the
-scope row that names it. Items without a scope are not serialized. Claims insert their scope rows
-in the order of the scope, so that two claims never wait for each other's rows in a cycle; of two
-claims that race for one free scope, the one whose row came second leaves its item out, never with
-a unique violation, and takes fewer. A heartbeat reports the claims it renewed and the claims it
+until the claim's transaction ends. A heartbeat reports the claims it renewed and the claims it
 refused, whose item is not held with the claim's fence or is gone. It skips a row that another
 transaction locks, usually a caller's enqueue of its key, so that it delays no other claim, and
 reports that claim in neither list. A completion, a retry, a give-up and a release, unlike a
@@ -81,6 +74,22 @@ apply the mark of an enqueue that commits, and are never refused with the curren
 of a log or run key that an uncommitted enqueue of another transaction added waits for that
 transaction, and a requeue of a dead log or run item waits in the same way: each reports
 `KeyActive` once that transaction committed.
+
+In a scoped queue a claim takes at most one item per scope and none whose scope has a row: it leaves
+out the waiting items of a held scope, and all but the first of a free one, before it counts, so
+that they never fill its count, and only an item that a larger count would have taken is more
+claimable. A held item whose lease ended is claimed again with the scope row that names it. Items
+without a scope are not serialized. Claims insert their scope rows in the order of the scope, so
+that two claims never wait for each other's rows in a cycle; of two claims that race for one free
+scope, the one whose row came second leaves its item out, never with a unique violation, and takes
+fewer. A due item that another transaction locks holds back the other items of its scope: no claim
+takes them, and the next claimable time still counts the locked item, until that transaction ends,
+which the idle bound does not change. A claim of a scoped queue reads every due waiting item of the
+queue, and its next claimable time every waiting item, so their cost grows linearly with the queue's
+backlog; a measurement of draining such a backlog is planned. A worker that learned an item's due time before
+another item of its scope was claimed sends a claim and a look for nothing at that time, or, holding
+that other item with no lane free, hands the signal on once, as for a due item that a transaction
+locks.
 
 Three operations change no item. `ApplySchemaAsync` creates the version of the schema that the
 store needs where the schema is missing, changes nothing where that version is in place, and fails
