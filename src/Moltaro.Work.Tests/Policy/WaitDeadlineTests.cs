@@ -8,7 +8,7 @@ namespace Moltaro.Work.Tests.Policy;
 // while no lane is free, until the claimable time, to hand the signal on, or the expiry, whichever comes first, however
 // far. A reached claimable time after a claim that found nothing behind a look that returned zero counts as none, and
 // a delete after one that took fewer than its batch waits until an idle bound after the look that followed it.
-public sealed class WaitPolicyTests
+public sealed class WaitDeadlineTests
 {
     private static readonly DateTimeOffset Now = new(2026, 11, 29, 12, 0, 0, TimeSpan.Zero);
 
