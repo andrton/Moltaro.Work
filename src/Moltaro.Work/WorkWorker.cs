@@ -247,48 +247,39 @@ public sealed class WorkWorker
     /// <para>
     /// Between passes it waits for its queue's signal, or until the earliest time the database says something is
     /// claimable or expired, bounded by <see cref="WorkWorkerOptions.IdleBound"/>; it sends no statement while it
-    /// waits. It does not wait for lease ends, which heartbeats keep moving: an item whose holder died is claimed by
-    /// the next claim of any worker after its lease ended, at the latest after an idle bound. A claim that takes
-    /// nothing is followed by a look. When that claim came at once after a look that said an item is claimable now,
-    /// and the new look says so again, a transaction keeps that item locked, and its end wakes a worker: a commit and
-    /// its <see cref="WorkTransaction.WakeAsync"/>, or another worker's write. The worker then waits for its signal or
-    /// its idle bound, not for that time, and the idle bound covers a rollback. So, while a transaction keeps a due item
-    /// locked, an item of another scope that falls due meanwhile, or of another key in a queue that is not scoped,
-    /// waits until that transaction ends and wakes the workers, or until the idle bound; in a scoped queue the other
-    /// items of the locked item's scope wait until that transaction ends. The idle bound counts from the worker's last
-    /// look, and the heartbeats and the ends of attempts between looks do not move it.
+    /// waits. While nothing is due it sends none beyond the look at each idle bound and a few bounded cases, such as a
+    /// wake for work that another worker took, or a due or expired item that another transaction keeps locked;
+    /// <c>docs/storage.md</c> in the library's repository names each case and the statements it costs. No claimable
+    /// item waits beyond its wake-up or an idle bound while a worker has a free lane. The worker does not wait for
+    /// lease ends, which heartbeats keep moving: an item whose holder died is claimed by the next claim of any worker
+    /// after its lease ended, at the latest after an idle bound. A due item that another transaction keeps locked is
+    /// claimed once that transaction ends and wakes a worker, by a commit and its
+    /// <see cref="WorkTransaction.WakeAsync"/> or by another worker's write, or at the latest after an idle bound,
+    /// which covers a rollback. Until then an item of another scope that falls due meanwhile, or of another key in a
+    /// queue that is not scoped, waits as well; in a scoped queue the other items of the locked item's scope wait until
+    /// that transaction ends. The idle bound counts from the worker's last look, and the heartbeats and the ends of
+    /// attempts between looks do not move it.
     /// </para>
     /// <para>
     /// Because a set of a signal wakes one member of the group, a worker that knows of claimable work it does not take
     /// sets the queue's key itself: after a claim that filled its free lanes and found more claimable work, when a due
     /// time it knows of is reached while no lane is free, once for that time, after it released an item at its stop,
     /// and once at its stop when a completion, a retry or a give-up of its own ended an attempt since its last claim,
-    /// because a stopping worker claims nothing. After any other write of its own that ends an attempt, it takes what
-    /// that write made claimable on the lane the write freed: it claims again when its last claim found more, and
-    /// otherwise looks, which finds an item that the write made waiting at once, such as a completion of an item that an
-    /// enqueue marked to run again, or the next item of a scope whose hold the write ended. After a retry, its next
-    /// deadline is at most the retry's delay, unless a due row that another transaction locks makes the look return zero,
-    /// when the rule above for a due item that a transaction keeps locked applies. While no lane is free it does not wait
-    /// for its signal, which a set then hands to another member or leaves pending for its next wait. A worker woken for
-    /// nothing costs a claim and a look. So does, in a scoped queue, a due time that the worker learned before another
-    /// item of that item's scope was claimed: at that time it claims and looks for nothing, or, holding that other item
-    /// with no lane free, hands on once. A claim that fills its free lanes is followed by a look once the last look is
-    /// an idle bound old, so that a worker whose claims keep finding more still deletes expired items and reports its
-    /// gauges.
+    /// because a stopping worker claims nothing. While no lane is free it does not wait for its signal, which a set then
+    /// hands to another member or leaves pending for its next wait. After any other write of its own that ends an
+    /// attempt, it takes what that write made claimable on the lane the write freed, such as a completion of an item
+    /// that an enqueue marked to run again, or the next item of a scope whose hold the write ended. After a retry, it
+    /// waits at most the retry's delay, unless another transaction keeps a due item locked, when it waits as the
+    /// paragraph above says. A worker whose claims keep its lanes full still looks once its last look is an idle bound
+    /// old, so that it deletes expired items and reports its gauges.
     /// </para>
     /// <para>
     /// At the earliest time the database says an item expires, a finished run after the queue's
     /// <see cref="WorkQueue.FinishedRetention"/> and a dead item after its <see cref="WorkQueue.DeadRetention"/>, or at
     /// most an idle bound later, the worker deletes up to <see cref="WorkWorkerOptions.RetentionBatchSize"/> expired items,
-    /// the oldest first, with a lane free or none, and then looks. After a full batch the next one comes at that look's
-    /// expiry, after a claim that is due at the same time, so that the ends of attempts, the heartbeats and the claims of
-    /// what each look finds come between the batches; a signal set during a pass stays pending until the pass has ended.
-    /// After a delete that took fewer than its batch, none included, the next delete comes no sooner than an idle bound
-    /// after the look that followed it: the items left expire one at a time, or another transaction keeps them locked, a
-    /// requeue or an enqueue that revives one, or another worker's delete. So an expired item that a transaction keeps
-    /// locked costs one delete and one look per idle bound, and an expiry that comes meanwhile, of another item too, waits
-    /// until then. While a transaction keeps a due item locked, each batch also costs a claim and a look, or a hand-on
-    /// while no lane is free.
+    /// the oldest first, with a lane free or none, and then looks. A backlog is deleted batch after batch, and the ends of
+    /// attempts, the heartbeats and the claims of what each look finds come between the batches; a signal set during a
+    /// pass stays pending until the pass has ended.
     /// </para>
     /// <para>
     /// When <paramref name="stoppingToken"/> is cancelled, the worker cancels the token of every running handler and
