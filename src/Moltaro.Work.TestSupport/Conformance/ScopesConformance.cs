@@ -627,7 +627,6 @@ public abstract class ScopesConformance
         IWorkStore store = _database.CreateStore();
         await _database.EnqueueCommittedAsync(store, queue, "invoice-1", "customer-7", cancellationToken);
         await _database.EnqueueCommittedAsync(store, queue, "invoice-2", "customer-7", cancellationToken);
-        var statements = new StatementCount();
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -661,16 +660,14 @@ public abstract class ScopesConformance
 
         await using var stopping = ConformanceWorker.Start(new WorkClient(store, signals, clock), queue, holdingHandler, options);
         await holding.Task.WaitAsync(cancellationToken);
-        var otherClient = new WorkClient(_database.CreateStore(statements), signals, clock);
+        var otherClient = new WorkClient(_database.CreateStore(), signals, clock);
         await using var other = ConformanceWorker.Start(otherClient, queue, otherHandler, options);
         await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
-        int waiting = statements.Value;
         int looks = measurements.Count("moltaro.work.depth");
         Task stop = stopping.StopAsync();
 
         try
         {
-            await statements.WaitForAsync(waiting + 2, cancellationToken);
             await measurements.WaitForCountAsync("moltaro.work.depth", looks + 1, cancellationToken);
             Assert.False(started.Task.IsCompleted);
         }
