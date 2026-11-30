@@ -7,9 +7,9 @@ namespace Moltaro.Work.TestSupport.Doubles;
 // succeeds, every heartbeat renews, and nothing falls due later. A test changes that with the properties below, each
 // standing for what a real database does: ClaimException, CompleteException and HeartbeatException make that operation
 // fail, as on an unreachable database; RefusesWrites refuses every fenced write, as for a holder whose lease was
-// reclaimed; HeartbeatSkipsLocked has every heartbeat neither renew nor refuse its claims, as when another transaction
-// locks their rows, and Lock does so for the claims of one item; HeartbeatHangs has every heartbeat wait until its
-// token is cancelled, as one that waits for a connection or a lock, and HangNextHeartbeat does so for the next one.
+// reclaimed; Lock has every heartbeat neither renew nor refuse the claims of one item, as when another transaction locks
+// its row; HangNextHeartbeat has the next heartbeat wait until its token is cancelled, as one that waits for a
+// connection or a lock.
 public sealed class HandOutWorkStore : IWorkStore
 {
     // Guards _claims and _enqueues, which the lanes of a worker and the test reach at once.
@@ -33,10 +33,6 @@ public sealed class HandOutWorkStore : IWorkStore
     public Exception? CompleteException { get; set; }
 
     public Exception? HeartbeatException { get; set; }
-
-    public bool HeartbeatSkipsLocked { get; set; }
-
-    public bool HeartbeatHangs { get; set; }
 
     public bool RefusesWrites { get; set; }
 
@@ -151,7 +147,7 @@ public sealed class HandOutWorkStore : IWorkStore
 
         lock (_lock)
         {
-            hangs = HeartbeatHangs || _hangsNext;
+            hangs = _hangsNext;
             _hangsNext = false;
         }
 
@@ -163,11 +159,7 @@ public sealed class HandOutWorkStore : IWorkStore
 
         WorkHeartbeatResult result;
 
-        if (HeartbeatSkipsLocked)
-        {
-            result = new WorkHeartbeatResult(Renewed: [], Refused: []);
-        }
-        else if (RefusesWrites)
+        if (RefusesWrites)
         {
             result = new WorkHeartbeatResult(Renewed: [], Refused: claims);
         }

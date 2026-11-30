@@ -1,4 +1,5 @@
 using Moltaro.Signals;
+using Moltaro.Work.Tests.Doubles;
 using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Doubles;
 
@@ -28,21 +29,7 @@ public sealed class FailedWaitTests
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         SignalHost signals = LoopbackSignalHost.Create(clock);
-        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var handler = new DelegateHandler(async (_, token) =>
-        {
-            started.TrySetResult();
-
-            try
-            {
-                await Task.Delay(Timeout.InfiniteTimeSpan, token);
-            }
-            catch (OperationCanceledException)
-            {
-            }
-
-            return WorkHandlerResult.Completed;
-        });
+        var handler = new CancellableHandler();
         var options = new WorkWorkerOptions { Lanes = 2 };
         var worker = new WorkWorker(new WorkClient(store, signals, clock), Balances, handler, options);
         int failed = 0;
@@ -51,7 +38,7 @@ public sealed class FailedWaitTests
         worker.AttemptEnded += (_, _) => Interlocked.Increment(ref ended);
 
         Task run = worker.RunAsync(cancellationToken);
-        await started.Task.WaitAsync(cancellationToken);
+        await handler.StartedAsync(7, cancellationToken);
         await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
         await signals.DisposeAsync();
 
