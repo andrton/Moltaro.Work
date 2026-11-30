@@ -10,8 +10,8 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // item that is not finished or dead; a delete skips an item that a transaction locks, and the next expiry says when the
 // next one is due. A worker deletes at that expiry without a signal, with a lane free or none, and at most an idle bound
 // late while its claims keep its lanes full; a delete behind a lock costs one delete and one look per idle bound; the
-// batches keep neither a due item nor a heartbeat waiting; and a busy worker hands on once for one backlog, and again
-// for an item that falls due after a look that found nothing claimable.
+// batches keep neither a due item nor a heartbeat waiting; and a busy worker hands on an item that falls due during its
+// pass, so that an idle member starts it at once.
 public abstract class RetentionConformance
 {
     private static readonly TimeSpan Retention = TimeSpan.FromHours(1);
@@ -645,29 +645,45 @@ public abstract class RetentionConformance
         Assert.Equal(4, await ReadStateAsync(dead.ItemId, cancellationToken));
     }
 
-    // W16: with its one lane busy, the worker deletes four expired items in batches of one, and a backlog of due items
-    // waits. The look after the first batch finds the backlog claimable and the worker hands it on, once for that time;
-    // the looks after the later batches find the same work and hand on no more.
+    // W16, the breaker's gated variant of S12: the worker deletes three expired items in batches of one, at 30, 40 and 50
+    // seconds. At 30 the look after the batch finds two items due, and the claim of its free lane takes one, finds the
+    // other and hands it on; the other member takes that one and holds it. An item committed without a wake is due at
+    // once, and the next look of the worker, after the batch at 40, is the first since its hand-on: it finds the item
+    // claimable now with no lane free and hands it on, and the idle member takes it at once, without waiting for its idle
+    // bound.
     [Fact]
-    public async Task A_delete_pass_of_many_batches_while_every_lane_is_busy_and_a_backlog_is_due_hands_on_once()
+    public async Task An_item_due_right_after_another_member_took_the_handed_on_work_is_handed_on_by_the_next_look()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
-        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = ShortRetention });
-        var statements = new StatementCount();
-        IWorkStore store = _database.CreateStore(statements);
-        var deadIds = new List<long>();
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = TimeSpan.FromSeconds(50) });
+        IWorkStore store = _database.CreateStore();
+        IWorkStore member = _database.CreateStore();
+        string[] deadKeys = ["invoice-dead-1", "invoice-dead-2", "invoice-dead-3"];
 
-        for (int invoice = 1; invoice <= 4; invoice++)
+        foreach (string key in deadKeys)
         {
-            deadIds.Add((await EnqueueDeadAsync(store, queue, $"invoice-dead-{invoice}", cancellationToken)).ItemId);
+            await _database.EnqueueCommittedAsync(store, queue, key, null, cancellationToken);
+        }
+
+        // They die ten seconds apart, so that they expire 30, 40 and 50 seconds from now.
+        IReadOnlyList<WorkClaim> claims = (await store.ClaimAsync(queue, deadKeys.Length, ConformanceDatabase.Lease, cancellationToken)).Claims;
+        Assert.Equal(deadKeys.Length, claims.Count);
+
+        foreach (string key in deadKeys)
+        {
+            Assert.True(await store.GiveUpAsync(claims.Single(claim => claim.Item.Key == key), "Gone.", cancellationToken));
+
+            if (key != deadKeys[^1])
+            {
+                await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(10), cancellationToken);
+            }
         }
 
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
-        using var sets = new SignalSetCount(signals);
         var client = new WorkClient(store, signals, clock);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource<WorkHandlerResult>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -682,33 +698,29 @@ public abstract class RetentionConformance
 
         try
         {
-            DateTimeOffset expiresAt = start + ShortRetention;
-            await clock.WaitForTimerAsync(expiresAt, cancellationToken);
-            await CommitAndWakeAsync(client, queue, "invoice-long", cancellationToken);
+            // The worker knows the first expiry; the other member waits for its signal, as an idle worker does.
+            await clock.WaitForTimerAsync(start + TimeSpan.FromSeconds(30), cancellationToken);
+            using ISignalSubscription idle = signals.Subscribe("moltaro.work." + queue.Name, "moltaro.work");
+            Assert.Equal(SignalWaitResultEnum.Joined, await idle.WaitAsync(null, cancellationToken));
+
+            // The batch at 30: the claim after its look takes one item, finds the other and hands it on; the idle member
+            // takes that one and holds it.
+            await _database.EnqueueCommittedAsync(store, queue, "invoice-first", null, cancellationToken);
+            await _database.EnqueueCommittedAsync(store, queue, "invoice-handed-on", null, cancellationToken);
+            Task<SignalWaitResultEnum> first = idle.WaitAsync(null, cancellationToken).AsTask();
+            await MoveBothClocksToAsync(clock, start + TimeSpan.FromSeconds(30), heartbeat: false, queue, cancellationToken);
             await started.Task.WaitAsync(cancellationToken);
+            Assert.Equal(SignalWaitResultEnum.Signaled, await first.WaitAsync(cancellationToken));
+            WorkClaim handedOn = Assert.Single((await member.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
+            Assert.Equal("invoice-handed-on", handedOn.Item.Key);
 
-            for (int invoice = 1; invoice <= 3; invoice++)
-            {
-                await _database.EnqueueCommittedAsync(store, queue, $"invoice-backlog-{invoice}", null, cancellationToken);
-            }
-
-            await clock.WaitForTimerAsync(expiresAt, cancellationToken);
-            int busy = statements.Value;
-            long handedOn = sets.Value;
-
-            await _database.MoveClockAsync(queue, ShortRetention, cancellationToken);
-            clock.Advance(ShortRetention);
-
-            // Four batches, each a delete and a look, after which only the heartbeat of the long item is due.
-            await statements.WaitForAsync(busy + 8, cancellationToken);
-            await clock.WaitForTimersAsync(1, start + options.HeartbeatInterval, cancellationToken);
-            Assert.Equal(busy + 8, statements.Value);
-            Assert.Equal(handedOn + 1, sets.Value);
-
-            foreach (long deadId in deadIds)
-            {
-                Assert.Null(await ReadStateAsync(deadId, cancellationToken));
-            }
+            // An item due at once, committed without a wake; the worker waits for the batch at 40 and looks after it.
+            await _database.EnqueueCommittedAsync(store, queue, "invoice-later", null, cancellationToken);
+            Task<SignalWaitResultEnum> second = idle.WaitAsync(null, cancellationToken).AsTask();
+            await MoveBothClocksToAsync(clock, start + TimeSpan.FromSeconds(40), heartbeat: false, queue, cancellationToken);
+            Assert.Equal(SignalWaitResultEnum.Signaled, await second.WaitAsync(cancellationToken));
+            WorkClaim later = Assert.Single((await member.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
+            Assert.Equal("invoice-later", later.Item.Key);
         }
         finally
         {

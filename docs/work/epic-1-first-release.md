@@ -270,13 +270,6 @@ here for the owner, with the sprint and the reason.
   fills its free lanes is followed by a look once the last look is an idle bound old, so that a
   worker whose claims keep finding more still deletes expired items and reports its gauges." S12
   makes it.
-- **S12, one hand-on per due time.** `RunAsync`'s remarks say that a look that finds work
-  claimable now, while no lane is free, does not hand on again while every look since the worker's
-  last hand-on has found work claimable now and it has claimed nothing since, as W16 now says. The
-  coordinator decided it on 30 November 2026, after review rounds 1 and 2 of S12: a busy worker
-  handed one unchanged backlog on again at every look, once per batch of a delete pass, and the
-  first form of the rule, which only a claim ended, silenced an item that fell due later. S12 makes
-  it.
 - **S12, the timing of deletes.** `RunAsync`'s remarks and `docs/storage.md` say that a worker
   deletes at an item's expiry, or at most an idle bound later after a delete that took fewer than
   its batch, as W7 now says. The coordinator decided it on 30 November 2026, after review round 1
@@ -515,10 +508,7 @@ owner with this plan. Briefs point to these entries; the contract of Stage 1 car
   costs a claim and a look. The owner's answer to Q3 of 29 November 2026 made the claim
   report whether more is claimable. A claim that fills its free lanes is followed by a look
   once the last look is an idle bound old, so that a worker whose claims keep finding more still
-  deletes expired items and reports its gauges: the planner's answer to Q10. A look that finds
-  work claimable now, while no lane is free, does not hand on again while every look since the
-  worker's last hand-on has found work claimable now and it has claimed nothing since: the
-  coordinator, after review rounds 1 and 2 of S12.
+  deletes expired items and reports its gauges: the planner's answer to Q10.
 
 ### Rules and their tests
 
@@ -1851,8 +1841,8 @@ other type and member is internal.
     After a batch that took fewer, the next delete comes no sooner than an idle bound after that
     look (W7, the coordinator's decision after review round 1). It needs no free lane and costs one
     look per batch; a failed delete is a failed pass (W12). During a pass, a due row that a
-    transaction keeps locked costs a claim and a look per batch, and while no lane is free one
-    hand-on, once for that time (W7, W16).
+    transaction keeps locked costs a claim and a look per batch, or a hand-on per batch while no
+    lane is free (W7, W16).
   - **A look at a backlog,** as W16 says (Q10).
   - **How a wait ended** is recorded where the `IdleBound` deadline is reached and read by the
     claim that follows its look, with `idle_claims` and its test, in the fewest places that hold

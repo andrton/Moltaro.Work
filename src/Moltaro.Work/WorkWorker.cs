@@ -57,11 +57,6 @@ public sealed class WorkWorker
     // fewer than its batch; null after a full batch, which the next batch follows at its look's expiry (rule 11, W7).
     private DateTimeOffset? _deleteNotBefore;
 
-    // Whether the worker handed on claimable work, and has since neither claimed nor looked and found nothing claimable
-    // now: a look that finds work claimable now, while no lane is free, then hands on no more (W16). A claim and a quiet
-    // look end it, so that an item that falls due after them is handed on once again.
-    private bool _handedOn;
-
     // Whether the last look came at the IdleBound deadline (rule 3): the claim at once after it, when it returned zero,
     // takes items that no signal brought, which idle_claims counts.
     private bool _lookAtIdleBound;
@@ -288,13 +283,10 @@ public sealed class WorkWorker
     /// sets the queue's key itself: after a claim that filled its free lanes and found more claimable work, when a due
     /// time it knows of is reached while no lane is free, once for that time, after it released an item at its stop,
     /// and once at its stop when a completion, a retry or a give-up of its own ended an attempt since its last claim,
-    /// because a stopping worker claims nothing. A look that finds work claimable now, while no lane is free, does not
-    /// hand on again while every look since the worker's last hand-on has found work claimable now and it has claimed
-    /// nothing since.
-    /// After any other write of its own that ends an attempt, it takes what that write made claimable on the lane the
-    /// write freed: it claims again when its last claim found more, and otherwise looks, which finds an item that the
-    /// write made waiting at once, such as a completion of an item that an enqueue marked to run again, or the next item
-    /// of a scope whose hold the write ended. After a retry, its next
+    /// because a stopping worker claims nothing. After any other write of its own that ends an attempt, it takes what
+    /// that write made claimable on the lane the write freed: it claims again when its last claim found more, and
+    /// otherwise looks, which finds an item that the write made waiting at once, such as a completion of an item that an
+    /// enqueue marked to run again, or the next item of a scope whose hold the write ended. After a retry, its next
     /// deadline is at most the retry's delay, unless a due row that another transaction locks makes the look return zero,
     /// when W7's rule applies. While no lane is free it does not wait for its signal, which a set then hands to another
     /// member or leaves pending for its next wait. A worker woken for nothing costs a claim and a look. So does, in a
@@ -314,8 +306,8 @@ public sealed class WorkWorker
     /// after the look that followed it: the items left expire one at a time, or another transaction keeps them locked, a
     /// requeue or an enqueue that revives one, or another worker's delete. So an expired item that a transaction keeps
     /// locked costs one delete and one look per idle bound, and an expiry that comes meanwhile, of another item too, waits
-    /// until then. While a transaction keeps a due item locked, each batch also costs a claim and a look; while no lane is
-    /// free, the worker hands on once.
+    /// until then. While a transaction keeps a due item locked, each batch also costs a claim and a look, or a hand-on
+    /// while no lane is free.
     /// </para>
     /// <para>
     /// When <paramref name="stoppingToken"/> is cancelled, the worker cancels the token of every running handler and
@@ -587,9 +579,6 @@ public sealed class WorkWorker
                 }
                 else
                 {
-                    // A time that the look found reached, while every look since the last hand-on found work claimable
-                    // now and nothing was claimed, is not handed on again: once for that time (W16).
-                    bool handedOn = _handedOn && _claimableAt <= _lookedAt;
                     _claimableAt = null;
 
                     if (lanes.Free > 0)
@@ -598,10 +587,9 @@ public sealed class WorkWorker
                         claim = true;
                         afterZeroLook = false;
                     }
-                    else if (!handedOn)
+                    else
                     {
                         await HandOnAsync(stopToken).ConfigureAwait(false);
-                        _handedOn = true;
                     }
                 }
             }
@@ -628,7 +616,6 @@ public sealed class WorkWorker
         DateTimeOffset sentAt = Client.TimeProvider.GetUtcNow();
         WorkClaimResult claimed = await Client.Store.ClaimAsync(Queue, count, LeaseDuration, stopToken).ConfigureAwait(false);
         _endedSincePass = false;
-        _handedOn = false;
 
         if (claimed.Claims.Count > 0)
         {
@@ -663,7 +650,6 @@ public sealed class WorkWorker
         if (claimed.MoreClaimable)
         {
             await HandOnAsync(stopToken).ConfigureAwait(false);
-            _handedOn = true;
         }
 
         return (sentAt - _lookedAt >= IdleBound, false);
@@ -695,9 +681,6 @@ public sealed class WorkWorker
         _claimableAt = next.UntilClaimable is { } untilClaimable ? now + untilClaimable : null;
         _expiredAt = next.UntilExpired is { } untilExpired ? now + untilExpired : null;
         _lookReturnedZero = next.UntilClaimable == TimeSpan.Zero;
-
-        // A look that finds nothing claimable now ends the work that was handed on (W16).
-        _handedOn &= _lookReturnedZero;
         _afterEmptyClaim = afterEmptyClaim;
         _lookAtIdleBound = atIdleBound;
 
