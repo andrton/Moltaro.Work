@@ -790,7 +790,9 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // earliest waiting item without a scope, or of any scope in a queue that is not scoped, is read in the order of
     // due_at from the partial index, from its first entry that passes, so that no statistics make it read every entry.
     // The next expiry is the earlier of the ends of the retentions of the earliest finished item and of the earliest dead
-    // one, each by the retention of its state, each read from the first entry of its partial index. For the gauges, the
+    // one, each by the retention of its state, each read in the order of finished_at from the first entry of its range of
+    // the ended index, as the earliest waiting item is, so that no statistics taken before a backlog make it read the
+    // whole range: the look after every batch of a delete pass reads it while the range is largest. For the gauges, the
     // statement counts the queue's waiting items through the waiting index, whose time grows with them, and reads the
     // earliest due one from its first entry; the age is NULL when no waiting item is due.
     private const string NextDueSql =
@@ -829,10 +831,20 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 ) - statement_timestamp()) * 1000000)::bigint
             END AS until_claimable,
             ceil(extract(epoch FROM least(
-                (SELECT min(finished_at) FROM moltaro_work_item WHERE queue = @queue AND state = 3)
-                    + @finished_retention * interval '1 microsecond',
-                (SELECT min(finished_at) FROM moltaro_work_item WHERE queue = @queue AND state = 4)
-                    + @dead_retention * interval '1 microsecond'
+                (
+                    SELECT finished_at
+                    FROM moltaro_work_item
+                    WHERE queue = @queue AND state = 3
+                    ORDER BY finished_at
+                    LIMIT 1
+                ) + @finished_retention * interval '1 microsecond',
+                (
+                    SELECT finished_at
+                    FROM moltaro_work_item
+                    WHERE queue = @queue AND state = 4
+                    ORDER BY finished_at
+                    LIMIT 1
+                ) + @dead_retention * interval '1 microsecond'
             ) - statement_timestamp()) * 1000000)::bigint AS until_expired,
             (SELECT count(*) FROM moltaro_work_item WHERE queue = @queue AND state = 1) AS depth,
             (

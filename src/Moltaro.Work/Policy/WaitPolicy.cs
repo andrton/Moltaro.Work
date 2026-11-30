@@ -6,12 +6,13 @@ internal static class WaitPolicy
 {
     // By the client's clock; lookedAt is the now of the last look, from which the idle bound counts, so that a round that
     // a heartbeat ends does not move it; claimableAt is lookedAt plus the look's UntilClaimable, and expiredAt lookedAt
-    // plus its UntilExpired. With a free lane: the earlier of Claimable at claimableAt and Expired at expiredAt,
-    // Claimable at a tie, when it is at most idleBound after lookedAt, else IdleBound at lookedAt plus idleBound.
-    // Without one: the earlier of HandOn at claimableAt (W16) and Expired at expiredAt, HandOn at a tie, or null. A
-    // claimableAt that the look found reached counts as none with a free lane when afterEmptyClaim, the look after a
-    // claim that took nothing at once after a look that returned zero, and a reached expiredAt, in both branches, when
-    // afterEmptyDelete, the look after a delete that took nothing (W7).
+    // plus its UntilExpired. A delete is due at expiredAt, or at deleteNotBefore when that is later: the instant an idle
+    // bound after the look that followed a delete that took fewer than its batch, null otherwise. With a free lane: the
+    // earlier of Claimable at claimableAt and Expired at that instant, Claimable at a tie, when the Claimable is at most
+    // idleBound after lookedAt and the Expired less, else IdleBound at lookedAt plus idleBound. Without one: the earlier
+    // of HandOn at claimableAt (W16) and Expired at that instant, HandOn at a tie, or null. A claimableAt that the look
+    // found reached counts as none with a free lane when afterEmptyClaim, the look after a claim that took nothing at
+    // once after a look that returned zero (W7).
     public static WaitDeadline? GetDeadline(
         DateTimeOffset lookedAt,
         DateTimeOffset? claimableAt,
@@ -19,13 +20,15 @@ internal static class WaitPolicy
         TimeSpan idleBound,
         bool laneFree,
         bool afterEmptyClaim,
-        bool afterEmptyDelete)
+        DateTimeOffset? deleteNotBefore)
     {
-        // The reached expiry is that of items a transaction locks: a requeue or an enqueue that revives one, whose end
-        // wakes a worker, or another worker's delete, which deletes them or tries again itself.
-        if (afterEmptyDelete && expiredAt <= lookedAt)
+        // After a delete that took fewer than its batch the expired items left are locked, by a requeue or an enqueue
+        // that revives one, whose end wakes a worker, or by another worker's delete; or they expire one at a time, as
+        // finished runs and dead items do. Either way the next delete waits an idle bound, which retention, a lower
+        // bound, allows, so that no look brings a delete that takes nothing.
+        if (expiredAt < deleteNotBefore)
         {
-            expiredAt = null;
+            expiredAt = deleteNotBefore;
         }
 
         if (!laneFree)
@@ -40,9 +43,18 @@ internal static class WaitPolicy
             claimableAt = null;
         }
 
-        if (Earlier(claimableAt, WaitDeadlineEnum.Claimable, expiredAt) is { } next && next.At - lookedAt <= idleBound)
+        // The look at the idle bound goes before a delete at the same instant, so that the claim at once after it is
+        // still told apart for idle_claims.
+        WaitDeadline? next = Earlier(claimableAt, WaitDeadlineEnum.Claimable, expiredAt);
+
+        if (next is { Kind: WaitDeadlineEnum.Claimable } claimable && claimable.At - lookedAt <= idleBound)
         {
-            return next;
+            return claimable;
+        }
+
+        if (next is { Kind: WaitDeadlineEnum.Expired } expired && expired.At - lookedAt < idleBound)
+        {
+            return expired;
         }
 
         return new WaitDeadline(lookedAt + idleBound, WaitDeadlineEnum.IdleBound);

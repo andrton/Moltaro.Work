@@ -18,7 +18,7 @@ handler of each item on a lane of its own, renews the leases until the attempt's
 the signal on to the other workers of its queue, and writes each outcome with the claim's fence: a
 completion, a retry after the queue's backoff, a give-up that makes the item dead with its reason,
 or, at its stop, a release that gives the attempt back. It deletes the expired items of its queue
-in batches at the expiries the database tells it, reports each outcome through `AttemptEnded` and its
+in batches at the expiries the database tells it, or at most an idle bound later, reports each outcome through `AttemptEnded` and its
 own failures through `Failed`, measures its claims, its outcomes and what it finds at each look
 through `WorkMetrics`, and stops once its handlers have ended. `WorkClient.RequeueAsync` puts a dead
 item back and wakes the workers of its queue. The providers `Moltaro.Work.PostgreSql`,
@@ -294,14 +294,14 @@ of the package `OpenTelemetry.Extensions.Hosting` does the same.
 | `moltaro.work.completions` | Counter, `{item}` | `moltaro_work_completions_total` | Each attempt reported as `Completed` |
 | `moltaro.work.retries` | Counter, `{item}` | `moltaro_work_retries_total` | Each attempt reported as `Retried` |
 | `moltaro.work.dead` | Counter, `{item}` | `moltaro_work_dead_total` | Each attempt reported as `Dead` |
-| `moltaro.work.idle_claims` | Counter, `{item}` | `moltaro_work_idle_claims_total` | The items a worker found only at its idle bound |
+| `moltaro.work.idle_claims` | Counter, `{item}` | `moltaro_work_idle_claims_total` | The items a worker found only at its idle bound; a signal that comes while it looks then is not told apart |
 | `moltaro.work.depth` | Gauge, `{item}` | `moltaro_work_depth` | The queue's waiting items, due or not |
-| `moltaro.work.oldest_due_age` | Gauge, `s` | `moltaro_work_oldest_due_age_seconds` | How long the oldest due item has waited, 0 when none is due |
+| `moltaro.work.oldest_due_age` | Gauge, `s` | `moltaro_work_oldest_due_age_seconds` | How long the oldest due item has waited, 0 when none is due; it includes an item behind a held scope, so it rises while a long item holds its scope, which is serialization, not a backlog |
 
 A Prometheus exporter writes the tag as the label `moltaro_work_queue`. The gauges are taken at each
 look of a worker, its question of when the queue next has an item to claim or to delete, which costs
-no statement more: they report the queue as that worker last saw it, and while several workers of a
-queue run, each reports its own. A worker whose claims keep finding more items than its lanes take
+no statement more. Each process reports what its workers' last look found: the workers of one queue
+in one process write one series. A worker whose claims keep finding more items than its lanes take
 looks once its last look is an idle bound old.
 
 ## Packages

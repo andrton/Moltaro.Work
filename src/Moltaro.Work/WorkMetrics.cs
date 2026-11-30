@@ -42,7 +42,8 @@ namespace Moltaro.Work;
 /// The items of a claim at once after a look at the worker's <see cref="WorkWorkerOptions.IdleBound"/> that found an
 /// item claimable now: items that no signal brought to the worker. A rising count says that wakes are missing or
 /// late, or that the signal host is out of reach. It also counts an item whose holder died, and an item that a
-/// transaction kept locked when the end of that transaction woke no worker, as a rollback does not.
+/// transaction kept locked when the end of that transaction woke no worker, as a rollback does not. A signal that
+/// comes while the worker looks at its idle bound is not told apart: the claim after that look counts its items too.
 /// </description>
 /// </item>
 /// <item>
@@ -53,15 +54,16 @@ namespace Moltaro.Work;
 /// <term><c>moltaro.work.oldest_due_age</c>, a <c>Gauge&lt;double&gt;</c> in <c>s</c></term>
 /// <description>
 /// The time since the due time of the queue's earliest waiting item that is due, by the database's clock, in seconds;
-/// 0 when no waiting item is due. Taken at each look of the worker.
+/// 0 when no waiting item is due. Taken at each look of the worker. It includes a due item behind a held scope, so it
+/// rises while a long item holds its scope, which is the scope's serialization, not a backlog.
 /// </description>
 /// </item>
 /// </list>
 /// <para>
 /// A look is the worker's question to the database of when the queue next has an item to claim or to delete, as
-/// <see cref="IWorkStore.GetNextDueAsync"/> answers it, which also returns the values of the gauges. The gauges
-/// therefore report the queue as one worker saw it at its last look; while several workers of a queue run, each
-/// reports its own. When a worker looks, the remarks of <see cref="WorkWorker.RunAsync"/> say.
+/// <see cref="IWorkStore.GetNextDueAsync"/> answers it, which also returns the values of the gauges. Each process
+/// therefore reports what its workers' last look found: the workers of one queue in one process write one series, and
+/// the processes of a deployment one each. When a worker looks, the remarks of <see cref="WorkWorker.RunAsync"/> say.
 /// </para>
 /// </remarks>
 public static class WorkMetrics

@@ -52,7 +52,7 @@ What each operation does to an item, all times by the database's clock:
 | Give up | Held, with the claim's fence | Dead with the reason; a coalescing item with a mark is revived at once, as by an enqueue: waiting at `again_due_at`, `attempts` 0, the reason kept |
 | Release | Held, with the claim's fence | Waiting at now, with the attempts it had before the claim; a mark stays, as with a retry |
 | Requeue | Dead | Waiting at now, `attempts` 0, the reason kept |
-| Delete expired | Finished, `finished_at` older than the queue's finished retention; dead, `finished_at` older than its dead retention | Deleted, at most the batch, the oldest `finished_at` first whichever the state; an item that another transaction locks is skipped |
+| Delete expired | Finished, at or after `finished_at` plus the queue's finished retention; dead, at or after `finished_at` plus its dead retention | Deleted, at most the batch, the oldest `finished_at` first whichever the state; an item that another transaction locks is skipped |
 
 A fenced write that ends a hold also deletes the item's scope row. A finished or dead log or run
 item gives up its `active_key`, so its key is free again. An enqueue reports `Added` when an item
@@ -74,7 +74,8 @@ apply the mark of an enqueue that commits, and are never refused with the curren
 expired items, like a heartbeat, skips an item that another transaction locks, such as a requeue or an
 enqueue that revives a dead coalescing item, so that it waits for no transaction and deletes nothing
 that one may change: it deletes fewer, or none. It judges each item it locked by its state and
-`finished_at` as they are then. An enqueue
+`finished_at` as they are then. A worker deletes at an item's expiry, or at most an idle bound later
+after a delete of its own that took fewer than its batch. An enqueue
 of a log or run key that an uncommitted enqueue of another transaction added waits for that
 transaction, and a requeue of a dead log or run item waits in the same way: each reports
 `KeyActive` once that transaction committed.

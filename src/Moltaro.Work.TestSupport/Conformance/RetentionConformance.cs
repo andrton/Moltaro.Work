@@ -438,9 +438,9 @@ public abstract class RetentionConformance
     }
 
     // W7: an open transaction revives the expired dead item and keeps its row locked, so the worker's delete takes
-    // nothing, and after the look that follows it the worker waits for its signal or its idle bound, with no timer that
-    // would wake it sooner, and sends no statement; the commit and its wake start the revived item, at the cost of its
-    // claim alone.
+    // fewer than its batch, none, and its next delete waits an idle bound after the look that follows it: the worker
+    // waits for its signal or its idle bound, with no timer that would wake it sooner, and sends no statement; the commit
+    // and its wake start the revived item, at the cost of its claim alone.
     [Fact]
     public async Task A_delete_behind_a_reviving_enqueue_costs_no_statement_until_its_commit_and_wake()
     {
@@ -487,8 +487,8 @@ public abstract class RetentionConformance
         }
     }
 
-    // W7: the idle bound covers a rollback, which wakes nobody. The worker sends no statement before its idle bound; at
-    // the idle bound it looks, finds the expiry reached again, deletes the item and looks.
+    // W7: the idle bound covers a rollback, which wakes nobody. The worker sends no statement before its idle bound, the
+    // earliest time of its next delete; at the idle bound it looks, finds the expiry reached, deletes the item and looks.
     [Fact]
     public async Task A_delete_behind_a_reviving_enqueue_that_rolls_back_costs_no_statement_until_the_idle_bound()
     {
@@ -527,12 +527,12 @@ public abstract class RetentionConformance
     }
 
     // W7, W16: the worker looked before its one lane took the long item, so it knows the expiry. An open transaction
-    // revives the expired dead item and keeps its row locked, so the delete at the expiry takes nothing, and after the
-    // look that follows it the worker, with no lane free, waits for its heartbeat or the attempt's end and sends no
-    // statement. Once the transaction rolled back, the attempt's end brings the look that finds the expiry, and the
-    // delete.
+    // revives the expired dead item and keeps its row locked, so the delete at the expiry takes nothing, and the next
+    // delete comes no sooner than an idle bound after the look that follows it. With no lane free the worker waits for
+    // that time with a timer, and sends no statement before it; then one delete and one look, and an idle bound later,
+    // once the transaction rolled back, the delete that takes the item.
     [Fact]
-    public async Task A_delete_behind_a_reviving_enqueue_while_every_lane_is_busy_costs_no_statement_until_an_attempt_ends()
+    public async Task A_delete_behind_a_reviving_enqueue_while_every_lane_is_busy_costs_one_delete_and_one_look_per_idle_bound()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
@@ -568,22 +568,204 @@ public abstract class RetentionConformance
 
             clock.Advance(ShortRetention);
 
-            // The delete that took nothing and the look after it, after which only the heartbeat is due.
+            // The delete that took nothing and the look after it; the next delete is due an idle bound after that look.
             await statements.WaitForAsync(busy + 2, cancellationToken);
-            await clock.WaitForTimersAsync(1, start + options.HeartbeatInterval, cancellationToken);
-            Assert.False(clock.IsTimerDueBy(start + options.HeartbeatInterval - TimeSpan.FromTicks(1)));
+            await clock.WaitForTimersAsync(1, expiresAt + options.IdleBound, cancellationToken);
+            Assert.False(clock.IsTimerDueBy(expiresAt + options.IdleBound - TimeSpan.FromTicks(1)));
             Assert.Equal(busy + 2, statements.Value);
             Assert.Equal(4, await ReadStateAsync(dead.ItemId, cancellationToken));
 
-            await transaction.RollbackAsync(cancellationToken);
-            Assert.Equal(busy + 2, statements.Value);
+            // An idle bound later, one delete that takes nothing behind the lock, and one look.
+            clock.Advance(options.IdleBound);
+            await statements.WaitForAsync(busy + 4, cancellationToken);
+            await clock.WaitForTimersAsync(1, expiresAt + (options.IdleBound * 2), cancellationToken);
+            Assert.Equal(busy + 4, statements.Value);
+            Assert.Equal(4, await ReadStateAsync(dead.ItemId, cancellationToken));
 
-            // The completion, the look, the delete and the look after it, after which the worker waits for its idle bound.
-            release.SetResult(WorkHandlerResult.Completed);
+            // Once the transaction rolled back, the next delete takes the item.
+            await transaction.RollbackAsync(cancellationToken);
+            clock.Advance(options.IdleBound);
             await statements.WaitForAsync(busy + 6, cancellationToken);
-            await clock.WaitForTimersAsync(1, expiresAt + options.IdleBound, cancellationToken);
+            await clock.WaitForTimersAsync(1, start + options.HeartbeatInterval, cancellationToken);
             Assert.Null(await ReadStateAsync(dead.ItemId, cancellationToken));
             Assert.Equal(busy + 6, statements.Value);
+        }
+        finally
+        {
+            release.TrySetResult(WorkHandlerResult.Completed);
+        }
+    }
+
+    // The breaker's S9 of S12, W7: an open transaction revives the expired dead item and keeps its row locked, and 20
+    // items, each committed and woken after the one before ended, run on the worker's two lanes. Each costs its claim, the
+    // look after it, its completion and the look after that, and no delete: the next delete is due an idle bound after
+    // the look that followed the delete that took nothing, and the case moves no clock.
+    [Fact]
+    public async Task A_locked_expired_item_while_woken_items_run_costs_no_delete_between_idle_bounds()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        const int items = 20;
+        using CancellationTokenSource deadline = StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
+        var statements = new StatementCount();
+        IWorkStore store = _database.CreateStore(statements);
+        WorkEnqueueResult dead = await EnqueueDeadAsync(store, queue, "invoice-dead", cancellationToken);
+        await _database.MoveClockAsync(queue, Retention + TimeSpan.FromSeconds(1), cancellationToken);
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        var client = new WorkClient(store, signals, clock);
+        var handler = new DelegateHandler((_, _) => Task.FromResult(WorkHandlerResult.Completed));
+        var options = new WorkWorkerOptions { Lanes = 2 };
+
+        await using DbConnection connection = await _database.OpenConnectionAsync(cancellationToken);
+        await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await store.EnqueueAsync(transaction, queue, "invoice-dead", null, null, null, cancellationToken);
+
+        await using var worker = ConformanceWorker.Start(client, queue, handler, options);
+        await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
+        int before = statements.Value;
+
+        for (int invoice = 1; invoice <= items; invoice++)
+        {
+            await CommitAndWakeAsync(client, queue, $"invoice-{invoice}", cancellationToken);
+            Assert.Equal(WorkAttemptOutcomeEnum.Completed, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
+        }
+
+        // The look after the last completion was sent once the worker waits for its idle bound again.
+        await statements.WaitForAsync(before + (items * 4), cancellationToken);
+        await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
+        int sent = statements.Value - before;
+        TestContext.Current.TestOutputHelper?.WriteLine(FormattableString.Invariant(
+            $"Statements per item of {items} woken items while a transaction locks an expired item: {(double)sent / items}."));
+
+        Assert.Equal(items * 4, sent);
+        Assert.Equal(4, await ReadStateAsync(dead.ItemId, cancellationToken));
+    }
+
+    // W16: with its one lane busy, the worker deletes four expired items in batches of one, and a backlog of due items
+    // waits. The look after the first batch finds the backlog claimable and the worker hands it on, once for that time;
+    // the looks after the later batches find the same work and hand on no more.
+    [Fact]
+    public async Task A_delete_pass_of_many_batches_while_every_lane_is_busy_and_a_backlog_is_due_hands_on_once()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        using CancellationTokenSource deadline = StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = ShortRetention });
+        var statements = new StatementCount();
+        IWorkStore store = _database.CreateStore(statements);
+        var deadIds = new List<long>();
+
+        for (int invoice = 1; invoice <= 4; invoice++)
+        {
+            deadIds.Add((await EnqueueDeadAsync(store, queue, $"invoice-dead-{invoice}", cancellationToken)).ItemId);
+        }
+
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        using var sets = new SignalSetCount(signals);
+        var client = new WorkClient(store, signals, clock);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<WorkHandlerResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var options = new WorkWorkerOptions
+        {
+            RetentionBatchSize = 1,
+            LeaseDuration = TimeSpan.FromHours(1),
+            HeartbeatInterval = TimeSpan.FromMinutes(30),
+        };
+
+        await using var worker = ConformanceWorker.Start(client, queue, BlockingHandler(started, release), options);
+
+        try
+        {
+            DateTimeOffset expiresAt = start + ShortRetention;
+            await clock.WaitForTimerAsync(expiresAt, cancellationToken);
+            await CommitAndWakeAsync(client, queue, "invoice-long", cancellationToken);
+            await started.Task.WaitAsync(cancellationToken);
+
+            for (int invoice = 1; invoice <= 3; invoice++)
+            {
+                await _database.EnqueueCommittedAsync(store, queue, $"invoice-backlog-{invoice}", null, cancellationToken);
+            }
+
+            await clock.WaitForTimerAsync(expiresAt, cancellationToken);
+            int busy = statements.Value;
+            long handedOn = sets.Value;
+
+            await _database.MoveClockAsync(queue, ShortRetention, cancellationToken);
+            clock.Advance(ShortRetention);
+
+            // Four batches, each a delete and a look, after which only the heartbeat of the long item is due.
+            await statements.WaitForAsync(busy + 8, cancellationToken);
+            await clock.WaitForTimersAsync(1, start + options.HeartbeatInterval, cancellationToken);
+            Assert.Equal(busy + 8, statements.Value);
+            Assert.Equal(handedOn + 1, sets.Value);
+
+            foreach (long deadId in deadIds)
+            {
+                Assert.Null(await ReadStateAsync(deadId, cancellationToken));
+            }
+        }
+        finally
+        {
+            release.TrySetResult(WorkHandlerResult.Completed);
+        }
+    }
+
+    // An item falls due with two expired items, in batches of one: the look after the first batch finds both reached,
+    // and the claim goes first, so the second batch comes after it. The worker's one lane is then busy, so no look
+    // follows the claim, and the look after the second batch reports a depth of 0; had the second batch come first, the
+    // last look would have found the item waiting.
+    [Fact]
+    public async Task An_item_due_with_two_expired_batches_is_claimed_before_the_second_batch()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        using CancellationTokenSource deadline = StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = ShortRetention });
+        var statements = new StatementCount();
+        IWorkStore store = _database.CreateStore(statements);
+        WorkEnqueueResult firstDead = await EnqueueDeadAsync(store, queue, "invoice-dead-1", cancellationToken);
+        WorkEnqueueResult secondDead = await EnqueueDeadAsync(store, queue, "invoice-dead-2", cancellationToken);
+
+        // Enqueued after both died, so that it falls due a moment after they expire.
+        await EnqueueCommittedAsync(store, queue, "invoice-due", ShortRetention, cancellationToken);
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        var client = new WorkClient(store, signals, clock);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<WorkHandlerResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var options = new WorkWorkerOptions
+        {
+            RetentionBatchSize = 1,
+            LeaseDuration = TimeSpan.FromHours(1),
+            HeartbeatInterval = TimeSpan.FromMinutes(30),
+        };
+        using var measurements = new WorkMeasurements(queue);
+
+        await using var worker = ConformanceWorker.Start(client, queue, BlockingHandler(started, release), options);
+
+        try
+        {
+            DateTimeOffset expiresAt = start + ShortRetention;
+            await clock.WaitForTimerAsync(expiresAt, cancellationToken);
+            int before = statements.Value;
+
+            await _database.MoveClockAsync(queue, ShortRetention, cancellationToken);
+            clock.Advance(ShortRetention);
+
+            // The first batch and its look, the claim, the second batch and its look.
+            await started.Task.WaitAsync(cancellationToken);
+            await statements.WaitForAsync(before + 5, cancellationToken);
+            await clock.WaitForTimersAsync(1, expiresAt + options.HeartbeatInterval, cancellationToken);
+            Assert.Equal(before + 5, statements.Value);
+            Assert.Equal(0, measurements.Last("moltaro.work.depth"));
+            Assert.Null(await ReadStateAsync(firstDead.ItemId, cancellationToken));
+            Assert.Null(await ReadStateAsync(secondDead.ItemId, cancellationToken));
         }
         finally
         {

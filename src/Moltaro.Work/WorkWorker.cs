@@ -53,8 +53,13 @@ public sealed class WorkWorker
     // The expiry that the last look found, by the client's clock: the now of that look plus its UntilExpired.
     private DateTimeOffset? _expiredAt;
 
-    // Whether the last look followed a delete that took nothing: a reached expiry then counts as none (W7).
-    private bool _afterEmptyDelete;
+    // No delete before this time, by the client's clock: an idle bound after the look that followed a delete that took
+    // fewer than its batch; null after a full batch, which the next batch follows at its look's expiry (rule 11, W7).
+    private DateTimeOffset? _deleteNotBefore;
+
+    // Whether the worker handed on claimable work since its last claim. A look that then finds an item claimable now,
+    // while no lane is free, finds the work that was handed on, and the worker hands on no more for it (W16).
+    private bool _handedOn;
 
     // Whether the last look came at the IdleBound deadline (rule 3): the claim at once after it, when it returned zero,
     // takes items that no signal brought, which idle_claims counts.
@@ -282,10 +287,12 @@ public sealed class WorkWorker
     /// sets the queue's key itself: after a claim that filled its free lanes and found more claimable work, when a due
     /// time it knows of is reached while no lane is free, once for that time, after it released an item at its stop,
     /// and once at its stop when a completion, a retry or a give-up of its own ended an attempt since its last claim,
-    /// because a stopping worker claims nothing. After any other write of its own that ends an attempt, it takes
-    /// what that write made claimable on the lane the write freed: it claims again when its last claim found more, and
-    /// otherwise looks, which finds an item that the write made waiting at once, such as a completion of an item that an
-    /// enqueue marked to run again, or the next item of a scope whose hold the write ended. After a retry, its next
+    /// because a stopping worker claims nothing. A look that finds an item claimable now while no lane is free, after the
+    /// worker handed on since its last claim, finds the work that was handed on, and the worker does not hand on again.
+    /// After any other write of its own that ends an attempt, it takes what that write made claimable on the lane the
+    /// write freed: it claims again when its last claim found more, and otherwise looks, which finds an item that the
+    /// write made waiting at once, such as a completion of an item that an enqueue marked to run again, or the next item
+    /// of a scope whose hold the write ended. After a retry, its next
     /// deadline is at most the retry's delay, unless a due row that another transaction locks makes the look return zero,
     /// when W7's rule applies. While no lane is free it does not wait for its signal, which a set then hands to another
     /// member or leaves pending for its next wait. A worker woken for nothing costs a claim and a look. So does, in a
@@ -296,16 +303,17 @@ public sealed class WorkWorker
     /// </para>
     /// <para>
     /// At the earliest time the database says an item expires, a finished run after the queue's
-    /// <see cref="WorkQueue.FinishedRetention"/> and a dead item after its <see cref="WorkQueue.DeadRetention"/>, the
-    /// worker deletes up to <see cref="WorkWorkerOptions.RetentionBatchSize"/> expired items, the oldest first, with a lane
-    /// free or none, and then looks; the next batch comes at that look's expiry, after a claim that is due at the same
-    /// time, so that the ends of attempts, the heartbeats and the signals come between the batches. A delete that takes
-    /// nothing is followed by a look after which an expiry that has come counts as none, with a lane free or none: another
-    /// transaction keeps those items locked, a requeue or an enqueue that revives one, whose end wakes a worker, or another
-    /// worker's delete, which deletes them or tries again itself. With a lane free the idle bound covers a rollback; with
-    /// none the next look comes when an attempt ends: at once, or, when the freed lane claims and the claim fills the
-    /// lanes, once the last look is an idle bound old. While a transaction keeps a due item locked, each batch also costs
-    /// a claim and a look, or a hand-on while no lane is free.
+    /// <see cref="WorkQueue.FinishedRetention"/> and a dead item after its <see cref="WorkQueue.DeadRetention"/>, or at
+    /// most an idle bound later, the worker deletes up to <see cref="WorkWorkerOptions.RetentionBatchSize"/> expired items,
+    /// the oldest first, with a lane free or none, and then looks. After a full batch the next one comes at that look's
+    /// expiry, after a claim that is due at the same time, so that the ends of attempts, the heartbeats and the claims of
+    /// what each look finds come between the batches; a signal set during a pass stays pending until the pass has ended.
+    /// After a delete that took fewer than its batch, none included, the next delete comes no sooner than an idle bound
+    /// after the look that followed it: the items left expire one at a time, or another transaction keeps them locked, a
+    /// requeue or an enqueue that revives one, or another worker's delete. So an expired item that a transaction keeps
+    /// locked costs one delete and one look per idle bound, and an expiry that comes meanwhile, of another item too, waits
+    /// until then. While a transaction keeps a due item locked, each batch also costs a claim and a look; while no lane is
+    /// free, the worker hands on once.
     /// </para>
     /// <para>
     /// When <paramref name="stoppingToken"/> is cancelled, the worker cancels the token of every running handler and
@@ -463,7 +471,7 @@ public sealed class WorkWorker
                     }
                     else
                     {
-                        await LookAsync(afterZeroLook, afterEmptyDelete: false, idleLook, stopToken).ConfigureAwait(false);
+                        await LookAsync(afterZeroLook, idleLook, stopToken).ConfigureAwait(false);
                         look = false;
                         afterZeroLook = false;
                         idleLook = false;
@@ -495,7 +503,7 @@ public sealed class WorkWorker
                     IdleBound,
                     laneFree,
                     _afterEmptyClaim,
-                    _afterEmptyDelete);
+                    _deleteNotBefore);
 
             // The worker waits for its signal, until the deadline, exactly while a lane is free (W16); while none is, a
             // timer waits for the deadline, whatever its kind.
@@ -577,6 +585,9 @@ public sealed class WorkWorker
                 }
                 else
                 {
+                    // A time that the look found reached, after a hand-on since the last claim, is the work that was
+                    // handed on: once for that time (W16).
+                    bool handedOn = _handedOn && _claimableAt <= _lookedAt;
                     _claimableAt = null;
 
                     if (lanes.Free > 0)
@@ -585,9 +596,10 @@ public sealed class WorkWorker
                         claim = true;
                         afterZeroLook = false;
                     }
-                    else
+                    else if (!handedOn)
                     {
                         await HandOnAsync(stopToken).ConfigureAwait(false);
+                        _handedOn = true;
                     }
                 }
             }
@@ -614,6 +626,7 @@ public sealed class WorkWorker
         DateTimeOffset sentAt = Client.TimeProvider.GetUtcNow();
         WorkClaimResult claimed = await Client.Store.ClaimAsync(Queue, count, LeaseDuration, stopToken).ConfigureAwait(false);
         _endedSincePass = false;
+        _handedOn = false;
 
         if (claimed.Claims.Count > 0)
         {
@@ -648,26 +661,27 @@ public sealed class WorkWorker
         if (claimed.MoreClaimable)
         {
             await HandOnAsync(stopToken).ConfigureAwait(false);
+            _handedOn = true;
         }
 
         return (sentAt - _lookedAt >= IdleBound, false);
     }
 
-    // Deletes up to RetentionBatchSize of the queue's expired items (rule 11), then looks, so that the next batch comes at
-    // that look's Expired deadline, after a claim that is due at the same time. The look after a delete that took nothing
-    // counts a reached expiry as none (W7).
+    // Deletes up to RetentionBatchSize of the queue's expired items (rule 11), then looks. After a full batch the next one
+    // comes at that look's Expired deadline, after a claim that is due at the same time; after a delete that took fewer,
+    // the next comes no sooner than an idle bound after that look (W7).
     private async Task DeleteAsync(CancellationToken stopToken)
     {
         int deleted = await Client.Store.DeleteExpiredAsync(Queue, RetentionBatchSize, stopToken).ConfigureAwait(false);
 
-        await LookAsync(afterEmptyClaim: false, afterEmptyDelete: deleted == 0, atIdleBound: false, stopToken).ConfigureAwait(false);
+        await LookAsync(afterEmptyClaim: false, atIdleBound: false, stopToken).ConfigureAwait(false);
+        _deleteNotBefore = deleted < RetentionBatchSize ? _lookedAt + IdleBound : null;
     }
 
     // Asks the database when the queue next has an item to claim and an item to delete, and records the gauges of what
     // waits. afterEmptyClaim says whether the look follows a claim that took nothing at once after a look that returned
-    // zero, afterEmptyDelete whether it follows a delete that took nothing (W7), and atIdleBound whether it comes at the
-    // IdleBound deadline.
-    private async Task LookAsync(bool afterEmptyClaim, bool afterEmptyDelete, bool atIdleBound, CancellationToken stopToken)
+    // zero (W7), and atIdleBound whether it comes at the IdleBound deadline.
+    private async Task LookAsync(bool afterEmptyClaim, bool atIdleBound, CancellationToken stopToken)
     {
         WorkNextDue next = await Client.Store.GetNextDueAsync(Queue, stopToken).ConfigureAwait(false);
 
@@ -680,7 +694,6 @@ public sealed class WorkWorker
         _expiredAt = next.UntilExpired is { } untilExpired ? now + untilExpired : null;
         _lookReturnedZero = next.UntilClaimable == TimeSpan.Zero;
         _afterEmptyClaim = afterEmptyClaim;
-        _afterEmptyDelete = afterEmptyDelete;
         _lookAtIdleBound = atIdleBound;
 
         KeyValuePair<string, object?> tag = WorkMetrics.Tag(Queue);

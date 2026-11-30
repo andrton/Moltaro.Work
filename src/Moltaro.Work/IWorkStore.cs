@@ -303,9 +303,9 @@ public interface IWorkStore
     /// <returns>The number of items deleted.</returns>
     /// <remarks>
     /// <para>
-    /// An item is expired when it is finished and ended longer ago than the queue's
-    /// <see cref="WorkQueue.FinishedRetention"/>, or dead and ended longer ago than its
-    /// <see cref="WorkQueue.DeadRetention"/>, by the database's clock. No item that waits or is held is ever deleted.
+    /// An item is expired when it is finished and ended at least the queue's
+    /// <see cref="WorkQueue.FinishedRetention"/> ago, or dead and ended at least its
+    /// <see cref="WorkQueue.DeadRetention"/> ago, by the database's clock. No item that waits or is held is ever deleted.
     /// The oldest are deleted first, by the time they ended, whichever their state.
     /// </para>
     /// <para>
