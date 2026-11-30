@@ -260,9 +260,9 @@ public sealed class WorkWorker
     /// stop. After any other write of its own that ends an attempt, it takes what that write made claimable on the lane
     /// the write freed: it claims again when its last claim found more, and otherwise looks, which finds an item that
     /// the write made waiting at once, such as a completion of an item that an enqueue marked to run again. After a
-    /// retry, its next deadline is at most the retry's delay. While no lane is free it does not wait for its signal,
-    /// which a set then hands to another member or leaves pending for its next wait. A worker woken for nothing costs a
-    /// claim and a look.
+    /// retry, its next deadline is at most the retry's delay, unless a due row that another transaction locks makes the
+    /// look return zero, when W7's rule applies. While no lane is free it does not wait for its signal, which a set then
+    /// hands to another member or leaves pending for its next wait. A worker woken for nothing costs a claim and a look.
     /// </para>
     /// <para>
     /// When <paramref name="stoppingToken"/> is cancelled, the worker cancels the token of every running handler and
@@ -648,12 +648,15 @@ public sealed class WorkWorker
         }
 
         WorkAttemptEndedEventArgs attempt = ended.Result;
+
+        // The now of the retry's write, read before the raise, so that a slow subscriber does not move its deadline.
+        DateTimeOffset endedAt = Client.TimeProvider.GetUtcNow();
         Raise(AttemptEnded, attempt);
 
         if (attempt.Outcome == WorkAttemptOutcomeEnum.Retried)
         {
             TimeSpan delay = AttemptPolicy.GetRetryDelay(attempt.Item.Attempt, Queue.RetryDelay, Queue.MaxRetryDelay);
-            DateTimeOffset retryAt = Client.TimeProvider.GetUtcNow() + delay;
+            DateTimeOffset retryAt = endedAt + delay;
 
             // The retry's due time comes from no look, so a claim at it does not follow a look that returned zero (W7).
             if (!(_claimableAt <= retryAt))

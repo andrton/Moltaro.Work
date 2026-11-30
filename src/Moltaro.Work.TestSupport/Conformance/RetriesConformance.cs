@@ -329,9 +329,11 @@ public abstract class RetriesConformance
         Assert.Equal(0, sets.Value);
     }
 
-    // W16: the worker knows the due time of its retried item, and its one lane is busy with another item when that time
-    // comes. The second member stands for another worker that has not looked since the retry: it is woken only when the
-    // busy worker sets the queue's key, once for that time.
+    // W16: both items are due when the worker's first claim takes the failing one; that claim fills the one lane and
+    // finds the busy item claimable, so the worker hands the signal on, and the lane that the retry frees claims the busy
+    // item without a look. The worker knows the retry's due time only from its own retry, and its lane is busy when that
+    // time comes. The second member stands for another worker that has not looked since the retry: after the first
+    // hand-on it is woken only when the busy worker sets the queue's key, once for that time.
     [Fact]
     public async Task A_retried_item_whose_workers_one_lane_another_item_keeps_busy_wakes_another_member_at_its_due_time_once()
     {
@@ -344,6 +346,7 @@ public abstract class RetriesConformance
             new WorkQueueOptions { RetryDelay = options.HeartbeatInterval * 3 });
         IWorkStore store = _database.CreateStore();
         await _database.EnqueueCommittedAsync(store, queue, "invoice-failing", null, cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-busy", null, cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -362,18 +365,18 @@ public abstract class RetriesConformance
 
             throw new InvalidOperationException("The invoice is locked.");
         });
+        using ISignalSubscription other = signals.Subscribe("moltaro.work." + queue.Name, "moltaro.work");
+        Assert.Equal(SignalWaitResultEnum.Joined, await other.WaitAsync(null, cancellationToken));
+        Task<SignalWaitResultEnum> handedOn = other.WaitAsync(null, cancellationToken).AsTask();
 
         await using var worker = ConformanceWorker.Start(client, queue, handler, options);
 
         try
         {
+            Assert.Equal(SignalWaitResultEnum.Signaled, await handedOn.WaitAsync(cancellationToken));
             Assert.Equal(WorkAttemptOutcomeEnum.Retried, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
-            await clock.WaitForTimerAsync(start + queue.RetryDelay, cancellationToken);
-            await CommitAndWakeAsync(client, queue, "invoice-busy", cancellationToken);
             await busyStarted.Task.WaitAsync(cancellationToken);
 
-            using ISignalSubscription other = signals.Subscribe("moltaro.work." + queue.Name, "moltaro.work");
-            Assert.Equal(SignalWaitResultEnum.Joined, await other.WaitAsync(null, cancellationToken));
             Task<SignalWaitResultEnum> woken = other.WaitAsync(null, cancellationToken).AsTask();
             long wakes = sets.Value;
 
@@ -984,19 +987,6 @@ public abstract class RetriesConformance
         deadline.CancelAfter(Deadline);
 
         await _database.WaitUntilBlockedAsync(blocker, deadline.Token);
-    }
-
-    // Enqueues an item through the client in a transaction of its own, commits it and wakes the workers, as an
-    // application does.
-    private async Task CommitAndWakeAsync(WorkClient client, WorkQueue queue, string key, CancellationToken cancellationToken)
-    {
-        await using DbConnection connection = await _database.OpenConnectionAsync(cancellationToken);
-        await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
-        WorkTransaction work = client.Join(transaction);
-
-        await work.EnqueueAsync(queue, key: key, cancellationToken: cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        await work.WakeAsync(cancellationToken);
     }
 
     private static async Task<bool> ClaimsAnyAsync(IWorkStore store, WorkQueue queue, CancellationToken cancellationToken)

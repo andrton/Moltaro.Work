@@ -80,8 +80,8 @@ public sealed class AttemptReasonTests
 
         WorkAttemptEndedEventArgs ended = await RunOneAttemptAsync(store, (_, _) => throw failure);
 
-        string written = failure.ToString().Replace('\0', '�').Replace('\uD800', '�');
-        Assert.Contains("a�b.csv is locked by �.", written, StringComparison.Ordinal);
+        string written = failure.ToString().Replace('\0', '\uFFFD').Replace('\uD800', '\uFFFD');
+        Assert.Contains("a\uFFFDb.csv is locked by \uFFFD.", written, StringComparison.Ordinal);
         Assert.Equal(written, Assert.Single(store.Reasons));
         Assert.Equal(written, ended.Reason);
         Assert.Same(failure, ended.Exception);

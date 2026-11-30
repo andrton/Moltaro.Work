@@ -81,7 +81,7 @@ internal static class WorkChecks
             else if (character == '\0' || char.IsSurrogate(character))
             {
                 replaced ??= reason.ToCharArray();
-                replaced[index] = '�';
+                replaced[index] = '\uFFFD';
             }
         }
 

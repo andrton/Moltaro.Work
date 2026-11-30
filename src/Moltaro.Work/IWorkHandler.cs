@@ -42,8 +42,6 @@ public interface IWorkHandler
     /// <see cref="WorkHandlerResult.Completed"/> is released: the item is waiting again at once, with the attempts it had
     /// before this claim. What becomes of an attempt after its timeout, the remarks of
     /// <see cref="WorkWorker.RunAsync"/> say.
-    /// When another claim took the item after the lease was lost, the worker's write of the outcome is refused, because
-    /// the item has a new holder.
     /// </param>
     /// <returns>The outcome of the attempt.</returns>
     Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken);
