@@ -9,8 +9,9 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // finished run after the finished retention and a dead item after the dead one, by the database's clock, and never an
 // item that is not finished or dead; a delete skips an item that a transaction locks, and the next expiry says when the
 // next one is due. A worker deletes at that expiry without a signal, with a lane free or none, and at most an idle bound
-// late while its claims keep its lanes full; a delete that took nothing behind a lock costs no statement until the lock
-// ends, an attempt ends or the idle bound comes; and the batches keep neither a due item nor a heartbeat waiting.
+// late while its claims keep its lanes full; a delete behind a lock costs one delete and one look per idle bound; the
+// batches keep neither a due item nor a heartbeat waiting; and a busy worker hands on once for one backlog, and again
+// for an item that falls due after a look that found nothing claimable.
 public abstract class RetentionConformance
 {
     private static readonly TimeSpan Retention = TimeSpan.FromHours(1);
@@ -708,6 +709,97 @@ public abstract class RetentionConformance
             {
                 Assert.Null(await ReadStateAsync(deadId, cancellationToken));
             }
+        }
+        finally
+        {
+            release.TrySetResult(WorkHandlerResult.Completed);
+        }
+    }
+
+    // W16, the breaker's H1 of S12: the worker's one lane is busy, and it deletes three expired items in batches of one,
+    // at 30, 40 and 50 seconds. The look after the batch at 30 finds an item due and hands it on, and the other member,
+    // an idle worker that waits for its signal, takes it. The look after the batch at 40 finds nothing claimable. A later
+    // item, committed without a wake, falls due before the batch at 50, whose look finds it claimable now: the worker
+    // hands it on again, and the idle member takes it at once, without waiting for its idle bound.
+    [Fact]
+    public async Task An_item_that_falls_due_during_a_busy_workers_delete_pass_after_a_look_that_found_nothing_claimable_is_handed_on()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        using CancellationTokenSource deadline = StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = TimeSpan.FromSeconds(50) });
+        var statements = new StatementCount();
+        IWorkStore store = _database.CreateStore(statements);
+        IWorkStore member = _database.CreateStore();
+        string[] deadKeys = ["invoice-dead-1", "invoice-dead-2", "invoice-dead-3"];
+
+        foreach (string key in deadKeys)
+        {
+            await _database.EnqueueCommittedAsync(store, queue, key, null, cancellationToken);
+        }
+
+        // They die ten seconds apart, so that they expire 30, 40 and 50 seconds from now.
+        IReadOnlyList<WorkClaim> claims = (await store.ClaimAsync(queue, deadKeys.Length, ConformanceDatabase.Lease, cancellationToken)).Claims;
+        Assert.Equal(deadKeys.Length, claims.Count);
+
+        foreach (string key in deadKeys)
+        {
+            Assert.True(await store.GiveUpAsync(claims.Single(claim => claim.Item.Key == key), "Gone.", cancellationToken));
+
+            if (key != deadKeys[^1])
+            {
+                await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(10), cancellationToken);
+            }
+        }
+
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        var client = new WorkClient(store, signals, clock);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<WorkHandlerResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var options = new WorkWorkerOptions
+        {
+            RetentionBatchSize = 1,
+            LeaseDuration = TimeSpan.FromHours(1),
+            HeartbeatInterval = TimeSpan.FromMinutes(30),
+        };
+
+        await using var worker = ConformanceWorker.Start(client, queue, BlockingHandler(started, release), options);
+
+        try
+        {
+            // The worker knows the first expiry, then its one lane takes the long item.
+            await clock.WaitForTimerAsync(start + TimeSpan.FromSeconds(30), cancellationToken);
+            await CommitAndWakeAsync(client, queue, "invoice-long", cancellationToken);
+            await started.Task.WaitAsync(cancellationToken);
+
+            using ISignalSubscription idle = signals.Subscribe("moltaro.work." + queue.Name, "moltaro.work");
+            Assert.Equal(SignalWaitResultEnum.Joined, await idle.WaitAsync(null, cancellationToken));
+
+            // The batch at 30: its look finds the item due and hands it on, and the idle member takes it.
+            await _database.EnqueueCommittedAsync(store, queue, "invoice-handed-on", null, cancellationToken);
+            Task<SignalWaitResultEnum> first = idle.WaitAsync(null, cancellationToken).AsTask();
+            await MoveBothClocksToAsync(clock, start + TimeSpan.FromSeconds(30), heartbeat: false, queue, cancellationToken);
+            Assert.Equal(SignalWaitResultEnum.Signaled, await first.WaitAsync(cancellationToken));
+            WorkClaim handedOn = Assert.Single((await member.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
+            Assert.Equal("invoice-handed-on", handedOn.Item.Key);
+            Assert.True(await member.CompleteAsync(handedOn, cancellationToken));
+
+            // The batch at 40: its look finds nothing claimable, and the worker waits for the batch at 50.
+            Task<SignalWaitResultEnum> second = idle.WaitAsync(null, cancellationToken).AsTask();
+            int before = statements.Value;
+            await MoveBothClocksToAsync(clock, start + TimeSpan.FromSeconds(40), heartbeat: false, queue, cancellationToken);
+            await statements.WaitForAsync(before + 2, cancellationToken);
+            await clock.WaitForTimerAsync(start + TimeSpan.FromSeconds(50), cancellationToken);
+            Assert.False(second.IsCompleted);
+
+            // The later item falls due before the batch at 50, whose look finds it and hands it on.
+            await EnqueueCommittedAsync(store, queue, "invoice-later", TimeSpan.FromSeconds(5), cancellationToken);
+            await MoveBothClocksToAsync(clock, start + TimeSpan.FromSeconds(50), heartbeat: false, queue, cancellationToken);
+            Assert.Equal(SignalWaitResultEnum.Signaled, await second.WaitAsync(cancellationToken));
+            WorkClaim later = Assert.Single((await member.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
+            Assert.Equal("invoice-later", later.Item.Key);
         }
         finally
         {

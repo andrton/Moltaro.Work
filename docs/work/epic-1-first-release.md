@@ -270,6 +270,13 @@ here for the owner, with the sprint and the reason.
   fills its free lanes is followed by a look once the last look is an idle bound old, so that a
   worker whose claims keep finding more still deletes expired items and reports its gauges." S12
   makes it.
+- **S12, one hand-on per due time.** `RunAsync`'s remarks say that a look that finds work
+  claimable now, while no lane is free, does not hand on again while every look since the worker's
+  last hand-on has found work claimable now and it has claimed nothing since, as W16 now says. The
+  coordinator decided it on 30 November 2026, after review rounds 1 and 2 of S12: a busy worker
+  handed one unchanged backlog on again at every look, once per batch of a delete pass, and the
+  first form of the rule, which only a claim ended, silenced an item that fell due later. S12 makes
+  it.
 - **S12, the timing of deletes.** `RunAsync`'s remarks and `docs/storage.md` say that a worker
   deletes at an item's expiry, or at most an idle bound later after a delete that took fewer than
   its batch, as W7 now says. The coordinator decided it on 30 November 2026, after review round 1
@@ -508,7 +515,10 @@ owner with this plan. Briefs point to these entries; the contract of Stage 1 car
   costs a claim and a look. The owner's answer to Q3 of 29 November 2026 made the claim
   report whether more is claimable. A claim that fills its free lanes is followed by a look
   once the last look is an idle bound old, so that a worker whose claims keep finding more still
-  deletes expired items and reports its gauges: the planner's answer to Q10.
+  deletes expired items and reports its gauges: the planner's answer to Q10. A look that finds
+  work claimable now, while no lane is free, does not hand on again while every look since the
+  worker's last hand-on has found work claimable now and it has claimed nothing since: the
+  coordinator, after review rounds 1 and 2 of S12.
 
 ### Rules and their tests
 
@@ -1877,9 +1887,9 @@ other type and member is internal.
      give-up's revival, and never waits for a locked row.
   2. Bounded batches with a look between them, oldest first, each state under its retention.
   3. No statement while nothing is due, outside a delete pass: deletes at expiry without a
-     signal, the idle statement count, a delete behind a lock that costs nothing until the lock
-     ends or the idle bound (W7); deletes under a backlog at most an idle bound late; the hand-on
-     once per due time while every lane is busy, unchanged.
+     signal, the idle statement count, a delete behind a lock that costs one delete and one look per
+     idle bound (W7); deletes under a backlog at most an idle bound late; the hand-on once per due
+     time while every lane is busy, unchanged.
   4. The metrics: each event counted once, with its tag, and `idle_claims` only at the idle
      bound.
 - **Out of scope.** A retention of waiting or held items, which are never deleted; tracing;

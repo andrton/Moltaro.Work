@@ -151,7 +151,8 @@ public sealed class StaleStatisticsTests
 
     // 100,000 finished and 50,000 dead items of a queue, ended in the last minutes, which the statistics do not know: the
     // look, which every batch of a delete pass sends, reads the earliest ended item of each state from the first entry of
-    // its range, and ends within a second. The next expiry is the finished one, under the default retention of 7 days.
+    // its range, and ends within a second, a plain bound that a look reading every entry of both ranges meets as well.
+    // The next expiry is the finished one, under the default retention of 7 days.
     [Fact]
     public async Task A_look_at_a_queue_after_a_burst_of_finished_and_dead_items_that_the_statistics_predate_ends_within_a_second()
     {

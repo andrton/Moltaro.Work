@@ -25,7 +25,7 @@ internal static class WaitPolicy
         // After a delete that took fewer than its batch the expired items left are locked, by a requeue or an enqueue
         // that revives one, whose end wakes a worker, or by another worker's delete; or they expire one at a time, as
         // finished runs and dead items do. Either way the next delete waits an idle bound, which retention, a lower
-        // bound, allows, so that no look brings a delete that takes nothing.
+        // bound, allows.
         if (expiredAt < deleteNotBefore)
         {
             expiredAt = deleteNotBefore;
