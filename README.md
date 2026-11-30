@@ -26,20 +26,21 @@ workers of its queue. The providers `Moltaro.Work.PostgreSql`, `Moltaro.Work.Sql
 Each script creates the tables on its database: PostgreSQL 15, SQL Server 2019 or MySQL 8.4, or
 later. Each store checks its data source and refuses the transaction of an enqueue on another
 database. The PostgreSQL store applies its schema where it is missing, checks the database,
-enqueues an item of every shape without a scope in the application's transaction, claims the
-items of a queue that is not scoped in batches under a lease, renews the leases, says when such a
-queue next has an item due, completes, retries, gives up and releases an item without a scope,
-each write of a holder fenced, and requeues a dead item; its operations on scopes and its delete
-of expired items, and every operation of the SQL Server and MySQL stores, throw
+enqueues an item of every shape, with a scope or without one, in the application's transaction,
+claims the items of a queue in batches under a lease, at most one item of a scope at a time in a
+scoped queue, renews the leases, says when the queue next has an item due, completes, retries,
+gives up and releases an item, each write of a holder fenced, and requeues a dead item; its
+delete of expired items, and every operation of the SQL Server and MySQL stores, throw
 `NotSupportedException`. The hosting package `Moltaro.Work.Hosting` registers the store, the
 client and a worker per queue in a .NET generic host, with a scope per item and its log lines.
 So an application on PostgreSQL can apply the schema, enqueue coalescing, log and run items with
 its business write, wake the workers after its commit, have a worker handle, retry and give up
-the items and keep its runs, and requeue a dead item, without a host or in one, as samples 02 to
-06 and 08 to 10 show; scopes and retention are planned. The first epic, the library up to its
+the items, one of a scope at a time, and keep its runs, and requeue a dead item, without a host
+or in one, as samples 02 to 10 show; retention is planned. The first epic, the library up to its
 first release, is planned in [current work](docs/work/README.md); its second stage, the thinnest
 path on PostgreSQL, is done, and its third, which adds retries, dead items, logs, runs, scopes,
-retention and metrics on PostgreSQL, is under way: retries, dead items, logs and runs work.
+retention and metrics on PostgreSQL, is under way: retries, dead items, logs, runs and scopes
+work.
 
 ## What it is, and what it is not
 

@@ -8,12 +8,11 @@ the provider's script and its own migration tool, and an application may read th
 **What exists.** The provider contract `IWorkStore` of the core, and three providers with their
 schema scripts: `Moltaro.Work.PostgreSql`, `Moltaro.Work.SqlServer` and `Moltaro.Work.MySql`. Each
 store checks its data source and refuses the transaction of an enqueue on another database. The
-PostgreSQL store applies its schema, checks the database, enqueues an item of every shape without a
-scope, claims the items of a queue that is not scoped and says when such a queue next has an item
-to claim or to delete, renews leases, completes, retries, gives up and releases an item without a
-scope, and requeues a dead item. Its operations on an item with a scope or on a scoped queue, its
-delete of expired items, and every operation of the SQL Server and MySQL stores throw
-`NotSupportedException`, and each is planned.
+PostgreSQL store applies its schema, checks the database, enqueues an item of every shape, with a
+scope or without one, claims the items of a queue, scoped or not, and says when the queue next has
+an item to claim or to delete, renews leases, completes, retries, gives up and releases an item,
+and requeues a dead item. Its delete of expired items, and every operation of the SQL Server and
+MySQL stores, throw `NotSupportedException`, and each is planned.
 
 ## The provider contract
 
@@ -76,6 +75,22 @@ of a log or run key that an uncommitted enqueue of another transaction added wai
 transaction, and a requeue of a dead log or run item waits in the same way: each reports
 `KeyActive` once that transaction committed.
 
+In a scoped queue a claim takes at most one item per scope and none whose scope has a row: it leaves
+out the waiting items of a held scope, and all but the first of a free one, before it counts, so
+that they never fill its count, and only an item that a larger count would have taken is more
+claimable. A held item whose lease ended is claimed again with the scope row that names it. Items
+without a scope are not serialized. Claims insert their scope rows in the order of the scope, so
+that two claims never wait for each other's rows in a cycle; of two claims that race for one free
+scope, the one whose row came second leaves its item out, never with a unique violation, and takes
+fewer. A due item that another transaction locks holds back the other items of its scope: no claim
+takes them, and the next claimable time still counts the locked item, until that transaction ends,
+which the idle bound does not change. A claim of a scoped queue reads every due waiting item of the
+queue, and its next claimable time every waiting item, so their cost grows linearly with the queue's
+backlog; a measurement of draining such a backlog is planned. A worker that learned an item's due time before
+another item of its scope was claimed sends a claim and a look for nothing at that time, or, holding
+that other item with no lane free, hands the signal on once, as for a due item that a transaction
+locks.
+
 Three operations change no item. `ApplySchemaAsync` creates the version of the schema that the
 store needs where the schema is missing, changes nothing where that version is in place, and fails
 with `InvalidOperationException`, naming both versions, where another version is found. The
@@ -86,8 +101,9 @@ applies the script with its own migration tool. It does not check the database's
 `CheckDatabaseAsync` checks the schema version and the settings the provider needs, and names in
 its `InvalidOperationException` what it found. `GetNextDueAsync` returns two durations from the
 database's now: until an item may be claimed, zero once a lease has ended and never the time until
-a lease ends, and until an item is expired, a finished run by the finished retention and a dead item
-by the dead retention.
+a lease ends, which in a scoped queue leaves out a waiting item whose scope is held, so that it does
+not hide the later due times of the other scopes; and until an item is expired, a finished run by
+the finished retention and a dead item by the dead retention.
 
 ## The schema, version 1
 
