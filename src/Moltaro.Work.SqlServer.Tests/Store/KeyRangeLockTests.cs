@@ -5,9 +5,10 @@ using Moltaro.Work.TestSupport.Conformance;
 
 namespace Moltaro.Work.SqlServer.Tests.Store;
 
-// A caller's enqueue of a new key at SERIALIZABLE holds a key-range lock in the index of the active keys, up to the next
-// key there, until its transaction ends. A dead coalescing item keeps its key, and its delete removes that key from the
-// index; SQL Server alone has such a lock, so this case is the provider's own.
+// A caller's enqueue of a new key at SERIALIZABLE finds that no item has the key with a read WITH (READCOMMITTEDLOCK),
+// which takes no key-range lock in the index of the active keys. A dead coalescing item keeps its key, and its delete
+// removes that key from the index; a key-range lock up to it would make that delete wait for the caller's transaction.
+// SQL Server alone has such a lock, so this case is the provider's own.
 public sealed class KeyRangeLockTests
 {
     private static readonly TimeSpan Retention = TimeSpan.FromMinutes(1);
@@ -19,10 +20,10 @@ public sealed class KeyRangeLockTests
         _database = database;
     }
 
-    // invoice-n is the next key after invoice-m: the delete skips the expired dead item while the caller's transaction
-    // keeps the range up to its key locked, instead of waiting for that transaction, and deletes it once it ended.
+    // invoice-n is the next key after invoice-m: while the caller's transaction is open, the delete deletes the expired
+    // dead item without waiting for it.
     [Fact]
-    public async Task A_delete_skips_a_dead_item_whose_key_a_serializable_enqueue_of_the_key_before_it_keeps_locked()
+    public async Task A_delete_beside_a_serializable_enqueue_of_the_key_before_a_dead_items_key_deletes_that_item_without_waiting()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
@@ -35,11 +36,9 @@ public sealed class KeyRangeLockTests
             await using DbTransaction transaction = await connection.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
             await store.EnqueueAsync(transaction, queue, "invoice-m", null, null, null, cancellationToken);
 
-            Assert.Equal(0, await store.DeleteExpiredAsync(queue, 10, cancellationToken).WaitAsync(ConformanceDatabase.Deadline, cancellationToken));
+            Assert.Equal(1, await store.DeleteExpiredAsync(queue, 10, cancellationToken).WaitAsync(ConformanceDatabase.Deadline, cancellationToken));
 
             await transaction.RollbackAsync(cancellationToken);
         }
-
-        Assert.Equal(1, await store.DeleteExpiredAsync(queue, 10, cancellationToken));
     }
 }

@@ -390,19 +390,30 @@ public sealed class SqlServerWorkStore : IWorkStore
 
     // The enqueue runs in the caller's transaction, at its isolation, and takes no lock beyond those of its own
     // statements: no key-range lock, which would make the enqueues of other keys wait for the caller's transaction. It
-    // updates the active item of the key, as the statement of its shape says, or adds an item where there is none. The
-    // update finds the item through the unique index of the active keys, a seek that the hints force, because a scan
-    // would lock and wait for the rows of other keys and queues; the filter of that index is repeated, so that the
-    // index serves the parameter of the key. Such an update waits for a transaction that locks the item's row, among
-    // them one whose uncommitted enqueue added it, and then reads its latest committed version. Two transactions that
-    // both found no item race to add one: the insert of the second waits for the first one's key in the unique index of
-    // the active keys and, once that committed, fails with a duplicate key, which the batch catches, and updates the
-    // item the first one added; the update reads it with READCOMMITTEDLOCK, so that a transaction at SNAPSHOT, whose
-    // snapshot predates that item, finds it too. The loop adds the item again only if that item was deleted in between.
-    // SET XACT_ABORT OFF, which ends with the batch, keeps the caller's transaction committable after the caught error,
-    // whatever the caller's session sets. Any other error is thrown again unchanged, a deadlock (1205) or an update
-    // conflict under SNAPSHOT (3960) among them (W10). The batch returns the item's id and whether the enqueue added
-    // it.
+    // updates the active item of the key, as the statement of its shape says, or adds an item where there is none.
+    //
+    // One lock order holds where an enqueue of a key and a write of the holder of its item can wait for each other: the
+    // entry of the key in the unique index of the active keys before the item's row. A write of the holder locks the
+    // entry WITH (UPDLOCK) and then the row. The enqueue keeps no lock on the entry of an item that it may wait for: it
+    // finds the item through that index with a read WITH (READCOMMITTEDLOCK), which waits for a transaction that
+    // changes the entry, among them one whose uncommitted enqueue added it, and keeps no lock once it has read; then it
+    // updates the row through the primary key, which waits for a transaction that locks the row and judges its latest
+    // committed version, and changes no column of that index. An enqueue that held the entry while it waited for the
+    // row would deadlock with a write that holds the row and changes the entry. A delete locks the row and the entry
+    // WITH (READPAST) and waits for neither; a requeue locks a dead item's row, for which no transaction that holds an
+    // entry waits. The index seek is forced, because a scan would lock and wait for the rows of other keys and queues,
+    // and its filter is repeated, so that the index serves the parameter of the key. Under SNAPSHOT an item added after
+    // the transaction's snapshot is not the update's to see, so an update that finds no row is made again WITH
+    // (READCOMMITTEDLOCK); an item that changed after it fails with an update conflict (3960).
+    //
+    // Two transactions that both found no item race to add one: the insert of the second waits for the first one's key
+    // in the unique index and, once that committed, fails with a duplicate key, which the batch catches, and the loop
+    // finds and updates the item the first one added. The failed insert keeps its lock on that entry until the caller's
+    // transaction ends, so the update then locks the row after the entry, as a write of the holder does. The loop adds
+    // the item again only if the item it found was ended in between. SET XACT_ABORT OFF, which ends with the batch,
+    // keeps the caller's transaction committable after the caught error, whatever the caller's session sets. Any other
+    // error is thrown again unchanged, a deadlock (1205) or an update conflict under SNAPSHOT (3960) among them (W10).
+    // The batch returns the item's id and whether the enqueue added it.
     private static string Upsert(string update, string insert)
     {
         return $"""
@@ -411,25 +422,35 @@ public sealed class SqlServerWorkStore : IWorkStore
             {Now}
             DECLARE @due datetime2(6) = DATEADD(microsecond, @delay_microseconds, DATEADD(second, @delay_seconds, @now));
             DECLARE @written TABLE (id bigint NOT NULL, added bit NOT NULL);
-
-            UPDATE item
-            {update}
-            FROM moltaro_work_item AS item WITH (INDEX (moltaro_work_item_active_key), FORCESEEK)
-            WHERE item.queue = @queue AND item.active_key = @key AND item.active_key IS NOT NULL;
+            DECLARE @id bigint;
 
             WHILE NOT EXISTS (SELECT 1 FROM @written)
             BEGIN
-                BEGIN TRY
-                    {insert}
-                END TRY
-                BEGIN CATCH
-                    IF ERROR_NUMBER() <> {DuplicateKey} THROW;
+                SET @id = (
+                    SELECT id
+                    FROM moltaro_work_item WITH (READCOMMITTEDLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
+                    WHERE queue = @queue AND active_key = @key AND active_key IS NOT NULL);
 
-                    UPDATE item
+                IF @id IS NULL
+                BEGIN
+                    BEGIN TRY
+                        {insert}
+                    END TRY
+                    BEGIN CATCH
+                        IF ERROR_NUMBER() <> {DuplicateKey} THROW;
+                    END CATCH;
+                END
+                ELSE
+                BEGIN
+                    UPDATE moltaro_work_item
                     {update}
-                    FROM moltaro_work_item AS item WITH (READCOMMITTEDLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
-                    WHERE item.queue = @queue AND item.active_key = @key AND item.active_key IS NOT NULL;
-                END CATCH;
+                    WHERE id = @id AND queue = @queue AND active_key = @key;
+
+                    IF @@ROWCOUNT = 0
+                        UPDATE moltaro_work_item WITH (READCOMMITTEDLOCK)
+                        {update}
+                        WHERE id = @id AND queue = @queue AND active_key = @key;
+                END;
             END;
 
             SELECT id, added FROM @written;
@@ -464,13 +485,14 @@ public sealed class SqlServerWorkStore : IWorkStore
         VALUES (@queue, 1, @key, @key, @scope, @due, @now);
         """);
 
-    // The enqueue of a log or run item (W2): where an active item has the key, it sets that key to itself, which
-    // changes no value but locks the row until the caller's transaction ends, as a coalescing enqueue does, and reports
-    // that item; otherwise it adds a waiting item with its payload and its scope. Only an active key is in the unique
-    // index, so an item without a key never conflicts, and one whose key a finished or dead item had is added.
+    // The enqueue of a log or run item (W2): where an active item has the key, it sets the item's key to itself, a
+    // column outside every index, which changes no value but locks the row until the caller's transaction ends, as a
+    // coalescing enqueue does, and reports that item; otherwise it adds a waiting item with its payload and its scope.
+    // Only an active key is in the unique index, so an item without a key never conflicts, and one whose key a finished
+    // or dead item had is added.
     private static readonly string EnqueueWithPayloadSql = Upsert(
         """
-        SET active_key = active_key
+        SET item_key = item_key
         OUTPUT deleted.id, 0 INTO @written
         """,
         """
@@ -744,15 +766,16 @@ public sealed class SqlServerWorkStore : IWorkStore
     // lock, and a mark that a committed enqueue set is the one the write keeps or applies. Each ends the hold of the
     // item's scope in that same batch, as EndingHold makes it.
 
-    // The completion of a held coalescing item. It locks the row WITH (UPDLOCK), which waits for a transaction that
-    // locks it and reads its latest committed version, and decides from the locked row: deleted without a mark, and
-    // with one waiting again at the mark's due time with its attempts at zero (W3). A choice by a snapshot would miss a
-    // mark committed during the wait and refuse the current holder. Either ends the hold: the scope row that names the
-    // item is deleted after the row of the item was locked.
+    // The completion of a held coalescing item. It locks the entry of its key first, and then the row WITH (UPDLOCK),
+    // which waits for a transaction that locks it and reads its latest committed version, and decides from the locked
+    // row: deleted without a mark, and with one waiting again at the mark's due time with its attempts at zero (W3). A
+    // choice by a snapshot would miss a mark committed during the wait and refuse the current holder. Either ends the
+    // hold: the scope row that names the item is deleted after the row of the item was locked.
     private static readonly string CompleteCoalescingSql =
         $"""
         SET NOCOUNT ON;
         {HeldTable("@held", ", again_due_at datetime2(6) NULL")}
+        {LockKeyEntry}
 
         INSERT INTO @held (id, queue, scope, again_due_at)
         SELECT id, queue, scope, again_due_at
@@ -836,7 +859,8 @@ public sealed class SqlServerWorkStore : IWorkStore
     // its key back: where an active item of the queue has that key, the unique index on queue and active_key refuses
     // the statement with a duplicate key, also once an enqueue of the key that the statement waited for has committed,
     // and the store reports KeyActive. A coalescing item kept its key while dead, so it never conflicts. The statement
-    // returns the requeued item's id.
+    // locks the dead item's row before it waits for the entry of the key, so that a delete skips the item meanwhile; no
+    // transaction that holds that entry waits for the row of a dead item. It returns the requeued item's id.
     private static readonly string RequeueSql =
         $"""
         SET NOCOUNT ON;
@@ -858,11 +882,10 @@ public sealed class SqlServerWorkStore : IWorkStore
     // locks its rows: a row that another transaction locks, such as a requeue or an enqueue that revives a dead item,
     // is skipped, so that the delete waits for no transaction and deletes nothing that one may change, and a row that a
     // transaction changed and committed after the snapshot is judged by its state and finished_at as they are then. A
-    // dead coalescing item keeps its key, whose entry in the index of the active keys the delete removes: a caller's
-    // enqueue at SERIALIZABLE of a new key next to it holds a key-range lock on that entry, so the delete locks the
-    // entry as well, WITH (UPDLOCK, READPAST), and skips the item while the entry is locked. The oldest of both states
-    // together are deleted, at most the count; the other rows it locked stay locked until its transaction ends, a
-    // moment later.
+    // dead coalescing item keeps its key, whose entry in the index of the active keys the delete removes; it locks that
+    // entry as well, WITH (UPDLOCK, READPAST), and skips the item while another transaction locks the entry, so that it
+    // never waits for the entry. The oldest of both states together are deleted, at most the count; the other rows it
+    // locked stay locked until its transaction ends, a moment later.
     private static readonly string DeleteExpiredSql =
         $"""
         SET NOCOUNT ON;
@@ -1118,9 +1141,9 @@ public sealed class SqlServerWorkStore : IWorkStore
     }
 
     // Whether exception is the driver's report of the caller's cancellation (Q4): once the token is cancelled,
-    // Microsoft.Data.SqlClient reports the cancellation of a command it sent as a SqlException, of error number 0, and
-    // of one not yet sent as an InvalidOperationException. Either is the caller's own cancellation, not a database
-    // error.
+    // Microsoft.Data.SqlClient reports the cancellation of a command it sent as a SqlException, of error number 0 or
+    // 3980, and of one not yet sent as an InvalidOperationException. Either is the caller's own cancellation, not a
+    // database error.
     private static bool IsCancellation(Exception exception, CancellationToken cancellationToken)
     {
         return cancellationToken.IsCancellationRequested && exception is SqlException or InvalidOperationException;
@@ -1271,15 +1294,37 @@ public sealed class SqlServerWorkStore : IWorkStore
             """;
     }
 
+    // Locks the entry of the key of the held item @id in the unique index of the active keys WITH (UPDLOCK), before the
+    // batch locks the item's row, as the lock order of the enqueue's comment says. The item's queue and key come from
+    // the statement's snapshot, which waits for no lock: a held item's key does not change while it is held. A read of
+    // the index alone, which holds the item's id, locks the entry and no row; an item without a key has no entry, and
+    // nothing is locked.
+    private const string LockKeyEntry =
+        """
+        DECLARE @entry_queue varchar(100);
+        DECLARE @entry_key nvarchar(200);
+        DECLARE @entry_id bigint;
+
+        SELECT @entry_queue = queue, @entry_key = active_key
+        FROM moltaro_work_item
+        WHERE id = @id;
+
+        SELECT @entry_id = id
+        FROM moltaro_work_item WITH (UPDLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
+        WHERE queue = @entry_queue AND active_key = @entry_key AND active_key IS NOT NULL;
+        """;
+
     // Makes a fenced write that ends a hold, the head of an UPDATE or a DELETE of the row of the item held with the
     // claim's fence, into the one batch that also ends the hold of the item's scope: OUTPUT INTO carries the item that
     // the write changed to the delete of its scope row, which comes after the write locked and changed the item's row.
+    // The batch locks the entry of the item's key first.
     private static string EndingHold(string write)
     {
         return $"""
             SET NOCOUNT ON;
             {Now}
             {HeldTable("@written", "")}
+            {LockKeyEntry}
 
             {write}
             OUTPUT deleted.id, deleted.queue, deleted.scope INTO @written

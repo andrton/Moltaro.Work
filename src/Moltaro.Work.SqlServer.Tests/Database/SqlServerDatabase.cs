@@ -150,23 +150,71 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         return new SqlServerWorkStore(dataSource);
     }
 
+    // A pooled connection keeps the isolation level of its last transaction, which Microsoft.Data.SqlClient does not
+    // reset, so a connection that a case gets is set to READ COMMITTED: a transaction that names no isolation runs at it,
+    // as it would on a new connection.
     public override async Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken)
     {
-        return await DataSource.OpenConnectionAsync(cancellationToken);
+        DbConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
+
+        await using (DbCommand readCommitted = connection.CreateCommand())
+        {
+            readCommitted.CommandText = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
+            await readCommitted.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        return connection;
     }
 
-    // Asks at once, again and again, whether a request of the server waits for a lock of blocker's session, until one
-    // does: blocking_session_id names the session that holds the lock a request waits for.
-    protected override async Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken cancellationToken)
+    // Completes once count requests of the server, other than those of the session of except, wait for a lock that the
+    // session of one of blockers holds, at most Deadline after its call: a case of this project that orders several
+    // sessions waits for each of them so.
+    public async Task WaitUntilBlockedAsync(
+        int count,
+        IReadOnlyList<DbConnection> blockers,
+        DbConnection? except,
+        CancellationToken cancellationToken)
     {
-        int blockerSessionId = ((SqlConnection)blocker).ServerProcessId;
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(Deadline);
+
+        await WaitForBlockedRequestsAsync(count, blockers, except, deadline.Token);
+    }
+
+    protected override Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken cancellationToken)
+    {
+        return WaitForBlockedRequestsAsync(1, [blocker], except: null, cancellationToken);
+    }
+
+    // Asks at once, again and again, how many requests of the server wait for a lock of one of the blockers' sessions,
+    // leaving out those of except's session, until count do: blocking_session_id names the session that holds the lock a
+    // request waits for. The batch reads at READ COMMITTED, whatever the pooled connection last ran at.
+    private async Task WaitForBlockedRequestsAsync(
+        int count,
+        IReadOnlyList<DbConnection> blockers,
+        DbConnection? except,
+        CancellationToken cancellationToken)
+    {
         await using DbConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
         await using var blocked = new SqlCommand(
-            "SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE blocking_session_id = @blocker) THEN 1 ELSE 0 END",
-            (SqlConnection)connection);
-        blocked.Parameters.Add(new SqlParameter("@blocker", SqlDbType.Int) { Value = blockerSessionId });
+            $"""
+            SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 
-        while ((int)(await blocked.ExecuteScalarAsync(cancellationToken))! == 0)
+            SELECT COUNT(*)
+            FROM sys.dm_exec_requests
+            WHERE blocking_session_id IN ({string.Join(", ", blockers.Select((_, index) => $"@blocker{index}"))})
+                AND session_id <> @except;
+            """,
+            (SqlConnection)connection);
+
+        for (int index = 0; index < blockers.Count; index++)
+        {
+            blocked.Parameters.Add(new SqlParameter($"@blocker{index}", SqlDbType.Int) { Value = ((SqlConnection)blockers[index]).ServerProcessId });
+        }
+
+        blocked.Parameters.Add(new SqlParameter("@except", SqlDbType.Int) { Value = (except as SqlConnection)?.ServerProcessId ?? 0 });
+
+        while ((int)(await blocked.ExecuteScalarAsync(cancellationToken))! < count)
         {
         }
     }
@@ -176,10 +224,13 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
     // given as whole seconds and the microseconds left over. The items of the queue are found on the statement's
     // snapshot and updated through the primary key: no index begins with the queue alone, and an update that scanned the
     // table would lock, and wait for, the rows of the other cases' queues, which their open transactions keep locked.
+    // The batch runs at READ COMMITTED, whatever the pooled connection last ran at, for a snapshot to read.
     public override async Task MoveClockAsync(WorkQueue queue, TimeSpan by, CancellationToken cancellationToken)
     {
         await using DbCommand command = DataSource.CreateCommand(
             """
+            SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+
             DECLARE @moved TABLE (id bigint PRIMARY KEY);
 
             INSERT INTO @moved (id)
