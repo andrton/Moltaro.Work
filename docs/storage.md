@@ -282,7 +282,10 @@ bytes.
 
 The filtered indexes stand for PostgreSQL's partial ones, and the checks are spelled out, because
 T-SQL does not compare two conditions. `datetime2(6)` keeps microseconds, in UTC, and the collation
-`Latin1_General_100_BIN2` compares code points.
+`Latin1_General_100_BIN2` compares code points. The primary key of `moltaro_work_scope` ignores a
+duplicate (`IGNORE_DUP_KEY = ON`), because a claim that checked for the scope's row first would read
+its snapshot: of two claims that race for one free scope, the second waits for the first one's row
+and, once it committed, leaves its item out with a warning instead of failing with a unique violation.
 
 ## MySQL
 

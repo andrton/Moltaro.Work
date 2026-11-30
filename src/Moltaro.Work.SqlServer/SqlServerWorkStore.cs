@@ -40,9 +40,8 @@ namespace Moltaro.Work.SqlServer;
 /// <see cref="InvalidOperationException"/>: that is the caller's cancellation, not a database error.
 /// </para>
 /// <para>
-/// Every member may be called from any thread at any time. Not implemented yet: every operation of
-/// <see cref="IWorkStore"/> throws <see cref="NotSupportedException"/> after its checks, and a token that is already
-/// cancelled gives a cancelled task before that.
+/// Every member may be called from any thread at any time. Every member is implemented, for items of every shape, with
+/// a scope or without one.
 /// </para>
 /// </remarks>
 public sealed class SqlServerWorkStore : IWorkStore
