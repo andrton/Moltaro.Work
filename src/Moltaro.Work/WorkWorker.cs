@@ -438,18 +438,14 @@ public sealed class WorkWorker
             Task? handOn = deadline is { Kind: WaitDeadlineEnum.HandOn } handOnAt ? DelayUntilAsync(handOnAt.At, round.Token) : null;
             Task? delayed = _passNotBefore is { } notBefore ? DelayUntilAsync(notBefore, round.Token) : null;
             Task? heartbeat = lanes.NextHeartbeatAt is { } beatAt ? DelayUntilAsync(beatAt, round.Token) : null;
-
-            // Started after every other read of the lanes: an attempt that ends meanwhile is taken out of them by the
-            // wait's continuation on another thread, so the round reads nothing of the lanes until it has awaited that
-            // wait.
-            Task<WorkAttemptEndedEventArgs?>? ended = lanes.Free < Lanes ? lanes.WaitForEndAsync(round.Token) : null;
+            Task? ended = lanes.Ended?.WaitAsync(round.Token);
             Task stopped = Task.Delay(Timeout.InfiniteTimeSpan, round.Token);
 
             await WaitForFirstAsync(round, signal, handOn, delayed, ended, heartbeat, stopped).ConfigureAwait(false);
 
-            if (ended is { IsCanceled: false })
+            if (ended is { IsCompletedSuccessfully: true })
             {
-                if (!ReportEnd(ended))
+                if (!ReportEnd(lanes.TakeEnded()))
                 {
                     _passNotBefore = Client.TimeProvider.GetUtcNow() + FailureDelay;
                 }
@@ -623,15 +619,13 @@ public sealed class WorkWorker
         {
             using var round = new CancellationTokenSource();
             Task? heartbeat = lanes.NextHeartbeatAt is { } beatAt ? DelayUntilAsync(beatAt, round.Token) : null;
-
-            // Started after every other read of the lanes, as in the passes.
-            Task<WorkAttemptEndedEventArgs?> ended = lanes.WaitForEndAsync(round.Token);
+            Task ended = lanes.Ended!.WaitAsync(round.Token);
 
             await WaitForFirstAsync(round, ended, heartbeat).ConfigureAwait(false);
 
-            if (!ended.IsCanceled)
+            if (ended.IsCompletedSuccessfully)
             {
-                ReportEnd(ended);
+                ReportEnd(lanes.TakeEnded());
             }
 
             if (heartbeat is { IsCompletedSuccessfully: true } && lanes.Free < Lanes)
@@ -641,8 +635,9 @@ public sealed class WorkWorker
         }
     }
 
-    // Reports how an attempt ended: AttemptEnded after its write, or Failed when the write failed, which leaves the item
-    // to its lease. False when the write failed.
+    // Reports how an attempt ended, from the run that TakeEnded took out: AttemptEnded after its write, Failed when the
+    // write failed, which leaves the item to its lease, and nothing when the run was cancelled or wrote nothing. False
+    // when the write failed.
     private bool ReportEnd(Task<WorkAttemptEndedEventArgs?> ended)
     {
         if (ended.IsFaulted)
@@ -652,7 +647,7 @@ public sealed class WorkWorker
             return false;
         }
 
-        if (ended.Result is { } attempt)
+        if (ended is { IsCompletedSuccessfully: true, Result: { } attempt })
         {
             Raise(AttemptEnded, attempt);
         }
