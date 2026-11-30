@@ -9,7 +9,8 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // lease makes the item claimable again as another attempt and is taken first, only the current holder writes, a
 // transaction that locks an item delays its completion but no heartbeat, and the next claimable time is the earliest
 // due time or an ended lease, never a lease end to come; a look also counts the waiting items and says since when the
-// oldest due one is due.
+// oldest due one is due. Every operation of the store called with a token that is already cancelled ends cancelled and
+// sends no statement.
 public abstract class ClaimsConformance
 {
     // How long a case waits for an event that a right store brings at once: an operation that must not wait for a lock
@@ -541,6 +542,51 @@ public abstract class ClaimsConformance
         WorkNextDue dead = await store.GetNextDueAsync(queue, cancellationToken);
         Assert.Equal(1, dead.Depth);
         Assert.InRange(dead.OldestDueAge!.Value, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20));
+    }
+
+    // The contract of IWorkStore: a token that is already cancelled gives a cancelled task, and nothing is written. The
+    // store's own statements are counted. The enqueue's would run in the caller's transaction, which then commits, and
+    // add a waiting item, so the queue has none.
+    [Fact]
+    public async Task Every_operation_called_with_a_token_that_is_already_cancelled_ends_cancelled_and_sends_no_statement()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        var cancelled = new CancellationToken(canceled: true);
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore enqueuing = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(enqueuing, queue, "invoice-7", null, cancellationToken);
+        WorkClaim held = Assert.Single((await enqueuing.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        var statements = new StatementCount();
+        IWorkStore store = _database.CreateStore(statements);
+        await using DbConnection connection = await _database.OpenConnectionAsync(cancellationToken);
+        await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+        Task[] operations =
+        [
+            store.ApplySchemaAsync(cancelled),
+            store.CheckDatabaseAsync(cancelled),
+            store.EnqueueAsync(transaction, queue, "invoice-8", null, null, null, cancelled),
+            store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancelled),
+            store.HeartbeatAsync([held], ConformanceDatabase.Lease, cancelled),
+            store.CompleteAsync(held, cancelled),
+            store.RetryAsync(held, TimeSpan.FromSeconds(10), "The export was locked.", cancelled),
+            store.GiveUpAsync(held, "The invoice is gone.", cancelled),
+            store.ReleaseAsync(held, cancelled),
+            store.RequeueAsync(queue, held.Item.Id, cancelled),
+            store.GetNextDueAsync(queue, cancelled),
+            store.DeleteExpiredAsync(queue, 10, cancelled),
+        ];
+
+        foreach (Task operation in operations)
+        {
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => operation);
+            Assert.True(operation.IsCanceled);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        Assert.Equal(0, statements.Value);
+        Assert.Equal(0, (await enqueuing.GetNextDueAsync(queue, cancellationToken)).Depth);
     }
 
     // Every look counts the waiting items for the depth, so its time grows with them. The items are enqueued by
