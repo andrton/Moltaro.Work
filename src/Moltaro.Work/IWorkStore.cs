@@ -278,8 +278,15 @@ public interface IWorkStore
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
     /// <returns>The durations, as <see cref="WorkNextDue"/> describes them.</returns>
     /// <remarks>
+    /// <para>
+    /// The next item to claim is the waiting item due first; the duration is zero once a held item's lease has ended. In
+    /// a scoped queue a waiting item whose scope is held is left out, so that it does not hide the later due times of
+    /// the other scopes.
+    /// </para>
+    /// <para>
     /// The next item to delete is the finished run whose <see cref="WorkQueue.FinishedRetention"/>, or the dead item
     /// whose <see cref="WorkQueue.DeadRetention"/>, ends first.
+    /// </para>
     /// </remarks>
     Task<WorkNextDue> GetNextDueAsync(WorkQueue queue, CancellationToken cancellationToken);
 

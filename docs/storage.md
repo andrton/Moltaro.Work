@@ -66,7 +66,14 @@ A claim takes first the held items whose lease ended, by `lease_until`, then the
 `due_at` and `id`. It reports its claims, at most its count, and whether it found a claimable item
 beyond those it took. It knows that from its own statement: it reads one claimable item more than
 its count, skipping locked rows, and takes its count; the row it read and did not take stays locked
-until the claim's transaction ends. A heartbeat reports the claims it renewed and the claims it
+until the claim's transaction ends. In a scoped queue it takes at most one item per scope and none
+whose scope has a row: it leaves out the waiting items of a held scope, and all but the first of a
+free one, before it counts, so that they never fill its count, and only an item that a larger
+count would have taken is more claimable. A held item whose lease ended is claimed again with the
+scope row that names it. Items without a scope are not serialized. Claims insert their scope rows
+in the order of the scope, so that two claims never wait for each other's rows in a cycle; of two
+claims that race for one free scope, the one whose row came second leaves its item out, never with
+a unique violation, and takes fewer. A heartbeat reports the claims it renewed and the claims it
 refused, whose item is not held with the claim's fence or is gone. It skips a row that another
 transaction locks, usually a caller's enqueue of its key, so that it delays no other claim, and
 reports that claim in neither list. A completion, a retry, a give-up and a release, unlike a
@@ -86,8 +93,9 @@ applies the script with its own migration tool. It does not check the database's
 `CheckDatabaseAsync` checks the schema version and the settings the provider needs, and names in
 its `InvalidOperationException` what it found. `GetNextDueAsync` returns two durations from the
 database's now: until an item may be claimed, zero once a lease has ended and never the time until
-a lease ends, and until an item is expired, a finished run by the finished retention and a dead item
-by the dead retention.
+a lease ends, which in a scoped queue leaves out a waiting item whose scope is held, so that it does
+not hide the later due times of the other scopes; and until an item is expired, a finished run by
+the finished retention and a dead item by the dead retention.
 
 ## The schema, version 1
 

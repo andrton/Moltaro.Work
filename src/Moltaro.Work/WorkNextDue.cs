@@ -6,7 +6,8 @@ namespace Moltaro.Work;
 /// <param name="UntilClaimable">
 /// The time until the queue's next item may be claimed: zero when one already may, an item whose lease has ended
 /// included; <see langword="null"/> when no item is waiting and no lease has ended. It is never the time until a
-/// lease ends.
+/// lease ends. In a scoped queue it leaves out a waiting item whose scope is held, so that such an item does not hide
+/// the later due times of the other scopes: the end of that hold makes it claimable.
 /// </param>
 /// <param name="UntilExpired">
 /// The time until the queue's next finished run outlives its <see cref="WorkQueue.FinishedRetention"/>, or its next
