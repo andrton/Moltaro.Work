@@ -60,6 +60,16 @@ An entry is numbered `Q1`, `Q2`, … and keeps its number for good:
 
 ## Answered
 
+### Q11. What the remarks of `RunAsync` state
+
+| | |
+| --- | --- |
+| **Found** | 30 November 2026, in the architect's review of Stage 3, as its question A |
+| **Question** | The remarks of `WorkWorker.RunAsync` state the worker's guarantees and also what each case costs in statements, so a simplification of the loop changes public documentation. Do they state only the guarantees, and leave the costs to `docs/storage.md` and the conformance suite? |
+| **Until answered** | The remarks keep the costs |
+| **Decides** | The owner |
+| **Answered** | 30 November 2026, by the owner: the remarks state only the guarantees. The costs live in `docs/storage.md`, "What waiting costs"; S12R trims the remarks, as the [plan](epic-1-first-release.md#changes-of-the-contract) lists it |
+
 ### Q10. Deletes and gauges while claims keep the lanes full
 
 | | |

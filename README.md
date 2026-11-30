@@ -39,10 +39,9 @@ its business write, wake the workers after its commit, have a worker handle, ret
 the items, one of a scope at a time, and keep its runs, requeue a dead item, have its finished
 runs and dead items deleted after their retentions, and collect the metrics of its workers, without
 a host or in one, as samples 02 to 11 show. The first epic, the library up to its
-first release, is planned in [current work](docs/work/README.md); its second stage, the thinnest
-path on PostgreSQL, is done, and its third, which adds retries, dead items, logs, runs, scopes,
-retention and metrics on PostgreSQL, is under way: retries, dead items, logs, runs, scopes,
-retention and metrics work.
+first release, is planned in [current work](docs/work/README.md); its first three stages, which
+made the whole library work on PostgreSQL, are done, and its fourth, the SQL Server and MySQL
+providers, is next.
 
 ## What it is, and what it is not
 
