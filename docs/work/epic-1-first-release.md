@@ -5,7 +5,7 @@ S1 to S4B, done and approved by the owner with its samples on 29 November 2026; 
 of Stage 2, written with the owner's decisions of that day, reviewed and approved by the
 owner on 29 November 2026; S5 to S7 done, which closes Stage 2; the architect's review of Stage 2
 done on 30 November 2026, and S7R, its refactoring sprint, done; the contract of Stage 3
-written, reviewed and approved by the owner on 30 November 2026; S9, S11 and S12 done, which closes Stage 3; the architect's review of Stage 3 next.
+written, reviewed and approved by the owner on 30 November 2026; S9, S11 and S12 done, which closes Stage 3; the architect's review of Stage 3 done on 30 November 2026, and S12R, its refactoring sprint, in progress; the contract of Stage 4 written, reviewed and approved by the owner on 30 November 2026.
 
 ## Standing permission
 
@@ -276,6 +276,26 @@ here for the owner, with the sprint and the reason.
   of S12: under W7's former rule every look after a delete that took nothing, behind a lock, armed
   the reached expiry again and cost an empty delete and a look, and every expiry of a single run
   woke every worker of the queue to deletes that took nothing. S12 makes it.
+- **S12R, what `RunAsync`'s remarks state.** They state the worker's guarantees only; what a case
+  costs in statements or in time moves to `docs/storage.md`, "What waiting costs", which the
+  contract of Stage 4 wrote. The owner decided it on 30 November 2026 (Q11): a simplification of the
+  loop must not become a change of the contract. S12R makes it in code, as its entry 6.
+- **Stage 4, one command per operation.** `docs/storage.md`, "The provider contract", gains the rule
+  "Statements": every operation in a transaction of the store's own, `ApplySchemaAsync` and
+  `CheckDatabaseAsync` aside, sends one command or one batch. The planner's answer to question B of
+  the architect's review of Stage 3, 30 November 2026: the worker's cases count statements exactly,
+  and statements per item (concept §9) compare across providers only so. PostgreSQL keeps it; S14
+  and S15 keep it.
+- **S14, the scope's primary key ignores a duplicate.** SQL Server's version-1 script declares
+  `CONSTRAINT moltaro_work_scope_pk PRIMARY KEY CLUSTERED (queue, scope) WITH (IGNORE_DUP_KEY = ON)`,
+  so that of two claims that race for one free scope the second waits and leaves its item out, as
+  on PostgreSQL, instead of failing with a unique violation (S14's brief). The planner, with the
+  contract of Stage 4, while schema 1 is a draft. S14 makes it.
+- **S15, a temporary table and a deadlock of claims.** `MySqlWorkStore` and `docs/storage.md` say
+  that the store's user needs the right CREATE TEMPORARY TABLES, and that a claim may fail as a
+  deadlock victim (1213) in the one case S15's brief names, which W12 covers; and, only if
+  MySqlConnector reports a command cancelled through its token as its own error, the sentence of Q4
+  that `SqlServerWorkStore` has. The planner, with the contract of Stage 4. S15 makes it.
 
 ## Open questions
 
@@ -449,8 +469,8 @@ owner with this plan. Briefs point to these entries; the contract of Stage 1 car
   idle bound, not for that time, and the idle bound covers a rollback. The planner, 30 November
   2026. The owner's answer to Q2 of 29 November 2026 added the held scope and the look after a
   claim that took nothing; the second look after a zero one is the coordinator's, which the owner
-  decides with Stage 2. After a delete that took fewer than its batch, none included, the worker
-  deletes again no sooner than an idle bound after the look that followed it, with or without a
+  approved with the contract of Stage 2 on 29 November 2026. After a delete that took fewer than
+  its batch, none included, the worker deletes again no sooner than an idle bound after the look that followed it, with or without a
   free lane: the expired rows left expire one at a time, or are locked, by a requeue or a reviving
   enqueue, whose end wakes a worker, or by another worker's delete, which deletes them or, failing,
   tries again itself. Retention is a lower bound, so a delete up to an idle bound later costs no
@@ -646,6 +666,7 @@ sprint.
 | S10 | Merged into S9 | — | — |
 | S11 | Scopes | Full | Done, in three review rounds, with a breaker |
 | S12 | Retention and metrics | Full | Done, in three review rounds and a check of one change after them, with a breaker |
+| S12R | The architect's list after Stage 3 | Refactoring | In progress |
 | S13 | Merged into S12 | — | — |
 | S14 | The SQL Server provider | Full | Not started |
 | S15 | The MySQL provider | Full | Not started |
@@ -1054,8 +1075,8 @@ Opus 5.5, `xhigh` · **Needs:** S2.
     one, because Microsoft.Data.SqlClient reports the cancellation of a command it sent as
     a `SqlException` of error number 0, "Operation cancelled by user.", and of one not yet
     sent as an `InvalidOperationException`: that is the caller's cancellation, not a
-    database error of W10 (Q4), and S14 holds it with a test of its own project, an enqueue
-    that waits for another transaction's lock and whose token is then cancelled; every
+    database error of W10 (Q4), and S14 holds it with shared cases, an enqueue and a completion
+    that wait for another transaction's lock and whose token is then cancelled; every
     session that changes the tables, a caller's
     included, needs the SET options of filtered indexes — ANSI_NULLS, ANSI_PADDING,
     ANSI_WARNINGS, ARITHABORT, CONCAT_NULL_YIELDS_NULL and QUOTED_IDENTIFIER ON,
@@ -1886,41 +1907,158 @@ other type and member is internal.
 - **Out of scope.** A retention of waiting or held items, which are never deleted; tracing;
   log lines beyond S4's.
 
+### S12R · The architect's list after Stage 3
+
+**Track:** refactoring · **Branch:** `epic-1/sprint-12r-wait-state` · **Refactorer:** Opus 5.5,
+`xhigh`, raised by the coordinator because entry 1 is in the zone of the decision component ·
+**Needs:** S12.
+
+- **The review** of 30 November 2026: the coordinator took five entries, and the owner's answer to
+  question A (Q11) a sixth; point 2a and questions B and C went to the contract of Stage 4, the other
+  notes to S14 to S18; the coordinator refused question D, a hand-on at every stop, by principle 5.
+- **Entries**, each its own commit, with no change of behavior, public member or assertion; KISS
+  holds as everywhere: 1. the worker's wait is one internal `WaitState` in `Moltaro.Work.Policy`,
+  whose pure transitions and `GetDeadline(idleBound, laneFree)` replace `WaitPolicy.GetDeadline`;
+  2. `PostgreSqlWorkStore` checks cancellation once, after a shared case that every operation called
+  with a cancelled token ends cancelled and sends no statement; 3. `ScopeRaceTests` moves into
+  `ScopesConformance`; 4. `RunAsync`'s remarks cite no label of this plan; 5. the helpers of the
+  conformance suite live once; 6. `RunAsync`'s remarks state the guarantees only (Q11).
+- **Acceptance.** Every check green after each commit; every statement figure and exact count of
+  S6 to S12, and S7's loaded run, unchanged.
+
 ## Stage 4: the other providers
 
-Its contract is written before S14; the conformance suite does not change for a provider.
+Its contract is written out below, with what the open questions and the architect's review of Stage
+3 raised; its public changes are listed under [Changes of the contract](#changes-of-the-contract),
+and every other type and member is internal or test code. The conformance suite gains the shared
+cases that these briefs name, which PostgreSQL's store passes as well. Each provider runs every
+shared case, the scope race among them, which S12R moved from `ScopeRaceTests` into
+`ScopesConformance`. A case that only one database needs lives in the test project of its provider.
 
 ### S14 · The SQL Server provider
 
 **Track:** full · **Branch:** `epic-1/sprint-14-sqlserver` · **Implementer:** Opus 5.5,
-`xhigh` · **Needs:** S12, the architect's review of Stage 3 with its refactoring sprint if
-one is taken, and the approval of Stage 4's contract.
+`xhigh` · **Needs:** S12R and the approval of Stage 4's contract.
 
-- **Goal.** `SqlServerWorkStore` implements every operation with the SQL of SQL Server, and
-  the whole conformance suite passes on SQL Server 2019 in CI.
-- **Contract.** Every member of `SqlServerWorkStore`, with the facts of S3's brief: claims
-  that skip locked rows under READ_COMMITTED_SNAPSHOT, and the enqueue of W10;
-  `ApplySchemaAsync` in one transaction, all or nothing, as S4A documents it.
-  `SqlServerDatabase.CreateStore(StatementCount)` counts through the `DiagnosticListener` of
-  Microsoft.Data.SqlClient (S6), and its `StoreImplemented` is true (S5).
-- **Acceptance.** Every conformance case passes; statements per item for claim and
-  completion are reported.
-- **From S5.** Microsoft.Data.SqlClient does not override `DbException.IsTransient`: if SQL
-  Server raises an error, not a wait, when two transactions enqueue one key at REPEATABLE
-  READ, the shared case of area `Enqueue` needs a frame member that names the provider's
-  documented errors.
-- **From the architect's review of Stage 2.**
-  - Every duration of the store — an enqueue's delay, a lease, a retry's delay, a retention —
-    is added as whole seconds and the microseconds left over, as `SqlServerDatabase.MoveClockAsync`
-    shifts its clock: `DATEADD` takes an `int`, which holds the microseconds of about 35 minutes
-    only. S9's case of the longest durations holds it (question B).
-  - `SqlServerDatabase` writes its own `WaitUntilBlockedAsync`, from the server's views of the
-    sessions that wait for a lock, and its `CreateUnreachableStore`, which refuse until then.
-  - Until S14 a worker over `SqlServerWorkStore` raises `Failed` every `FailureDelay` without
-    end, because its `CheckDatabaseAsync` refuses with `NotSupportedException`; S14 ends it.
-- **From S11.** The provider-neutral part of `ScopeRaceTests` of `Moltaro.Work.PostgreSql.Tests`,
-  two claims that race for one free scope, moves into `ScopesConformance` with this provider.
-- **Out of scope.** Versions before 2019.
+- **Goal.** `SqlServerWorkStore` implements every operation with the SQL of SQL Server, and the
+  whole conformance suite passes on SQL Server 2019 in CI.
+- **Contract, public.** Every member of `SqlServerWorkStore`, with the facts of S3's brief: claims
+  that skip locked rows under READ_COMMITTED_SNAPSHOT, the enqueue of W10 and the cancellation of Q4;
+  `ApplySchemaAsync` in one transaction, all or nothing, as S4A documents it. Its remarks lose "Not
+  implemented yet". In the contract commit, the change of the version-1 script that [Changes of the
+  contract](#changes-of-the-contract) lists, `IGNORE_DUP_KEY = ON` on `moltaro_work_scope_pk`, with
+  one sentence of why in the "SQL Server" section of `docs/storage.md`.
+- **One batch per operation** (question B of the architect's review of Stage 3), as "Statements" of
+  `docs/storage.md` says. `OUTPUT … INTO` a table variable carries what a write changed to the
+  statements after it in the batch: the claims and `MoreClaimable`, or the item whose hold a fenced
+  write ended, whose scope row it deletes.
+- **Reads that decide a write.** Under READ_COMMITTED_SNAPSHOT a plain read sees the statement's
+  snapshot, neither an uncommitted change nor a lock. A claim reads its candidates `WITH (UPDLOCK,
+  READPAST)`, so that it skips what another transaction locks; a heartbeat and a delete skip in the
+  same way. A fenced write decides by the row's latest committed version under its own lock, never
+  by a snapshot, so that the fence and the mark are those that a waiting enqueue left.
+- **The scope row.** `INSERT … WHERE NOT EXISTS` reads the snapshot, so the second of two claims
+  that race for one free scope would insert a duplicate and fail with 2627 once the first committed;
+  `UPDLOCK, HOLDLOCK` would take key-range locks, which make claims of neighbouring scopes wait for
+  each other. So the primary key ignores a duplicate: the insert waits for the other claim's
+  uncommitted row and, once that committed, discards its own with a warning, not an error, or, once
+  it rolled back, inserts it. The claim takes an item of a scope only where the scope row names that
+  item after the insert, as it reads it in the batch, whatever `OUTPUT` reports of a discarded row.
+  It inserts the rows one after another in the order of the scope, because `INSERT … SELECT … ORDER
+  BY` does not promise the order of its locks.
+- **The scoped claim's lock in order.** It chooses the first due item of each free scope on the
+  statement's snapshot, as PostgreSQL's does, and locks them in the order of `due_at` and `id`,
+  with `CROSS APPLY` of a read `WITH (UPDLOCK, READPAST, FORCESEEK)` under `TOP (@count + 1)`, so
+  that it stops locking at its count and one more. Without the forced seek SQL Server turns the
+  apply into a hash join over a locking scan, at a large count or under a plan cached for one, and
+  locks every due item, which the shared case of the row goal, a small claim whose plan is cached
+  first, cannot show; a case of `StaleStatisticsTests` holds it.
+- **Stale statistics and parameter sniffing.** S14 writes cases of its own, `Store/StaleStatisticsTests`
+  of its project: the four bursts of PostgreSQL's, with their one-second bounds and their results,
+  each on a database of its own, whose statistics are taken before the burst and kept by
+  `AUTO_UPDATE_STATISTICS OFF`, and each statement run once on a small queue first, because SQL
+  Server caches one plan of a statement for every queue, compiled for the values it saw first. One
+  case more, on a database of its own and so with a plan of its own: 2000 due items in as many
+  scopes, a scoped claim of 300 that waits for an open transaction's scope row of one of its first
+  scopes, and meanwhile a claim through another store takes an item beyond the 301st. They are not
+  shared cases: taking and keeping statistics and writing a burst are each database's own SQL, and a
+  cached plan has no counterpart on PostgreSQL; only the bound would be shared.
+- **Durations,** from the architect's review of Stage 2. Every duration of the store, an enqueue's
+  delay, a lease, a retry's delay and a retention, is added as whole seconds and the microseconds
+  left over, as `SqlServerDatabase.MoveClockAsync` shifts its clock: `DATEADD` takes an `int`, which
+  holds the microseconds of about 35 minutes only; for the same reason the look reads its durations
+  as microseconds with `DATEDIFF_BIG`. Every time is `SYSUTCDATETIME()`, truncated to the
+  microsecond before it is stored, because a cast to `datetime2(6)` rounds. S9's cases of the
+  longest durations hold it.
+- **Cancellation (Q4).** Once the token of an operation is cancelled, a `SqlException` or an
+  `InvalidOperationException` of the driver ends the task cancelled, with an
+  `OperationCanceledException` of that token whose inner exception is the driver's; a requeue still
+  commits without its token (S9). One place keeps the rule for the store's own transactions, its one
+  method for them, as PostgreSQL's `InOwnTransactionAsync`, and the enqueue keeps it as well.
+- **The enqueue (W10, from S5).** Of two transactions that enqueue one key at once, the second waits
+  and coalesces, or fails as a deadlock victim (1205) or, under SNAPSHOT, with an update conflict
+  (3960), never with a unique violation (2601, 2627), which W10 does not document. If the shared
+  case at REPEATABLE READ meets 1205 rather than a wait, `ConformanceDatabase` gains
+  `public virtual bool IsDocumentedEnqueueError(DbException error) => error.IsTransient;`, which
+  `SqlServerDatabase` overrides with 1205 and 3960, because Microsoft.Data.SqlClient does not
+  override `IsTransient`, and the case asks it instead: a change of its assertion that the
+  coordinator agrees to with this contract.
+- **The frame, `SqlServerDatabase`.**
+  - `StoreImplemented` is true.
+  - `CreateStore(StatementCount statements)`: a store over a data source of its own, whose
+    connection string carries an `Application Name` of its own. One subscription to the
+    `DiagnosticListener` of Microsoft.Data.SqlClient counts each `Microsoft.Data.SqlClient.WriteCommandBefore`
+    of a command whose connection has that name; the begin and the commit of a transaction are no
+    commands and count none.
+  - `CreateUnreachableStore()`: a store over a data source of port 1 of the loopback address, as
+    PostgreSQL's, with a connect timeout of one second.
+  - `protected override Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken
+    cancellationToken)`, whose deadline `ConformanceDatabase.WaitUntilBlockedAsync` applies (S12R):
+    asks at once, again and again, whether a request of `sys.dm_exec_requests` has the blocker's
+    `SqlConnection.ServerProcessId` as its `blocking_session_id`.
+  - The data sources of these stores are disposed with the run, as PostgreSQL's.
+- **New shared cases**, in S14's tests commit. They state what PostgreSQL's store already does, and
+  run there too.
+  - Area `Scopes`, question C of the architect's review:
+    `A_due_item_locked_by_an_open_transaction_holds_back_its_scope_and_costs_no_statement_until_that_transaction_ends`,
+    the scoped form of S7's case of W7. An open transaction enqueues the key of a scope's first due
+    item, and the scope's second item is due behind it: no claim takes the second, the worker sends
+    no statement until the commit and its wake, and the first item then starts at the cost of its
+    claim alone.
+  - Area `Scopes`, the row goal:
+    `A_scoped_claim_that_waits_for_a_scope_row_keeps_no_item_beyond_its_count_and_one_more_locked`.
+    The race of the cases that S12R moved from `ScopeRaceTests`, with a claim of one and a third
+    item of a third scope: while that claim waits for the open transaction's scope row, a claim of
+    another store takes the third item.
+  - Area `Enqueue`, Q4: `An_enqueue_that_waits_for_a_lock_ends_cancelled_when_its_token_is_cancelled`.
+    The enqueue of a key that another transaction's uncommitted enqueue added waits; once it waits,
+    its token is cancelled, and its task ends cancelled.
+  - Area `Claims`, Q4:
+    `A_completion_that_waits_for_a_lock_ends_cancelled_when_its_token_is_cancelled_and_writes_nothing`.
+    A completion waits for an uncommitted enqueue of its key; once its token is cancelled its task
+    ends cancelled, and after that enqueue rolled back the same claim completes the item.
+- **Acceptance.** Every conformance case passes on SQL Server 2019 in CI, the exact statement counts
+  of the worker cases included, and the cases that write statements per item write them;
+  `StaleStatisticsTests` of its project pass. A worker over `SqlServerWorkStore` no longer raises
+  `Failed` every `FailureDelay` without end, as it did while `CheckDatabaseAsync` refused.
+- **Breaker's targets, in order.**
+  1. Two holders never: the suite's concurrent claimers, scoped and not, run again, with claims that
+     roll back; no claim fails with a deadlock or a unique violation, also when two claims wait for
+     the scope row of a claim that rolls back.
+  2. The fence under READ_COMMITTED_SNAPSHOT: a write with a reclaimed fence changes nothing and
+     leaves the current holder's scope row; one with the current fence waits for an uncommitted
+     enqueue of its key and keeps or applies its mark; no write decided by a snapshot.
+  3. Skipping: no claim, heartbeat or delete waits for a caller's lock, at any isolation of the
+     caller, SNAPSHOT and SERIALIZABLE included; a claim keeps at most one row beyond its claims
+     locked, also at a count of several hundred; `MoreClaimable` exact.
+  4. One batch per operation: the exact counts of the W7, W16, Q10, delete and scope cases, and no
+     statement while nothing is due.
+  5. Time: every comparison on `SYSUTCDATETIME()`, every duration at its whole length to the
+     microsecond, no time of the worker sent (rule 12).
+  6. Q4 and W10: a cancellation after the call ends every operation cancelled, but a requeue that
+     committed; an enqueue fails only with an error that W10 documents.
+- **Out of scope.** Versions before 2019; samples on SQL Server, which stay on PostgreSQL; any change
+  of the core.
 
 ### S15 · The MySQL provider
 
@@ -1929,33 +2067,95 @@ one is taken, and the approval of Stage 4's contract.
 
 - **Goal.** `MySqlWorkStore` implements every operation with the SQL of MySQL, and the whole
   conformance suite passes on MySQL 8.4 in CI.
-- **Contract.** Every member of `MySqlWorkStore`, for a database with no `RETURNING`, no
-  partial index and next-key locks at REPEATABLE READ; `ApplySchemaAsync`, whose call that
-  fails halfway leaves tables behind and is completed by the next call, as S4A documents it.
-  The version-1 script writes its version row as its second statement, so the version row
-  alone does not prove the tables exist: S15 creates each missing table, with `IF NOT EXISTS`
-  or by checking each table. `CheckDatabaseAsync` checks binary logging in the statement that
-  reads the schema version: where `@@log_bin` is on, the store's session must log in `ROW`
-  format (`@@binlog_format`), or it refuses, naming the setting, because a read that skips
-  locked rows is unsafe for statement-based replication (the architect's entry 8 after
-  Stage 1). `MySqlDatabase.CreateStore(StatementCount)` counts through the `ActivitySource` of
-  MySqlConnector (S6). Every provider then implements its store, so `StoreImplemented` and its
-  calls go, which ends exception X3.
-- **Acceptance.** As S14; besides, `Added`, `Coalesced` and `KeyActive` are told apart
-  whatever the caller's connection options are, MySqlConnector's `UseAffectedRows` included.
-  The latency of claims and retries is measured with the index `moltaro_work_item_ended`,
-  which MySQL updates on every change of state, against the retention scan it saves; the index
-  stays only with that number.
-- **From the architect's review of Stage 2.** The several statements of an operation on MySQL
-  fit the body of one own-transaction method, as `InOwnTransactionAsync` of PostgreSQL (S7R).
-  `MySqlDatabase` writes its own `WaitUntilBlockedAsync`, from `performance_schema`, and its
-  `CreateUnreachableStore`, which refuse until then; S9's case of the longest durations holds
-  its durations as it holds SQL Server's. Until S15 a
-  worker over `MySqlWorkStore` raises `Failed` every `FailureDelay` without end, as S14 says of
-  SQL Server; S15 ends it.
-- **From S11.** As S14: the provider-neutral part of `ScopeRaceTests` moves into
-  `ScopesConformance` with this provider, if S14 has not moved it.
-- **Out of scope.** MariaDB.
+- **Contract, public.** Every member of `MySqlWorkStore`, for a database with no `RETURNING`, no
+  partial index and next-key locks at REPEATABLE READ; its remarks lose "Not implemented yet". In the
+  contract commit, the sentences that [Changes of the contract](#changes-of-the-contract) lists, in
+  `MySqlWorkStore`'s remarks and the "MySQL" section of `docs/storage.md`: the right CREATE TEMPORARY
+  TABLES, and the deadlock of the scope row below. If MySqlConnector reports a command cancelled
+  through its token as a `MySqlException` rather than an `OperationCanceledException`, the store
+  keeps Q4's rule as SQL Server's does, and says so as SQL Server's remarks do.
+- **The schema and the database.** `ApplySchemaAsync`, whose call that fails halfway leaves tables
+  behind and is completed by the next call, as S4A documents it. The version-1 script writes its
+  version row as its second statement, so the version row alone does not prove the tables exist: S15
+  creates each missing table, with `IF NOT EXISTS` or by checking each table. `CheckDatabaseAsync`
+  checks binary logging in the statement that reads the schema version: where `@@log_bin` is on, the
+  store's session must log in `ROW` format (`@@binlog_format`), or it refuses, naming the setting,
+  because a read that skips locked rows is unsafe for statement-based replication (the architect's
+  entry 8 after Stage 1).
+- **One command per operation** (question B of the architect's review of Stage 3). MySQL has no
+  `RETURNING`, so an operation that writes and reports what it wrote sends its statements in one
+  `MySqlCommand`, separated by `;`: one round trip, which MySqlConnector traces once. The statements
+  pass ids to each other through a temporary table of the session, never through user variables,
+  which MySqlConnector refuses unless the application's connection string sets
+  `AllowUserVariables`, an option that the store does not own. The table has a primary key, as
+  `sql_require_primary_key` asks of every table, and each command empties it first, because a pooled
+  connection keeps it when the application turns `ConnectionReset` off; `CREATE TEMPORARY TABLE`
+  commits no transaction. A statement reads the table at most once, because MySQL refuses a second
+  reference to a temporary table in one statement (1137): a count that the operation needs, such as
+  that of `MoreClaimable`, is a result set of its own. The statements of an operation are the body
+  of the store's one method for its own transactions, as PostgreSQL's `InOwnTransactionAsync` (the
+  architect's review of Stage 2).
+  As on the other databases, the row that the claim read beyond its count stays locked until its
+  transaction ends.
+- **The scoped claim's lock in order.** It chooses the first due item of each free scope by a
+  consistent read and locks them in the order of `due_at` and `id`, with locking reads,
+  `FOR UPDATE SKIP LOCKED`, in a derived table or a `LATERAL` one, until its count and one more;
+  S14's shared case of the row goal holds it.
+- **The scope row.** `INSERT … ON DUPLICATE KEY UPDATE item_id = item_id`, one row after another in
+  the order of the scope: it waits for another claim's uncommitted row, as on the other databases,
+  and a duplicate changes nothing. The claim takes an item only where the scope row names it, as it
+  reads it in the command. Not `INSERT IGNORE`, which turns other errors, a truncation among them,
+  into warnings. Both take a lock on a duplicate that InnoDB keeps as a gap lock when the inserting
+  transaction rolls back, so when a claim that inserted a scope row rolls back while two other claims
+  wait for that row, one of them is a deadlock victim (1213). That needs three claims that chose
+  different items of one scope, and one claim that fails; it costs no guarantee, because the victim's
+  claim fails as W12 says and its worker claims again after `FailureDelay`. The limitation is stated
+  in one sentence, and nothing is built for it.
+- **Times.** Every time is `UTC_TIMESTAMP(6)`, never `NOW()`, whose value follows the session's time
+  zone (rule 12); a duration is added as microseconds, as `MySqlDatabase.MoveClockAsync` shifts its
+  clock. S9's case of the longest durations holds it.
+- **Counts of rows.** Every result that the store reads from a count of rows, the status of an
+  enqueue or a requeue and a fenced write's `true` or `false`, holds whatever the application's
+  connection string sets for MySqlConnector's `UseAffectedRows`, because the store's own operations
+  use the application's data source too.
+- **Stale statistics.** As S14: `Store/StaleStatisticsTests` of its project, the four bursts, with
+  statistics taken by `ANALYZE TABLE` and kept by `STATS_AUTO_RECALC = 0`; MySQL caches no plan, so no
+  statement runs on a small queue first.
+- **The frame, `MySqlDatabase`.**
+  - `CreateStore(StatementCount statements)`: a store over a data source of its own, whose
+    `MySqlDataSourceBuilder.UseConnectionOpenedCallback` collects the `ServerThread` of each
+    connection it opens. An `ActivityListener` on MySqlConnector's `ActivitySource` counts each
+    command or batch whose `db.connection_id` is among them, because the activities name no data
+    source, and no BEGIN or COMMIT, whatever MySqlConnector traces of them.
+  - `CreateUnreachableStore()`: a store over a data source of port 1 of the loopback address, as
+    PostgreSQL's.
+  - `protected override Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken
+    cancellationToken)`, as S14's: asks at once, again and again, whether
+    `performance_schema.data_lock_waits` has a wait whose blocking
+    thread is that of the blocker's `MySqlConnection.ServerThread`.
+  - Every provider then implements its store, so `StoreImplemented` and its calls go, which ends
+    exception X3.
+- **Acceptance.** As S14's; besides, a case of its own project tells `Added`, `Coalesced` and
+  `KeyActive`, and a fenced write's `true` and `false`, apart with `UseAffectedRows` on and off. The
+  latency of claims and retries is measured with the index `moltaro_work_item_ended`, which MySQL
+  updates on every change of state, against the retention scan it saves; the index stays only with
+  that number. A worker over `MySqlWorkStore` no longer raises `Failed` every `FailureDelay` without
+  end.
+- **Breaker's targets, in order.**
+  1. Two holders never under InnoDB's locks: the suite's concurrent claimers, scoped and not, run
+     again, with claims that roll back; a deadlock only in the one case stated, never a unique
+     violation.
+  2. Locking reads: no claim, heartbeat or delete waits for a caller's enqueue, also at REPEATABLE
+     READ with its next-key locks; a claim keeps at most one row beyond its claims locked; a fenced
+     write decides by the latest row and leaves the current holder's scope row when it is refused.
+  3. One command per operation: the exact counts of the worker cases; the temporary table carries no
+     id from one operation to the next, also on a connection that the pool did not reset.
+  4. Counts of rows: every status and every `true` or `false` under either `UseAffectedRows`.
+  5. Time: `UTC_TIMESTAMP(6)` in a session whose time zone is not UTC, every duration at its whole
+     length.
+  6. The database: `CheckDatabaseAsync` with statement-based logging; `ApplySchemaAsync` after a call
+     that failed halfway, and two calls at once.
+- **Out of scope.** MariaDB; samples on MySQL; any change of the core.
 
 ## Stage 5: measured, explained, released
 
@@ -1979,9 +2179,16 @@ of Stage 4 with its refactoring sprint if one is taken.
   the handler (targets: one second, one wake-up); statements of an idle queue (target: one
   per idle bound); an item whose holder died starts within an idle bound, not a second (W7); the
   drain of a backlog of a scoped queue, whose claim and look read every due or waiting item of the
-  queue (S11), the number with which the owner decides on an index while schema 1 is a draft.
+  queue (S11), the number with which the owner decides on an index `(queue, scope, due_at)` of
+  scoped queues while schema 1 is a draft.
   Each figure names the processor, the system and the versions, never a host; the
   coordinator records them in `README.md`.
+- **Hard points,** from the architect's review of Stage 3, decided when this brief is completed:
+  - five conformance cases already write statements per item or the time of a look: where each
+    figure is measured once;
+  - `StatementCount`, which counts statements, lives in test code;
+  - the drain of a scoped backlog needs a way to write a backlog that is the same on every provider;
+  - E2 steps through W7, W16, Q10 and the delete pass.
 - **Acceptance.** The figures, as "Measured" says. Both forms of each explanation say the
   same and agree with the code; the reviewer checks them against the concept and
   `docs/storage.md`.
@@ -1999,4 +2206,6 @@ of Stage 4 with its refactoring sprint if one is taken.
   `<Version>` is `0.1.1-dev`; the open questions are gone through with the owner. The owner
   keeps the Trusted Publishing policy active and tags `v0.1.0`; the tag is never the
   coordinator's.
+- **Hard point,** from the architect's review of Stage 3: code comments cite W- and Q-labels of
+  this document, which S18 removes.
 - **Out of scope.** Any change of behavior.
