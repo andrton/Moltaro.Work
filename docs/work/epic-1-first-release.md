@@ -4,8 +4,8 @@
 S1 to S4B, done and approved by the owner with its samples on 29 November 2026; the contract
 of Stage 2, written with the owner's decisions of that day, reviewed and approved by the
 owner on 29 November 2026; S5 to S7 done, which closes Stage 2; the architect's review of Stage 2
-done on 30 November 2026, and S7R, its refactoring sprint, in progress; the contract of Stage 3
-written, for its review and the owner's approval.
+done on 30 November 2026, and S7R, its refactoring sprint, done; the contract of Stage 3
+written and reviewed, for the owner's approval.
 
 ## Standing permission
 
@@ -436,12 +436,13 @@ owner with this plan. Briefs point to these entries; the contract of Stage 1 car
   `WakeAsync`, or another worker's write (W16) — so the worker waits for the signal or the
   idle bound, not for that time, and the idle bound covers a rollback. A delete that takes
   nothing is followed by a look, after which a reached expiry counts as none, with or without a
-  free lane: the rows are locked by a requeue, a reviving enqueue or a give-up's revival, whose
-  end wakes a worker. With a free lane the idle bound covers a rollback; without one the next
-  look comes at an attempt's end or at the look of Q10 (W16). The planner, 30 November 2026. The
-  owner's answer to Q2 of 29 November 2026 added the held scope and the look after a claim that
-  took nothing; the second look after a zero one is the coordinator's, which the owner decides
-  with Stage 2.
+  free lane: the rows are locked by a requeue or a reviving enqueue, whose end wakes a worker, or
+  by another worker's delete, in another process, whose end wakes no one, but which deletes the
+  rows or, failing, tries again itself. With a free lane the idle bound covers a rollback;
+  without one the next look comes at an attempt's end or at the look of Q10 (W16). The planner,
+  30 November 2026. The owner's answer to Q2 of 29 November 2026 added the held scope and the
+  look after a claim that took nothing; the second look after a zero one is the coordinator's,
+  which the owner decides with Stage 2.
 - **W8. Requeue.** A requeue makes a dead item waiting at once, with attempts counted from
   zero; its last reason stays until the next failure. It runs on the store's own connection
   in a transaction of its own, then sets the queue's signal. It is refused with a status of
@@ -619,7 +620,7 @@ sprint.
 | S5 | Coalescing enqueue, the wake and the schema, on PostgreSQL | Full | Done, in two review rounds |
 | S6 | Claim, lease, heartbeat and fenced completion | Full | Done, in three review rounds, with a breaker |
 | S7 | The worker and its hosting | Full | Done, in three review rounds and a check of one fix after them, with a breaker |
-| S7R | The architect's list after Stage 2 | Refactoring | In progress |
+| S7R | The architect's list after Stage 2 | Refactoring | Done, its review found no P1, P2 or P3 |
 | S8 | Merged into S7 | — | — |
 | S9 | Retries, dead items, release and requeue; logs and runs | Full | Not started |
 | S10 | Merged into S9 | — | — |
@@ -1385,8 +1386,7 @@ approved by the owner that day. Its public changes, `WorkClaimResult` and `WorkH
   namespace Moltaro.Work;
 
   // The attempts on a worker's lanes and their leases. The loop is its one owner (S7R): every member runs on the
-  // loop or is awaited by it, and nothing else changes its state. S7R named the two members of an attempt's end; the
-  // coordinator keeps these names in line with S7R's at its close.
+  // loop or is awaited by it, and nothing else changes its state.
   internal sealed class WorkLanes
   {
       public WorkLanes(WorkWorker worker, CancellationToken stoppingToken);
@@ -1604,7 +1604,9 @@ contract](#changes-of-the-contract); every other type and member is internal.
     `WorkChecks.CutReason(string reason)` replaces U+0000 and each unpaired surrogate with
     U+FFFD, so that every provider stores it, and keeps at most 4000 characters, 3999 when the
     4000th is a high surrogate. `AttemptEnded` reports the reason written with `Retried` and
-    `Dead`, and the exception whenever the handler failed.
+    `Dead`, and the exception whenever the handler failed. The remarks of `IWorkHandler` on the
+    reason of a failed attempt, W13 and the limits of `docs/storage.md` say that U+0000 and
+    unpaired surrogates are replaced.
 - **The loop.** When it reports `Retried`, the claimable time it knows becomes the earlier of
   itself and its now plus `GetRetryDelay` of that attempt, so that its next deadline is at most
   the retry's delay also when the freed lane claimed without a look (W16). When it reports
@@ -1618,14 +1620,16 @@ contract](#changes-of-the-contract); every other type and member is internal.
     until S11;
   - a log or run enqueue waits for an uncommitted enqueue of its key, and one that reports
     `KeyActive` locks the active row until the caller commits, as a coalescing enqueue does, so
-    the holder's heartbeats skip it meanwhile; `docs/storage.md`'s "Nothing" says so;
+    the holder's heartbeats skip it meanwhile. S9 adds to `docs/storage.md`'s "Nothing" that the
+    active row stays locked until the caller commits;
   - a requeue reports `KeyActive` also against an enqueue that commits while it waits, never the
     unique violation, and commits without its token, so that a requeue that committed completes
-    with its result: `InOwnTransactionAsync` gains `bool commitWithoutToken = false`, which only
-    the requeue sets. `WorkClient.RequeueAsync` then sets the key with `CancellationToken.None`.
+    with its result: `InOwnTransactionAsync` gains `bool commitWithoutToken`, without a default,
+    before its `CancellationToken`, `true` only for the requeue. `WorkClient.RequeueAsync` then
+    sets the key with `CancellationToken.None`.
 - **Acceptance.**
-  - Policy: each member of `AttemptPolicy` and `GetLeaseEnd` at its edges, `GetRetryDelay` at
-    attempt 1000 with delays of 3650 days included.
+  - Policy: each member of `AttemptPolicy` at its edges, `GetRetryDelay` at attempt 1000 with
+    delays of 3650 days included.
   - `Moltaro.Work.Tests`, area `Workers`, over doubles: a reason of 4001 characters is written
     cut to 4000, one whose 4000th character begins a surrogate pair to 3999; a `null` result, a
     `Retry()` without a reason and an exception text with U+0000 write their sentences;
@@ -1813,6 +1817,8 @@ contract](#changes-of-the-contract); every other type and member is internal.
     `RetentionBatchSize`, then looks; the next batch comes at that look's `Expired` deadline,
     after a due claim at a tie, so attempt ends, heartbeats and signals come between batches.
     It needs no free lane and costs one look per batch; a failed delete is a failed pass (W12).
+    During a pass, a due row that a transaction keeps locked costs a claim and a look per batch,
+    or a hand-on per batch while no lane is free (W7, W16).
   - **A look at a backlog,** as W16 says (Q10).
   - **How a wait ended** is recorded where the `IdleBound` deadline is reached and read by the
     claim that follows its look, with `idle_claims` and its test, in the fewest places that hold
@@ -1839,10 +1845,10 @@ contract](#changes-of-the-contract); every other type and member is internal.
      retention by the database's clock, also against a requeue, a reviving enqueue and a
      give-up's revival, and never waits for a locked row.
   2. Bounded batches with a look between them, oldest first, each state under its retention.
-  3. No statement while nothing is due: deletes at expiry without a signal, the idle statement
-     count, a delete behind a lock that costs nothing until the lock ends or the idle bound
-     (W7); deletes under a backlog at most an idle bound late; the hand-on once per due time
-     while every lane is busy, unchanged.
+  3. No statement while nothing is due, outside a delete pass: deletes at expiry without a
+     signal, the idle statement count, a delete behind a lock that costs nothing until the lock
+     ends or the idle bound (W7); deletes under a backlog at most an idle bound late; the hand-on
+     once per due time while every lane is busy, unchanged.
   4. The metrics: each event counted once, with its tag, and `idle_claims` only at the idle
      bound.
 - **Out of scope.** A retention of waiting or held items, which are never deleted; tracing;
