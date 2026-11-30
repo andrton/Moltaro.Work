@@ -92,10 +92,10 @@ next claimable time counts each. Claims insert their scope rows in the order of 
 that two claims never wait for each other's rows in a cycle; of two claims that race for one free
 scope, the one whose row came second leaves its item out, never with a unique violation, and takes
 fewer. A due item that another transaction locks holds back the other items of its scope: no claim
-takes them, and the next claimable time still counts the locked item, until that transaction ends,
-which the idle bound does not change. A claim of a scoped queue reads every due waiting item of the
-queue, and its next claimable time every waiting item, so their cost grows linearly with the queue's
-backlog; a measurement of draining such a backlog is planned.
+takes them, and the next claimable time still counts the locked item, until that transaction ends.
+A claim of a scoped queue reads every due waiting item of the queue, and its next claimable time
+every waiting item, so their cost grows linearly with the queue's backlog; a measurement of draining
+such a backlog is planned.
 
 Three operations change no item. `ApplySchemaAsync` creates the version of the schema that the
 store needs where the schema is missing, changes nothing where that version is in place, and fails
@@ -116,32 +116,25 @@ waiting items, so its cost grows with them.
 
 ## What waiting costs
 
-`WorkWorker.RunAsync` states what a worker guarantees; this section states what some cases cost it,
-in statements and in time. A worker sends no statement while nothing is due. Its idle bound counts
-from its last look; heartbeats and the ends of attempts do not move it.
+`WorkWorker.RunAsync` states what a worker guarantees. This section names each case in which a
+worker sends statements while nothing is due, beyond the look at each idle bound, and what each
+costs. A worker sends no statement while it waits; an idle one looks once per idle bound.
 
-- **A wake for nothing** costs a claim and a look.
-- **A due item that a transaction keeps locked**, such as a caller's uncommitted enqueue of its key,
-  is skipped by every claim. Once two looks in a row, with a claim that took nothing between them,
-  find it due, the worker sends nothing until that transaction ends and wakes a worker, or until the
-  idle bound, which covers a rollback. Meanwhile an item that falls due, of another scope or of
-  another key in a queue that is not scoped, waits as long, and so does the due time of a retry; in
-  a scoped queue the other items of the locked item's scope wait until that transaction ends, as the
-  claim holds them back.
+- **A claim that takes nothing** is followed by a look. When that claim came at once after a look
+  that returned zero, and the new look returns zero again, a transaction keeps a due item locked:
+  the worker then waits for its signal or its idle bound, not for that item's due time.
+- **A write that ends an attempt** is followed, on the lane it freed, by a claim when the worker's
+  last claim found more, and otherwise by a look.
+- **A wake for nothing**, for work that another worker took, costs a claim and a look.
 - **A due time learned before its scope became held**, in a scoped queue, costs a claim and a look
-  for nothing at that time or, while the worker holds the other item of that scope with no lane free,
-  one hand-on.
-- **A backlog** that keeps a worker's lanes full costs a look once the last look is an idle bound
-  old, so that the worker still deletes expired items and reports its gauges.
-- **Deletes.** A worker deletes at an item's expiry, or at most an idle bound later. Each batch is
-  followed by a look, and a full batch by the next at that look's expiry, after a claim due at the
+  at that time, or one hand-on while the worker holds the other item of that scope with no lane free.
+- **Deletes.** After a full batch the next comes at that look's expiry, after a claim due at the
   same time. After a delete that took fewer than its batch, none included, the next comes no sooner
-  than an idle bound after the look that followed it. So an expired item that another transaction
-  keeps locked, such as a requeue, an enqueue that revives it or another worker's delete, costs one
-  delete and one look per idle bound, and an expiry that comes meanwhile, of another item too, waits
-  until then.
-  While a transaction keeps a due item locked, each batch also costs a claim and a look, or a hand-on
-  while no lane is free. A signal set during a delete pass stays pending until the pass has ended.
+  than an idle bound after the look that followed it: the rows left expire one at a time, or are
+  locked by a requeue, an enqueue that revives one, or another worker's delete. So an expired item
+  that a transaction keeps locked costs one delete and one look per idle bound, and an expiry that
+  comes meanwhile, of another item too, waits until then. While a transaction keeps a due item
+  locked, each batch also costs a claim and a look, or a hand-on while no lane is free.
 
 ## The schema, version 1
 

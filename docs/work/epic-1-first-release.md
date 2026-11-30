@@ -279,7 +279,7 @@ here for the owner, with the sprint and the reason.
 - **S12R, what `RunAsync`'s remarks state.** They state the worker's guarantees only; what a case
   costs in statements or in time moves to `docs/storage.md`, "What waiting costs", which the
   contract of Stage 4 wrote. The owner decided it on 30 November 2026 (Q11): a simplification of the
-  loop must not become a change of the contract. S12R makes it in code.
+  loop must not become a change of the contract. S12R makes it in code, as its entry 6.
 - **Stage 4, one command per operation.** `docs/storage.md`, "The provider contract", gains the rule
   "Statements": every operation in a transaction of the store's own, `ApplySchemaAsync` and
   `CheckDatabaseAsync` aside, sends one command or one batch. The planner's answer to question B of
@@ -1913,15 +1913,16 @@ other type and member is internal.
 `xhigh`, raised by the coordinator because entry 1 is in the zone of the decision component ·
 **Needs:** S12.
 
-- **The review** of 30 November 2026: the coordinator took five entries; point 2a and questions B and
-  C went to the contract of Stage 4, question A to the owner (Q11), the other notes to S14 to S18.
+- **The review** of 30 November 2026: the coordinator took five entries, and the owner's answer to
+  question A (Q11) a sixth; point 2a and questions B and C went to the contract of Stage 4, the other
+  notes to S14 to S18; the coordinator refused question D, a hand-on at every stop, by principle 5.
 - **Entries**, each its own commit, with no change of behavior, public member or assertion; KISS
   holds as everywhere: 1. the worker's wait is one internal `WaitState` in `Moltaro.Work.Policy`,
   whose pure transitions and `GetDeadline(idleBound, laneFree)` replace `WaitPolicy.GetDeadline`;
   2. `PostgreSqlWorkStore` checks cancellation once, after a shared case that every operation called
   with a cancelled token ends cancelled and sends no statement; 3. `ScopeRaceTests` moves into
-  `ScopesConformance`; 4. `RunAsync`'s remarks cite no label and state only the guarantees (Q11);
-  5. the helpers of the conformance suite live once.
+  `ScopesConformance`; 4. `RunAsync`'s remarks cite no label of this plan; 5. the helpers of the
+  conformance suite live once; 6. `RunAsync`'s remarks state the guarantees only (Q11).
 - **Acceptance.** Every check green after each commit; every statement figure and exact count of
   S6 to S12, and S7's loaded run, unchanged.
 
@@ -1958,30 +1959,38 @@ of its provider.
   by a snapshot, so that the fence and the mark are those that a waiting enqueue left.
 - **The scope row.** `INSERT … WHERE NOT EXISTS` reads the snapshot, so the second of two claims
   that race for one free scope would insert a duplicate and fail with 2627 once the first committed;
-  `UPDLOCK, HOLDLOCK` would take key-range locks, which deadlock between claims of neighbouring
-  scopes. So the primary key ignores a duplicate: the insert waits for the other claim's uncommitted
-  row and, once that committed, discards its own with a warning, not an error, or, once it rolled
-  back, inserts it. The claim takes an item of a scope only where the scope row names that item after
-  the insert, as it reads it in the batch, whatever `OUTPUT` reports of a discarded row. It inserts
-  the rows one after another in the order of the scope, because `INSERT … SELECT … ORDER BY` does
-  not promise the order of its locks.
+  `UPDLOCK, HOLDLOCK` would take key-range locks, which make claims of neighbouring scopes wait for
+  each other. So the primary key ignores a duplicate: the insert waits for the other claim's
+  uncommitted row and, once that committed, discards its own with a warning, not an error, or, once
+  it rolled back, inserts it. The claim takes an item of a scope only where the scope row names that
+  item after the insert, as it reads it in the batch, whatever `OUTPUT` reports of a discarded row.
+  It inserts the rows one after another in the order of the scope, because `INSERT … SELECT … ORDER
+  BY` does not promise the order of its locks.
 - **The scoped claim's lock in order.** It chooses the first due item of each free scope on the
   statement's snapshot, as PostgreSQL's does, and locks them in the order of `due_at` and `id`,
-  with `CROSS APPLY` of a read `WITH (UPDLOCK, READPAST)` under `TOP (@count + 1)`. The row goal
-  must hold whatever plan SQL Server chooses: the claim stops locking at its count and one more,
-  which a new shared case holds; a plan that locks every due item and sorts after is a defect.
+  with `CROSS APPLY` of a read `WITH (UPDLOCK, READPAST, FORCESEEK)` under `TOP (@count + 1)`, so
+  that it stops locking at its count and one more. Without the forced seek SQL Server turns the
+  apply into a hash join over a locking scan, from a count of about 100 or under a plan cached for
+  such a count, and locks every due item. The new shared case of the row goal cannot catch that on SQL
+  Server, because its claim is small and its plan cached first; a case of `StaleStatisticsTests`
+  holds it.
 - **Stale statistics and parameter sniffing.** S14 writes cases of its own, `Store/StaleStatisticsTests`
   of its project: the four bursts of PostgreSQL's, with their one-second bounds and their results,
   each on a database of its own, whose statistics are taken before the burst and kept by
   `AUTO_UPDATE_STATISTICS OFF`, and each statement run once on a small queue first, because SQL
-  Server caches one plan of a statement for every queue, compiled for the values it saw first. They
-  are not shared cases: taking and keeping statistics and writing a burst are each database's own
-  SQL, and a cached plan has no counterpart on PostgreSQL; only the bound would be shared.
+  Server caches one plan of a statement for every queue, compiled for the values it saw first. One
+  case more, on a database of its own and so with a plan of its own: thousands of due items in as
+  many scopes, a scoped claim of 100 kept open behind an open transaction's scope row, and meanwhile
+  a claim through another store takes an item beyond the 101st. They are not shared cases: taking
+  and keeping statistics and writing a burst are each database's own SQL, and a cached plan has no
+  counterpart on PostgreSQL; only the bound would be shared.
 - **Durations,** from the architect's review of Stage 2. Every duration of the store, an enqueue's
   delay, a lease, a retry's delay and a retention, is added as whole seconds and the microseconds
   left over, as `SqlServerDatabase.MoveClockAsync` shifts its clock: `DATEADD` takes an `int`, which
-  holds the microseconds of about 35 minutes only. Every time is `SYSUTCDATETIME()`. S9's case of the
-  longest durations holds it.
+  holds the microseconds of about 35 minutes only; for the same reason the look reads its durations
+  as microseconds with `DATEDIFF_BIG`. Every time is `SYSUTCDATETIME()`, truncated to the
+  microsecond before it is stored, because a cast to `datetime2(6)` rounds. S9's cases of the
+  longest durations hold it.
 - **Cancellation (Q4).** Once the token of an operation is cancelled, a `SqlException` or an
   `InvalidOperationException` of the driver ends the task cancelled, with an
   `OperationCanceledException` of that token whose inner exception is the driver's; a requeue still
@@ -2041,7 +2050,7 @@ of its provider.
      enqueue of its key and keeps or applies its mark; no write decided by a snapshot.
   3. Skipping: no claim, heartbeat or delete waits for a caller's lock, at any isolation of the
      caller, SNAPSHOT and SERIALIZABLE included; a claim keeps at most one row beyond its claims
-     locked; `MoreClaimable` exact.
+     locked, also at a count of 100 or more; `MoreClaimable` exact.
   4. One batch per operation: the exact counts of the W7, W16, Q10, delete and scope cases, and no
      statement while nothing is due.
   5. Time: every comparison on `SYSUTCDATETIME()`, every duration at its whole length to the
@@ -2081,8 +2090,11 @@ of its provider.
   `AllowUserVariables`, an option that the store does not own. The table has a primary key, as
   `sql_require_primary_key` asks of every table, and each command empties it first, because a pooled
   connection keeps it when the application turns `ConnectionReset` off; `CREATE TEMPORARY TABLE`
-  commits no transaction. The statements of an operation are the body of the store's one method for
-  its own transactions, as PostgreSQL's `InOwnTransactionAsync` (the architect's review of Stage 2).
+  commits no transaction. A statement reads the table at most once, because MySQL refuses a second
+  reference to a temporary table in one statement (1137): a count that the operation needs, such as
+  that of `MoreClaimable`, is a result set of its own. The statements of an operation are the body
+  of the store's one method for its own transactions, as PostgreSQL's `InOwnTransactionAsync` (the
+  architect's review of Stage 2).
   As on the other databases, the row that the claim read beyond its count stays locked until its
   transaction ends.
 - **The scoped claim's lock in order.** It chooses the first due item of each free scope by a
@@ -2110,10 +2122,11 @@ of its provider.
   statistics taken by `ANALYZE TABLE` and kept by `STATS_AUTO_RECALC = 0`; MySQL caches no plan, so no
   statement runs on a small queue first.
 - **The frame, `MySqlDatabase`.**
-  - `CreateStore(StatementCount statements)`: a store over a data source of its own. An
-    `ActivityListener` on MySqlConnector's `ActivitySource` counts each command or batch of that
-    data source and of no other (S6), and no BEGIN or COMMIT, whatever MySqlConnector traces of
-    them.
+  - `CreateStore(StatementCount statements)`: a store over a data source of its own, whose
+    `MySqlDataSourceBuilder.UseConnectionOpenedCallback` collects the `ServerThread` of each
+    connection it opens. An `ActivityListener` on MySqlConnector's `ActivitySource` counts each
+    command or batch whose `db.connection_id` is among them, because the activities name no data
+    source, and no BEGIN or COMMIT, whatever MySqlConnector traces of them.
   - `CreateUnreachableStore()`: a store over a data source of port 1 of the loopback address, as
     PostgreSQL's.
   - `WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken)`: asks at
@@ -2160,26 +2173,21 @@ of Stage 4 with its refactoring sprint if one is taken.
   three shapes", animated, playing on their own and stepped through with a caption per step;
   E4 "How the library is built", a still figure of the packages and their dependencies. It
   carries S17, which the owner merged into it on 29 November 2026.
-- **Measured.** Statements per item for claim and completion in a batch; from a due time, and
-  from a commit and its `WakeAsync`, to the start of the handler (targets: one second, one
-  wake-up); statements of an idle queue (target: one per idle bound); an item whose holder died
-  starts within an idle bound, not a second (W7); the time of a look over 100 000 waiting items;
-  the drain of a backlog of a scoped queue, whose claim and look read every due or waiting item of
-  the queue (S11). Each figure names the processor, the system and the versions, never a host; the
+- **Measured.** Statements per item for claim and completion in a batch, through the
+  drivers' tracing; from a due time, and from a commit and its `WakeAsync`, to the start of
+  the handler (targets: one second, one wake-up); statements of an idle queue (target: one
+  per idle bound); an item whose holder died starts within an idle bound, not a second (W7); the
+  drain of a backlog of a scoped queue, whose claim and look read every due or waiting item of the
+  queue (S11), the number with which the owner decides on an index `(queue, scope, due_at)` of
+  scoped queues while schema 1 is a draft.
+  Each figure names the processor, the system and the versions, never a host; the
   coordinator records them in `README.md`.
-- **Hard points,** from the architect's review of Stage 3; the brief is completed before Stage 5.
-  - **Each figure measured once.** A count of statements comes from the conformance suite, which
-    counts exactly on every provider in CI: the four cases that write statements per item, and S7's
-    idle count. So `StatementCount` stays in test code and the program counts nothing. A time comes
-    from the program alone, and the case of area `Claims` that writes the time of a look over
-    100 000 waiting items moves into it.
-  - **The scoped backlog** is written as that case writes its items, by `IWorkStore.EnqueueAsync` in
-    transactions that run at once: the same on every provider, with no member of a test frame.
-  - **E2** steps through W7's second look, W16's hand-on, Q10's look under a backlog and the delete
-    pass, each a step with its caption.
-  - **The owner's pending decision:** an index `(queue, scope, due_at)` of the waiting items of a
-    scoped queue, decided with the drain's figure while schema 1 is a draft. Taken, it goes into the
-    three version-1 scripts in a sprint of the full track before S18.
+- **Hard points,** from the architect's review of Stage 3, decided when this brief is completed:
+  - five conformance cases already write statements per item or the time of a look: where each
+    figure is measured once;
+  - `StatementCount`, which counts statements, lives in test code;
+  - the drain of a scoped backlog needs a way to write a backlog that is the same on every provider;
+  - E2 steps through W7, W16, Q10 and the delete pass.
 - **Acceptance.** The figures, as "Measured" says. Both forms of each explanation say the
   same and agree with the code; the reviewer checks them against the concept and
   `docs/storage.md`.
@@ -2197,7 +2205,6 @@ of Stage 4 with its refactoring sprint if one is taken.
   `<Version>` is `0.1.1-dev`; the open questions are gone through with the owner. The owner
   keeps the Trusted Publishing policy active and tags `v0.1.0`; the tag is never the
   coordinator's.
-- **Labels,** from the architect's review of Stage 3. Before this document is removed, each code
-  comment that cites a W- or Q-label of it is rewritten to name its rule in words, or the section of
-  the concept or `docs/storage.md` that holds it; no label outlives the epic.
+- **Hard point,** from the architect's review of Stage 3: code comments cite W- and Q-labels of
+  this document, which S18 removes.
 - **Out of scope.** Any change of behavior.
