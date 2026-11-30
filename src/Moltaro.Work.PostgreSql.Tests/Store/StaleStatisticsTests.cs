@@ -121,7 +121,7 @@ public sealed class StaleStatisticsTests
     }
 
     // 100,000 waiting items of a queue that is not scoped, due from an hour on, which the statistics do not know: the
-    // look reads its earliest waiting item from the first entries of the index, not from every one.
+    // look ends within a second, a plain bound that a look reading every waiting item meets as well.
     [Fact]
     public async Task A_look_at_a_queue_that_is_not_scoped_after_a_burst_that_the_statistics_predate_ends_within_a_second()
     {
