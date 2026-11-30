@@ -247,18 +247,18 @@ public sealed class WorkWorker
     /// <para>
     /// Between passes it waits for its queue's signal, or until the earliest time the database says something is
     /// claimable or expired, bounded by <see cref="WorkWorkerOptions.IdleBound"/>; it sends no statement while it
-    /// waits. While nothing is due it sends none beyond the look at each idle bound and a few bounded cases, such as a
-    /// wake for work that another worker took, or a due or expired item that another transaction keeps locked;
-    /// <c>docs/storage.md</c> in the library's repository names each case and the statements it costs. No claimable
-    /// item waits beyond its wake-up or an idle bound while a worker has a free lane. The worker does not wait for
-    /// lease ends, which heartbeats keep moving: an item whose holder died is claimed by the next claim of any worker
-    /// after its lease ended, at the latest after an idle bound. A due item that another transaction keeps locked is
-    /// claimed once that transaction ends and wakes a worker, by a commit and its
-    /// <see cref="WorkTransaction.WakeAsync"/> or by another worker's write, or at the latest after an idle bound,
-    /// which covers a rollback. Until then an item of another scope that falls due meanwhile, or of another key in a
-    /// queue that is not scoped, waits as well; in a scoped queue the other items of the locked item's scope wait until
-    /// that transaction ends. The idle bound counts from the worker's last look, and the heartbeats and the ends of
-    /// attempts between looks do not move it.
+    /// waits. While it has nothing to claim or delete, it sends no statement but the heartbeats of its attempts, the
+    /// look at each idle bound and a few bounded cases, such as a wake for work that another worker took, or a due or
+    /// expired item that another transaction keeps locked; <c>docs/storage.md</c> in the library's repository names
+    /// each case and the statements it costs. No item that a claim would take waits beyond its wake-up or an idle bound
+    /// while a worker has a free lane. The worker does not wait for lease ends, which heartbeats keep moving: an item
+    /// whose holder died is claimed by the next claim of any worker after its lease ended, at the latest after an idle
+    /// bound. A due item that another transaction keeps locked is claimed once that transaction ends and wakes a
+    /// worker, by a commit and its <see cref="WorkTransaction.WakeAsync"/> or by another worker's write, or at the
+    /// latest after an idle bound, which covers a rollback. Until then an item of another scope that falls due
+    /// meanwhile, or of another key in a queue that is not scoped, waits as well; in a scoped queue the other items of
+    /// the locked item's scope wait until that transaction ends. The idle bound counts from the worker's last look, and
+    /// the heartbeats and the ends of attempts between looks do not move it.
     /// </para>
     /// <para>
     /// Because a set of a signal wakes one member of the group, a worker that knows of claimable work it does not take
