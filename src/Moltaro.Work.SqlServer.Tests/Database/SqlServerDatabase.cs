@@ -45,8 +45,8 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
     private DbDataSource DataSource =>
         _dataSource ?? throw new InvalidOperationException("The database of the run has not been created.");
 
-    // The SQL Server store refuses every operation after its checks until the implementation of S14.
-    public override bool StoreImplemented => false;
+    // The SQL Server store is implemented, since S14.
+    public override bool StoreImplemented => true;
 
     // The connection string of the database, for a test that needs a data source or a connection of its own.
     public string ConnectionString =>
@@ -171,21 +171,29 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         }
     }
 
-    // The one statement of this project that moves the database's clock: every time of the queue's items, NULL
-    // staying NULL, is shifted back. DATEADD takes an int, which holds the microseconds of about 35 minutes only, so the
-    // shift is given as whole seconds and the microseconds left over.
+    // The one batch of this project that moves the database's clock: every time of the queue's items, NULL staying
+    // NULL, is shifted back. DATEADD takes an int, which holds the microseconds of about 35 minutes only, so the shift is
+    // given as whole seconds and the microseconds left over. The items of the queue are found on the statement's
+    // snapshot and updated through the primary key: no index begins with the queue alone, and an update that scanned the
+    // table would lock, and wait for, the rows of the other cases' queues, which their open transactions keep locked.
     public override async Task MoveClockAsync(WorkQueue queue, TimeSpan by, CancellationToken cancellationToken)
     {
         await using DbCommand command = DataSource.CreateCommand(
             """
-            UPDATE moltaro_work_item
+            DECLARE @moved TABLE (id bigint PRIMARY KEY);
+
+            INSERT INTO @moved (id)
+            SELECT id FROM moltaro_work_item WHERE queue = @queue;
+
+            UPDATE item
             SET due_at = DATEADD(microsecond, -@microseconds, DATEADD(second, -@seconds, due_at)),
                 again_due_at = DATEADD(microsecond, -@microseconds, DATEADD(second, -@seconds, again_due_at)),
                 lease_until = DATEADD(microsecond, -@microseconds, DATEADD(second, -@seconds, lease_until)),
                 enqueued_at = DATEADD(microsecond, -@microseconds, DATEADD(second, -@seconds, enqueued_at)),
                 claimed_at = DATEADD(microsecond, -@microseconds, DATEADD(second, -@seconds, claimed_at)),
                 finished_at = DATEADD(microsecond, -@microseconds, DATEADD(second, -@seconds, finished_at))
-            WHERE queue = @queue
+            FROM @moved AS moved
+            JOIN moltaro_work_item AS item WITH (FORCESEEK) ON item.id = moved.id;
             """);
         command.Parameters.Add(new SqlParameter("@seconds", SqlDbType.Int) { Value = checked((int)(by.Ticks / TimeSpan.TicksPerSecond)) });
         command.Parameters.Add(new SqlParameter("@microseconds", SqlDbType.Int) { Value = (int)(by.Ticks % TimeSpan.TicksPerSecond / TimeSpan.TicksPerMicrosecond) });

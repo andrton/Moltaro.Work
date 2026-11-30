@@ -1,6 +1,5 @@
 using Moltaro.Signals;
 using Moltaro.Work.SqlServer.Tests.Database;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Conformance;
 using Moltaro.Work.TestSupport.Doubles;
 
@@ -17,7 +16,7 @@ public sealed class CheckDatabaseTests
         _database = database;
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_database_without_READ_COMMITTED_SNAPSHOT_is_refused_naming_the_setting()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -31,7 +30,7 @@ public sealed class CheckDatabaseTests
         Assert.Contains("READ_COMMITTED_SNAPSHOT", refused.Message, StringComparison.Ordinal);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_worker_on_a_database_without_READ_COMMITTED_SNAPSHOT_ends_its_run_with_InvalidOperationException()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

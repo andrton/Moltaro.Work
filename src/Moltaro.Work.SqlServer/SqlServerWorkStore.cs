@@ -1,4 +1,7 @@
+using System.Data;
 using System.Data.Common;
+using System.Globalization;
+using System.Text;
 using Microsoft.Data.SqlClient;
 
 namespace Moltaro.Work.SqlServer;
@@ -104,13 +107,31 @@ public sealed class SqlServerWorkStore : IWorkStore
     /// <inheritdoc/>
     public Task ApplySchemaAsync(CancellationToken cancellationToken)
     {
-        return NotImplementedYet<bool>("Applying the schema", cancellationToken);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled(cancellationToken);
+        }
+
+        return ApplySchemaWhereMissingAsync(cancellationToken);
     }
 
     /// <inheritdoc/>
-    public Task CheckDatabaseAsync(CancellationToken cancellationToken)
+    public async Task CheckDatabaseAsync(CancellationToken cancellationToken)
     {
-        return NotImplementedYet<bool>("Checking the database", cancellationToken);
+        // The database's setting first, which a store cannot change, then the schema's version.
+        (int? version, bool readCommittedSnapshot) = await InOwnTransactionAsync(
+            (connection, transaction) => ReadDatabaseAsync(connection, transaction, cancellationToken),
+            commitWithoutToken: false,
+            cancellationToken).ConfigureAwait(false);
+
+        if (!readCommittedSnapshot)
+        {
+            throw new InvalidOperationException(
+                "The database's READ_COMMITTED_SNAPSHOT is OFF, and the SQL Server store needs it ON: without it the reads "
+                + "of the candidates of a claim deadlock with claims.");
+        }
+
+        CheckSchemaVersion(version);
     }
 
     /// <inheritdoc/>
@@ -123,14 +144,26 @@ public sealed class SqlServerWorkStore : IWorkStore
         TimeSpan? delay,
         CancellationToken cancellationToken)
     {
-        if (transaction.Connection is not SqlConnection)
+        // Checked by the call, outside an async body, so that the refusal writes nothing and leaves the caller's
+        // transaction open. Microsoft.Data.SqlClient sets the connection of a transaction that has ended to null, so
+        // the call refuses such a transaction as well.
+        if (transaction is not SqlTransaction sqlTransaction || transaction.Connection is not SqlConnection connection)
         {
             throw new ArgumentException(
                 "The transaction's connection is not one of Microsoft.Data.SqlClient: the SQL Server store enqueues only on SQL Server.",
                 nameof(transaction));
         }
 
-        return NotImplementedYet<WorkEnqueueResult>("Enqueueing", cancellationToken);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<WorkEnqueueResult>(cancellationToken);
+        }
+
+        // The core passes a key for every coalescing item, and a payload for every log or run item; a scope only in a
+        // scoped queue.
+        string sql = queue.Shape == WorkShapeEnum.Coalescing ? EnqueueCoalescingSql : EnqueueWithPayloadSql;
+
+        return EnqueueInTransactionAsync(sql, connection, sqlTransaction, queue, key, scope, payload, delay ?? TimeSpan.Zero, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -140,7 +173,36 @@ public sealed class SqlServerWorkStore : IWorkStore
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        return NotImplementedYet<WorkClaimResult>("Claiming", cancellationToken);
+        return InOwnTransactionAsync(
+            async (connection, transaction) =>
+            {
+                await using var claim = new SqlCommand(queue.Scoped ? ClaimScopedSql : ClaimSql, connection, transaction);
+                claim.Parameters.Add(QueueParameter(queue));
+                claim.Parameters.Add(new SqlParameter("@count", SqlDbType.Int) { Value = count });
+                claim.Parameters.AddRange(DurationParameters("lease", lease));
+
+                await using SqlDataReader reader = await claim.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                var claims = new List<WorkClaim>(count);
+                bool moreClaimable = false;
+
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    var item = new WorkItem(
+                        queue,
+                        id: reader.GetInt64(0),
+                        key: reader.IsDBNull(1) ? null : reader.GetString(1),
+                        scope: reader.IsDBNull(2) ? null : reader.GetString(2),
+                        payload: reader.IsDBNull(3) ? null : reader.GetString(3),
+                        attempt: reader.GetInt32(4));
+
+                    claims.Add(new WorkClaim(item, fence: reader.GetInt64(5)));
+                    moreClaimable = reader.GetBoolean(6);
+                }
+
+                return new WorkClaimResult(claims, moreClaimable);
+            },
+            commitWithoutToken: false,
+            cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -149,61 +211,1082 @@ public sealed class SqlServerWorkStore : IWorkStore
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        return NotImplementedYet<WorkHeartbeatResult>("Renewing a lease", cancellationToken);
+        return InOwnTransactionAsync(
+            async (connection, transaction) =>
+            {
+                await using var heartbeat = new SqlCommand(HeartbeatSql(claims.Count), connection, transaction);
+
+                for (int position = 0; position < claims.Count; position++)
+                {
+                    heartbeat.Parameters.Add(new SqlParameter($"@id{position}", SqlDbType.BigInt) { Value = claims[position].Item.Id });
+                    heartbeat.Parameters.Add(new SqlParameter($"@fence{position}", SqlDbType.BigInt) { Value = claims[position].Fence });
+                }
+
+                heartbeat.Parameters.AddRange(DurationParameters("lease", lease));
+
+                await using SqlDataReader reader = await heartbeat.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                var renewed = new List<WorkClaim>();
+                var refused = new List<WorkClaim>();
+
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    WorkClaim claim = claims[reader.GetInt32(0)];
+
+                    if (reader.GetBoolean(1))
+                    {
+                        renewed.Add(claim);
+                    }
+                    else
+                    {
+                        refused.Add(claim);
+                    }
+                }
+
+                return new WorkHeartbeatResult(renewed, refused);
+            },
+            commitWithoutToken: false,
+            cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<bool> CompleteAsync(WorkClaim claim, CancellationToken cancellationToken)
     {
-        return NotImplementedYet<bool>("Completing an item", cancellationToken);
+        string sql = claim.Item.Queue.Shape switch
+        {
+            WorkShapeEnum.Coalescing => CompleteCoalescingSql,
+            WorkShapeEnum.Log => DeleteLogSql,
+            _ => FinishRunSql,
+        };
+
+        return WriteHeldAsync(sql, claim, [], cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<bool> RetryAsync(WorkClaim claim, TimeSpan delay, string reason, CancellationToken cancellationToken)
     {
-        return NotImplementedYet<bool>("Retrying an item", cancellationToken);
+        SqlParameter[] parameters =
+        [
+            .. DurationParameters("delay", delay),
+            new SqlParameter("@reason", SqlDbType.NVarChar, ReasonLength) { Value = reason },
+        ];
+
+        return WriteHeldAsync(RetrySql, claim, parameters, cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<bool> GiveUpAsync(WorkClaim claim, string reason, CancellationToken cancellationToken)
     {
-        return NotImplementedYet<bool>("Giving up an item", cancellationToken);
+        SqlParameter[] parameters =
+        [
+            new SqlParameter("@reason", SqlDbType.NVarChar, ReasonLength) { Value = reason },
+            new SqlParameter("@coalescing", SqlDbType.Bit) { Value = claim.Item.Queue.Shape == WorkShapeEnum.Coalescing },
+        ];
+
+        return WriteHeldAsync(GiveUpSql, claim, parameters, cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<bool> ReleaseAsync(WorkClaim claim, CancellationToken cancellationToken)
     {
-        return NotImplementedYet<bool>("Releasing an item", cancellationToken);
+        return WriteHeldAsync(ReleaseSql, claim, [], cancellationToken);
     }
 
     /// <inheritdoc/>
-    public Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
+    public async Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
     {
-        return NotImplementedYet<WorkRequeueStatusEnum>("Requeueing an item", cancellationToken);
+        // The transaction commits without the token, so that a requeue that committed completes with its status and the
+        // caller sets the queue's signal. The duplicate key reaches this method only after the dispose of the
+        // transaction rolled it back, and is reported as the status it means, never as the database's error: the one
+        // unique index that the statement can violate is that of the active keys.
+        try
+        {
+            return await InOwnTransactionAsync(
+                async (connection, transaction) =>
+                {
+                    await using var requeue = new SqlCommand(RequeueSql, connection, transaction);
+                    requeue.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = itemId });
+                    requeue.Parameters.Add(QueueParameter(queue));
+
+                    await using SqlDataReader reader = await requeue.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                    bool requeued = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+
+                    return requeued ? WorkRequeueStatusEnum.Requeued : WorkRequeueStatusEnum.NotDead;
+                },
+                commitWithoutToken: true,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (SqlException exception) when (exception.Number == DuplicateKey)
+        {
+            return WorkRequeueStatusEnum.KeyActive;
+        }
     }
 
     /// <inheritdoc/>
     public Task<WorkNextDue> GetNextDueAsync(WorkQueue queue, CancellationToken cancellationToken)
     {
-        return NotImplementedYet<WorkNextDue>("Reading the next due times", cancellationToken);
+        return InOwnTransactionAsync(
+            async (connection, transaction) =>
+            {
+                await using var read = new SqlCommand(NextDueSql, connection, transaction);
+                read.Parameters.Add(QueueParameter(queue));
+                read.Parameters.Add(new SqlParameter("@scoped", SqlDbType.Bit) { Value = queue.Scoped });
+                read.Parameters.AddRange(DurationParameters("finished_retention", queue.FinishedRetention));
+                read.Parameters.AddRange(DurationParameters("dead_retention", queue.DeadRetention));
+
+                await using SqlDataReader reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+
+                return new WorkNextDue(
+                    UntilClaimable: DurationOf(reader, 0),
+                    UntilExpired: DurationOf(reader, 1),
+                    Depth: reader.GetInt64(2),
+                    OldestDueAge: DurationOf(reader, 3));
+            },
+            commitWithoutToken: false,
+            cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<int> DeleteExpiredAsync(WorkQueue queue, int count, CancellationToken cancellationToken)
     {
-        return NotImplementedYet<int>("Deleting expired items", cancellationToken);
+        return InOwnTransactionAsync(
+            async (connection, transaction) =>
+            {
+                await using var delete = new SqlCommand(DeleteExpiredSql, connection, transaction);
+                delete.Parameters.Add(QueueParameter(queue));
+                delete.Parameters.Add(new SqlParameter("@count", SqlDbType.Int) { Value = count });
+                delete.Parameters.AddRange(DurationParameters("finished_retention", queue.FinishedRetention));
+                delete.Parameters.AddRange(DurationParameters("dead_retention", queue.DeadRetention));
+
+                return (int)(await delete.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+            },
+            commitWithoutToken: false,
+            cancellationToken);
     }
 
-    // The refusal of an operation until the sprint that implements it: a token that is already cancelled gives a
-    // cancelled task first, as for every operation of the store.
-    private static Task<T> NotImplementedYet<T>(string operation, CancellationToken cancellationToken)
+    // The error that the insert of a key raises where a unique index holds that key: of the index of the active keys,
+    // the one unique index that an enqueue or a requeue can violate.
+    private const int DuplicateKey = 2601;
+
+    // The error of a CREATE of an object that exists: of the tables of another call of ApplySchemaAsync.
+    private const int ObjectExists = 2714;
+
+    // The lengths of the columns of a queue name, a key or a scope, and a reason, which the core checks.
+    private const int QueueLength = 100;
+
+    private const int KeyLength = 200;
+
+    private const int ReasonLength = 4000;
+
+    // The database's now of a batch: SYSUTCDATETIME(), read once, so that every statement of the batch compares and
+    // stores the same instant, and truncated to the microsecond, as every time is stored: a cast of its seven digits to
+    // datetime2(6) would round, into the next microsecond at worst. A duration is added to it as whole seconds and the
+    // microseconds left over, because DATEADD takes an int, which holds the microseconds of about 35 minutes only.
+    private const string Now =
+        """
+        DECLARE @clock datetime2(7) = SYSUTCDATETIME();
+        DECLARE @now datetime2(6) = DATEADD(nanosecond, -(DATEPART(nanosecond, @clock) % 1000), @clock);
+        """;
+
+    // The enqueue runs in the caller's transaction, at its isolation, and takes no lock beyond those of its own
+    // statements: no key-range lock, which would make the enqueues of other keys wait for the caller's transaction. It
+    // updates the active item of the key, as the statement of its shape says, or adds an item where there is none. The
+    // update finds the item through the unique index of the active keys, a seek that the hints force, because a scan
+    // would lock and wait for the rows of other keys and queues; the filter of that index is repeated, so that the
+    // index serves the parameter of the key. Such an update waits for a transaction that locks the item's row, among
+    // them one whose uncommitted enqueue added it, and then reads its latest committed version. Two transactions that
+    // both found no item race to add one: the insert of the second waits for the first one's key in the unique index of
+    // the active keys and, once that committed, fails with a duplicate key, which the batch catches, and updates the
+    // item the first one added; the update reads it with READCOMMITTEDLOCK, so that a transaction at SNAPSHOT, whose
+    // snapshot predates that item, finds it too. The loop adds the item again only if that item was deleted in between.
+    // SET XACT_ABORT OFF, which ends with the batch, keeps the caller's transaction committable after the caught error,
+    // whatever the caller's session sets. Any other error is thrown again unchanged, a deadlock (1205) or an update
+    // conflict under SNAPSHOT (3960) among them (W10). The batch returns the item's id and whether the enqueue added
+    // it.
+    private static string Upsert(string update, string insert)
     {
-        if (cancellationToken.IsCancellationRequested)
+        return $"""
+            SET NOCOUNT ON;
+            SET XACT_ABORT OFF;
+            {Now}
+            DECLARE @due datetime2(6) = DATEADD(microsecond, @delay_microseconds, DATEADD(second, @delay_seconds, @now));
+            DECLARE @written TABLE (id bigint NOT NULL, added bit NOT NULL);
+
+            UPDATE item
+            {update}
+            FROM moltaro_work_item AS item WITH (INDEX (moltaro_work_item_active_key), FORCESEEK)
+            WHERE item.queue = @queue AND item.active_key = @key AND item.active_key IS NOT NULL;
+
+            WHILE NOT EXISTS (SELECT 1 FROM @written)
+            BEGIN
+                BEGIN TRY
+                    {insert}
+                END TRY
+                BEGIN CATCH
+                    IF ERROR_NUMBER() <> {DuplicateKey} THROW;
+
+                    UPDATE item
+                    {update}
+                    FROM moltaro_work_item AS item WITH (READCOMMITTEDLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
+                    WHERE item.queue = @queue AND item.active_key = @key AND item.active_key IS NOT NULL;
+                END CATCH;
+            END;
+
+            SELECT id, added FROM @written;
+            """;
+    }
+
+    // The enqueue of a coalescing item, as docs/storage.md says per state of the item of its key: one row per key in
+    // every state, which the unique index on queue and active_key keeps. While the item waits, its due time becomes the
+    // earlier of the two, unless it waits for a retry (attempts above zero, PQ8); while it is held, its mark to run
+    // again takes the earlier of the mark and the new due time (W3); while it is dead, it is revived, waiting at the
+    // new due time with its attempts at zero and its reason kept, and the enqueue added it (PQ1). The item keeps the
+    // scope of the enqueue that added it (W3). Every expression reads the row as it was before the update.
+    private static readonly string EnqueueCoalescingSql = Upsert(
+        """
+        SET due_at = CASE
+                WHEN state = 4 THEN @due
+                WHEN state = 1 AND attempts = 0 AND @due < due_at THEN @due
+                ELSE due_at
+            END,
+            again_due_at = CASE
+                WHEN state = 2 AND (again_due_at IS NULL OR @due < again_due_at) THEN @due
+                ELSE again_due_at
+            END,
+            state = CASE WHEN state = 4 THEN 1 ELSE state END,
+            attempts = CASE WHEN state = 4 THEN 0 ELSE attempts END,
+            finished_at = CASE WHEN state = 4 THEN NULL ELSE finished_at END
+        OUTPUT deleted.id, CASE WHEN deleted.state = 4 THEN 1 ELSE 0 END INTO @written
+        """,
+        """
+        INSERT INTO moltaro_work_item (queue, state, item_key, active_key, scope, due_at, enqueued_at)
+        OUTPUT inserted.id, 1 INTO @written
+        VALUES (@queue, 1, @key, @key, @scope, @due, @now);
+        """);
+
+    // The enqueue of a log or run item (W2): where an active item has the key, it sets that key to itself, which
+    // changes no value but locks the row until the caller's transaction ends, as a coalescing enqueue does, and reports
+    // that item; otherwise it adds a waiting item with its payload and its scope. Only an active key is in the unique
+    // index, so an item without a key never conflicts, and one whose key a finished or dead item had is added.
+    private static readonly string EnqueueWithPayloadSql = Upsert(
+        """
+        SET active_key = active_key
+        OUTPUT deleted.id, 0 INTO @written
+        """,
+        """
+        INSERT INTO moltaro_work_item (queue, state, item_key, active_key, scope, payload, due_at, enqueued_at)
+        OUTPUT inserted.id, 1 INTO @written
+        VALUES (@queue, 1, @key, @key, @scope, @payload, @due, @now);
+        """);
+
+    // The candidates of a claim, in the order in which it takes them, with the scope of each and its source: 1 for a
+    // held item whose lease ended, 2 for a waiting item.
+    private const string ClaimCandidates =
+        """
+        DECLARE @candidate TABLE (
+            position int IDENTITY(1, 1) PRIMARY KEY,
+            id bigint NOT NULL,
+            scope nvarchar(200) COLLATE Latin1_General_100_BIN2 NULL,
+            source tinyint NOT NULL);
+        """;
+
+    // A claim reads each source of claimable items in its own order through its filtered index, as a plain read on the
+    // statement's snapshot, and locks each row it takes from there through the primary key, WITH (UPDLOCK, READPAST),
+    // which skips a row that another transaction locks, and judges the row by its latest committed version. TOP stops
+    // at the count and one more: the forced seek makes each lock a nested loop's seek of one row, so that no plan locks
+    // a row that the claim does not read, and READPAST on the row itself, not on an index, finds every writer, because
+    // every write locks the row. First the held items whose lease ended, by lease_until, so that an item whose holder
+    // died is taken by the next claim (W7).
+    private const string LeaseEnded =
+        """
+        INSERT INTO @candidate (id, scope, source)
+        SELECT TOP (@count + 1) locked.id, locked.scope, 1
+        FROM moltaro_work_item AS ended WITH (INDEX (moltaro_work_item_held))
+        CROSS APPLY (
+            SELECT item.id, item.scope
+            FROM moltaro_work_item AS item WITH (UPDLOCK, READPAST, FORCESEEK)
+            WHERE item.id = ended.id AND item.state = 2 AND item.lease_until <= @now
+        ) AS locked
+        WHERE ended.queue = @queue AND ended.state = 2 AND ended.lease_until <= @now
+        ORDER BY ended.lease_until, ended.id;
+
+        DECLARE @ended int = @@ROWCOUNT;
+        """;
+
+    // The end of a claim. The rows it locked cannot change before the update, which gives each candidate that passes
+    // taken a new fence, counts its attempt and leases it from the database's now, through the primary key. More is
+    // claimable when the claim read an item beyond its count and took its count, so a claim that lost a race for a
+    // scope reports none. The row it read and did not take stays locked until its transaction ends, a moment later.
+    private static string Claimed(string taken)
+    {
+        return $"""
+            DECLARE @claimed TABLE (
+                position int PRIMARY KEY,
+                id bigint NOT NULL,
+                item_key nvarchar(200) NULL,
+                scope nvarchar(200) NULL,
+                payload nvarchar(max) NULL,
+                attempts int NOT NULL,
+                fence bigint NOT NULL);
+
+            UPDATE item
+            SET state = 2,
+                fence = item.fence + 1,
+                attempts = item.attempts + 1,
+                lease_until = DATEADD(microsecond, @lease_microseconds, DATEADD(second, @lease_seconds, @now)),
+                claimed_at = @now
+            OUTPUT candidate.position, inserted.id, inserted.item_key, inserted.scope, inserted.payload, inserted.attempts, inserted.fence
+            INTO @claimed
+            FROM @candidate AS candidate
+            JOIN moltaro_work_item AS item WITH (FORCESEEK) ON item.id = candidate.id
+            WHERE {taken};
+
+            DECLARE @taken int = @@ROWCOUNT;
+
+            SELECT id, item_key, scope, payload, attempts, fence, CAST(CASE WHEN @found > @count AND @taken = @count THEN 1 ELSE 0 END AS bit)
+            FROM @claimed
+            ORDER BY position;
+            """;
+    }
+
+    // The claim of a queue that is not scoped, in one batch: the held items whose lease ended, then the waiting items
+    // that are due, in the order of due_at and id, together one item more than the count.
+    private static readonly string ClaimSql =
+        $"""
+        SET NOCOUNT ON;
+        {Now}
+        {ClaimCandidates}
+        {LeaseEnded}
+
+        INSERT INTO @candidate (id, scope, source)
+        SELECT TOP (@count + 1 - @ended) locked.id, locked.scope, 2
+        FROM moltaro_work_item AS due WITH (INDEX (moltaro_work_item_waiting))
+        CROSS APPLY (
+            SELECT item.id, item.scope
+            FROM moltaro_work_item AS item WITH (UPDLOCK, READPAST, FORCESEEK)
+            WHERE item.id = due.id AND item.state = 1 AND item.due_at <= @now
+        ) AS locked
+        WHERE due.queue = @queue AND due.state = 1 AND due.due_at <= @now
+        ORDER BY due.due_at, due.id;
+
+        DECLARE @found int = @ended + @@ROWCOUNT;
+
+        {Claimed("candidate.position <= @count")}
+        """;
+
+    // The claim of a scoped queue, in one batch, as ClaimSql with the scope rows (rule 10, D9). A held item whose lease
+    // ended is claimed again with the row that names it. Of the due waiting items it considers the first of each scope
+    // that has no row, by due_at and id, and every item without a scope, which is not serialized; so the waiting items
+    // of a held scope, and the repeated ones of a free scope, are left out before it counts: they never fill its count,
+    // and the one item more that it reads is one that a larger count would have taken.
+    //
+    // The choice is made on the statement's snapshot, from one sort of the due items with a scope together with the
+    // queue's scope rows, so that no plan scans the scope rows once per item, whatever the statistics say; a due item
+    // that another transaction locks keeps the other items of its scope out of this claim until that transaction ends
+    // (W7). The chosen items are numbered in the order of due_at and id, and locked in that order, until the count and
+    // one more: the claim reads every due item of the queue, and locks only those it may take.
+    //
+    // It inserts the rows of the scopes it takes one after another, in the order of the scope, so that two claims never
+    // wait for each other's rows in a cycle; one INSERT … SELECT … ORDER BY would not promise the order of its locks. A
+    // row that another transaction inserted after the snapshot waits for that transaction; the primary key ignores a
+    // duplicate, so once that transaction committed the insert discards its row with a warning, never a unique
+    // violation, and once it rolled back the insert adds it. The claim takes an item of a scope only where its own
+    // insert added the scope's row, as @@ROWCOUNT of that one-row insert tells: one when it added the row, none when it
+    // discarded it. A row that another transaction committed may name the very item, as when it was written by hand,
+    // and so does not tell whose the hold is. A claim that lost such a race took fewer than it asked for and reports no
+    // more claimable work.
+    private static readonly string ClaimScopedSql =
+        $"""
+        SET NOCOUNT ON;
+        {Now}
+        {ClaimCandidates}
+        {LeaseEnded}
+
+        DECLARE @due TABLE (position int IDENTITY(1, 1) PRIMARY KEY, id bigint NOT NULL);
+
+        INSERT INTO @due (id)
+        SELECT id
+        FROM (
+            SELECT id, due_at
+            FROM (
+                SELECT id, due_at, held, ROW_NUMBER() OVER (PARTITION BY scope ORDER BY held DESC, due_at, id) AS place
+                FROM (
+                    SELECT id, scope, due_at, 0 AS held
+                    FROM moltaro_work_item
+                    WHERE queue = @queue AND state = 1 AND due_at <= @now AND scope IS NOT NULL
+                    UNION ALL
+                    SELECT item_id, scope, NULL, 1
+                    FROM moltaro_work_scope
+                    WHERE queue = @queue
+                ) AS entry
+            ) AS head
+            WHERE place = 1 AND held = 0
+            UNION ALL
+            SELECT id, due_at
+            FROM moltaro_work_item
+            WHERE queue = @queue AND state = 1 AND due_at <= @now AND scope IS NULL
+        ) AS due
+        ORDER BY due_at, id;
+
+        INSERT INTO @candidate (id, scope, source)
+        SELECT TOP (@count + 1 - @ended) locked.id, locked.scope, 2
+        FROM @due AS due
+        CROSS APPLY (
+            SELECT item.id, item.scope
+            FROM moltaro_work_item AS item WITH (UPDLOCK, READPAST, FORCESEEK)
+            WHERE item.id = due.id AND item.state = 1 AND item.due_at <= @now
+        ) AS locked
+        ORDER BY due.position;
+
+        DECLARE @found int = @ended + @@ROWCOUNT;
+        DECLARE @hold TABLE (
+            position int IDENTITY(1, 1) PRIMARY KEY,
+            id bigint NOT NULL,
+            scope nvarchar(200) COLLATE Latin1_General_100_BIN2 NOT NULL,
+            added bit NOT NULL DEFAULT 0);
+
+        INSERT INTO @hold (id, scope)
+        SELECT id, scope
+        FROM @candidate
+        WHERE position <= @count AND source = 2 AND scope IS NOT NULL
+        ORDER BY scope;
+
+        DECLARE @holds int = @@ROWCOUNT;
+        DECLARE @next int = 1;
+
+        WHILE @next <= @holds
+        BEGIN
+            INSERT INTO moltaro_work_scope (queue, scope, item_id)
+            SELECT @queue, scope, id
+            FROM @hold
+            WHERE position = @next;
+
+            IF @@ROWCOUNT = 1
+                UPDATE @hold SET added = 1 WHERE position = @next;
+
+            SET @next += 1;
+        END;
+
+        {Claimed(ScopedTaken)}
+        """;
+
+    // The candidates that a scoped claim takes: within its count, a held item whose lease ended, which its scope row
+    // names, an item without a scope, and an item whose scope row the claim's own insert added.
+    private const string ScopedTaken =
+        """
+        candidate.position <= @count
+            AND (
+                candidate.source = 1
+                OR candidate.scope IS NULL
+                OR EXISTS (SELECT 1 FROM @hold AS hold WHERE hold.id = candidate.id AND hold.added = 1))
+        """;
+
+    // The heartbeat of a batch, in one batch of statements. It locks the rows of the claims it can through the primary
+    // key, skipping those another transaction locks, so that it waits for no enqueue of a key and delays no other
+    // claim, and judges each locked row by its latest committed version and the claim's fence, claim by claim: two
+    // claims of one item, the one whose lease ended and the one that took the item again, are judged each by its own
+    // fence. A claim comes back renewed when its row is held with its fence, refused when its row is locked and not
+    // held with its fence or is gone, and not at all when another transaction locks its row. The position of a claim in
+    // the batch names it, so that the result holds the objects the caller passed. Each claim is a row of parameters, so
+    // a batch of each size has a text, and a cached plan, of its own: at most as many as a worker has lanes, a thousand
+    // at most, as many as one VALUES takes.
+    private static string HeartbeatSql(int count)
+    {
+        var claims = new StringBuilder();
+
+        for (int position = 0; position < count; position++)
         {
-            return Task.FromCanceled<T>(cancellationToken);
+            if (position > 0)
+            {
+                claims.Append(", ");
+            }
+
+            claims.Append(CultureInfo.InvariantCulture, $"({position}, @id{position}, @fence{position})");
         }
 
-        throw new NotSupportedException($"{operation} on SQL Server is not implemented yet.");
+        return $"""
+            SET NOCOUNT ON;
+            {Now}
+            DECLARE @claim TABLE (position int PRIMARY KEY, id bigint NOT NULL, fence bigint NOT NULL);
+            DECLARE @locked TABLE (position int PRIMARY KEY, state tinyint NOT NULL, fence bigint NOT NULL);
+
+            INSERT INTO @claim (position, id, fence)
+            VALUES {claims};
+
+            INSERT INTO @locked (position, state, fence)
+            SELECT claim.position, locked.state, locked.fence
+            FROM @claim AS claim
+            CROSS APPLY (
+                SELECT item.state, item.fence
+                FROM moltaro_work_item AS item WITH (UPDLOCK, READPAST, FORCESEEK)
+                WHERE item.id = claim.id
+            ) AS locked;
+
+            UPDATE item
+            SET lease_until = DATEADD(microsecond, @lease_microseconds, DATEADD(second, @lease_seconds, @now))
+            FROM @claim AS claim
+            JOIN @locked AS locked ON locked.position = claim.position
+            JOIN moltaro_work_item AS item WITH (FORCESEEK) ON item.id = claim.id
+            WHERE locked.state = 2 AND locked.fence = claim.fence;
+
+            SELECT claim.position, CAST(CASE WHEN locked.state = 2 AND locked.fence = claim.fence THEN 1 ELSE 0 END AS bit)
+            FROM @claim AS claim
+            LEFT JOIN @locked AS locked ON locked.position = claim.position
+            WHERE locked.position IS NOT NULL
+                OR NOT EXISTS (SELECT 1 FROM moltaro_work_item AS item WHERE item.id = claim.id);
+            """;
+    }
+
+    // The fenced writes below are one batch each, on the row of the item held with the claim's fence. Each waits for a
+    // transaction that locks the row, such as a caller's enqueue of the key, and decides by the row as that transaction
+    // left it: under READ_COMMITTED_SNAPSHOT an UPDATE or a DELETE still finds its rows by a scan that locks each and
+    // reads its latest committed version, never the statement's snapshot, so the current fence is never refused for the
+    // lock, and a mark that a committed enqueue set is the one the write keeps or applies. Each ends the hold of the
+    // item's scope in that same batch, as EndingHold makes it.
+
+    // The completion of a held coalescing item. It locks the row WITH (UPDLOCK), which waits for a transaction that
+    // locks it and reads its latest committed version, and decides from the locked row: deleted without a mark, and
+    // with one waiting again at the mark's due time with its attempts at zero (W3). A choice by a snapshot would miss a
+    // mark committed during the wait and refuse the current holder. Either ends the hold: the scope row that names the
+    // item is deleted after the row of the item was locked.
+    private static readonly string CompleteCoalescingSql =
+        $"""
+        SET NOCOUNT ON;
+        {HeldTable("@held", ", again_due_at datetime2(6) NULL")}
+
+        INSERT INTO @held (id, queue, scope, again_due_at)
+        SELECT id, queue, scope, again_due_at
+        FROM moltaro_work_item WITH (UPDLOCK, FORCESEEK)
+        WHERE id = @id AND state = 2 AND fence = @fence;
+
+        DELETE item
+        FROM @held AS held
+        JOIN moltaro_work_item AS item WITH (FORCESEEK) ON item.id = held.id
+        WHERE held.again_due_at IS NULL;
+
+        UPDATE item
+        SET state = 1,
+            due_at = held.again_due_at,
+            again_due_at = NULL,
+            lease_until = NULL,
+            attempts = 0
+        FROM @held AS held
+        JOIN moltaro_work_item AS item WITH (FORCESEEK) ON item.id = held.id
+        WHERE held.again_due_at IS NOT NULL;
+
+        {FreeScope("@held")}
+        """;
+
+    // A completed log item is deleted (PQ2).
+    private static readonly string DeleteLogSql = EndingHold(
+        """
+        DELETE FROM moltaro_work_item
+        """);
+
+    // A completed run is finished, kept with its attempts, times and last reason, and gives up its key.
+    private static readonly string FinishRunSql = EndingHold(
+        """
+        UPDATE moltaro_work_item
+        SET state = 3,
+            active_key = NULL,
+            lease_until = NULL,
+            finished_at = @now
+        """);
+
+    // A retried item is waiting after the delay, the backoff of its attempt, with its attempts and the reason; a mark
+    // to run again stays for the next attempt (W3).
+    private static readonly string RetrySql = EndingHold(
+        """
+        UPDATE moltaro_work_item
+        SET state = 1,
+            due_at = DATEADD(microsecond, @delay_microseconds, DATEADD(second, @delay_seconds, @now)),
+            lease_until = NULL,
+            reason = @reason
+        """);
+
+    // A given-up item is dead with the reason; a dead log or run item gives up its key, while a coalescing item keeps
+    // its key in every state. A coalescing item with a mark is revived at once instead, as an enqueue of a dead item
+    // would revive it (PQ1): waiting at the mark's due time, with its attempts at zero and the reason kept. A log or
+    // run item never has a mark. Every expression reads the row as it was before this update.
+    private static readonly string GiveUpSql = EndingHold(
+        """
+        UPDATE moltaro_work_item
+        SET state = CASE WHEN again_due_at IS NULL THEN 4 ELSE 1 END,
+            active_key = CASE WHEN @coalescing = 1 THEN active_key END,
+            due_at = COALESCE(again_due_at, due_at),
+            again_due_at = NULL,
+            lease_until = NULL,
+            attempts = CASE WHEN again_due_at IS NULL THEN attempts ELSE 0 END,
+            finished_at = CASE WHEN again_due_at IS NULL THEN @now END,
+            reason = @reason
+        """);
+
+    // A released item is waiting at once, with the attempt of this claim given back, because the stop, not the item,
+    // ended it (PQ7); a mark stays, as with a retry.
+    private static readonly string ReleaseSql = EndingHold(
+        """
+        UPDATE moltaro_work_item
+        SET state = 1,
+            due_at = @now,
+            lease_until = NULL,
+            attempts = attempts - 1
+        """);
+
+    // A requeued item is waiting at once, with its attempts at zero and its reason kept (W8). A log or run item takes
+    // its key back: where an active item of the queue has that key, the unique index on queue and active_key refuses
+    // the statement with a duplicate key, also once an enqueue of the key that the statement waited for has committed,
+    // and the store reports KeyActive. A coalescing item kept its key while dead, so it never conflicts. The statement
+    // returns the requeued item's id.
+    private static readonly string RequeueSql =
+        $"""
+        SET NOCOUNT ON;
+        {Now}
+
+        UPDATE moltaro_work_item
+        SET state = 1,
+            due_at = @now,
+            active_key = item_key,
+            attempts = 0,
+            finished_at = NULL
+        OUTPUT inserted.id
+        WHERE id = @id AND queue = @queue AND state = 4;
+        """;
+
+    // The delete of expired items, in one batch (rule 11). Each state is read in the order of finished_at through the
+    // index on queue, state and finished_at, from its own range, under its own retention, at most the count of each, on
+    // the statement's snapshot, and each row is locked through the primary key WITH (UPDLOCK, READPAST), as a claim
+    // locks its rows: a row that another transaction locks, such as a requeue or an enqueue that revives a dead item,
+    // is skipped, so that the delete waits for no transaction and deletes nothing that one may change, and a row that a
+    // transaction changed and committed after the snapshot is judged by its state and finished_at as they are then. A
+    // dead coalescing item keeps its key, whose entry in the index of the active keys the delete removes: a caller's
+    // enqueue at SERIALIZABLE of a new key next to it holds a key-range lock on that entry, so the delete locks the
+    // entry as well, WITH (UPDLOCK, READPAST), and skips the item while the entry is locked. The oldest of both states
+    // together are deleted, at most the count; the other rows it locked stay locked until its transaction ends, a
+    // moment later.
+    private static readonly string DeleteExpiredSql =
+        $"""
+        SET NOCOUNT ON;
+        {Now}
+        DECLARE @finished_before datetime2(6) = DATEADD(
+            microsecond, -@finished_retention_microseconds, DATEADD(second, -@finished_retention_seconds, @now));
+        DECLARE @dead_before datetime2(6) = DATEADD(
+            microsecond, -@dead_retention_microseconds, DATEADD(second, -@dead_retention_seconds, @now));
+        DECLARE @expired TABLE (id bigint PRIMARY KEY, finished_at datetime2(6) NOT NULL);
+
+        INSERT INTO @expired (id, finished_at)
+        SELECT TOP (@count) locked.id, locked.finished_at
+        FROM moltaro_work_item AS ended WITH (INDEX (moltaro_work_item_ended))
+        CROSS APPLY (
+            SELECT item.id, item.finished_at
+            FROM moltaro_work_item AS item WITH (UPDLOCK, READPAST, FORCESEEK)
+            WHERE item.id = ended.id AND item.state = 3 AND item.finished_at <= @finished_before
+        ) AS locked
+        WHERE ended.queue = @queue AND ended.state = 3 AND ended.finished_at <= @finished_before
+        ORDER BY ended.finished_at;
+
+        INSERT INTO @expired (id, finished_at)
+        SELECT TOP (@count) locked.id, locked.finished_at
+        FROM moltaro_work_item AS ended WITH (INDEX (moltaro_work_item_ended))
+        CROSS APPLY (
+            SELECT item.id, item.finished_at
+            FROM moltaro_work_item AS item WITH (UPDLOCK, READPAST, FORCESEEK)
+            WHERE item.id = ended.id AND item.state = 4 AND item.finished_at <= @dead_before
+                AND (
+                    item.active_key IS NULL
+                    OR EXISTS (
+                        SELECT 1
+                        FROM moltaro_work_item AS keyed WITH (UPDLOCK, READPAST, INDEX (moltaro_work_item_active_key), FORCESEEK)
+                        WHERE keyed.queue = item.queue AND keyed.active_key = item.active_key AND keyed.active_key IS NOT NULL))
+        ) AS locked
+        WHERE ended.queue = @queue AND ended.state = 4 AND ended.finished_at <= @dead_before
+        ORDER BY ended.finished_at;
+
+        DELETE item
+        FROM (SELECT TOP (@count) id FROM @expired ORDER BY finished_at) AS oldest
+        JOIN moltaro_work_item AS item WITH (FORCESEEK) ON item.id = oldest.id;
+
+        SELECT @@ROWCOUNT;
+        """;
+
+    // The next due times of a queue, in one batch, as durations in microseconds from the database's now; negative once
+    // the time has passed, and NULL where there is none. An item is claimable at once while a held item's lease has
+    // ended, and otherwise when the earliest of its waiting items without a scope, and of the first waiting items of
+    // the scopes that have no row, is due: a lease that has not ended is never a due time (W7), and a waiting item of a
+    // held scope is claimable only once that hold ended (Q2). The first items of the scopes come from one aggregate of
+    // the waiting items with a scope together with the scope rows, as in ClaimScopedSql, so that no plan scans the
+    // scope rows once per item, whatever the statistics say; its cost grows linearly with the queue's waiting items. A
+    // queue that is not scoped leaves that aggregate out (@scoped) and counts every waiting item, one with a scope as
+    // well, which a process that declared the queue scoped may have left and which ClaimSql claims. The earliest
+    // waiting item without a scope, or of any scope in a queue that is not scoped, is read in the order of due_at from
+    // the filtered index, from its first entry that passes, so that no statistics make it read every entry. The next
+    // expiry is the earlier of the ends of the retentions of the earliest finished item and of the earliest dead one,
+    // each by the retention of its state, each read in the order of finished_at from the first entry of its range of
+    // the ended index, so that no statistics taken before a backlog make it read the whole range: the look after every
+    // batch of a delete pass reads it while the range is largest. For the gauges, the batch counts the queue's waiting
+    // items through the waiting index, whose time grows with them, and reads the earliest due one from its first entry;
+    // the age is NULL when no waiting item is due. Each statement reads its own snapshot, a moment apart.
+    private static readonly string NextDueSql =
+        $"""
+        SET NOCOUNT ON;
+        {Now}
+        DECLARE @until_claimable bigint;
+        DECLARE @earliest datetime2(6);
+        DECLARE @free_scope_due datetime2(6);
+
+        IF EXISTS (SELECT 1 FROM moltaro_work_item WHERE queue = @queue AND state = 2 AND lease_until <= @now)
+            SET @until_claimable = 0;
+        ELSE
+        BEGIN
+            SET @earliest = (
+                SELECT TOP (1) due_at
+                FROM moltaro_work_item
+                WHERE queue = @queue AND state = 1 AND (scope IS NULL OR @scoped = 0)
+                ORDER BY due_at);
+
+            IF @scoped = 1
+                SET @free_scope_due = (
+                    SELECT MIN(first_due_at)
+                    FROM (
+                        SELECT MIN(due_at) AS first_due_at, MAX(held) AS held
+                        FROM (
+                            SELECT scope, due_at, 0 AS held
+                            FROM moltaro_work_item
+                            WHERE queue = @queue AND state = 1 AND scope IS NOT NULL
+                            UNION ALL
+                            SELECT scope, NULL, 1
+                            FROM moltaro_work_scope
+                            WHERE queue = @queue
+                        ) AS entry
+                        GROUP BY scope
+                    ) AS head
+                    WHERE held = 0);
+
+            SET @until_claimable = DATEDIFF_BIG(
+                microsecond,
+                @now,
+                CASE WHEN @free_scope_due < @earliest OR @earliest IS NULL THEN @free_scope_due ELSE @earliest END);
+        END;
+
+        DECLARE @finished_expiry datetime2(6) = (
+            SELECT TOP (1) DATEADD(microsecond, @finished_retention_microseconds, DATEADD(second, @finished_retention_seconds, finished_at))
+            FROM moltaro_work_item
+            WHERE queue = @queue AND state = 3
+            ORDER BY finished_at);
+        DECLARE @dead_expiry datetime2(6) = (
+            SELECT TOP (1) DATEADD(microsecond, @dead_retention_microseconds, DATEADD(second, @dead_retention_seconds, finished_at))
+            FROM moltaro_work_item
+            WHERE queue = @queue AND state = 4
+            ORDER BY finished_at);
+
+        SELECT
+            @until_claimable,
+            DATEDIFF_BIG(
+                microsecond,
+                @now,
+                CASE WHEN @dead_expiry < @finished_expiry OR @finished_expiry IS NULL THEN @dead_expiry ELSE @finished_expiry END),
+            (SELECT COUNT_BIG(*) FROM moltaro_work_item WHERE queue = @queue AND state = 1),
+            (
+                SELECT TOP (1) DATEDIFF_BIG(microsecond, due_at, @now)
+                FROM moltaro_work_item
+                WHERE queue = @queue AND state = 1 AND due_at <= @now
+                ORDER BY due_at
+            );
+        """;
+
+    // The schema's version, NULL where the schema is missing: no table moltaro_work_schema in the connection's default
+    // schema, where the store looks for its tables; and whether the database has READ_COMMITTED_SNAPSHOT ON. The read
+    // of the version is compiled only when the table exists.
+    private const string ReadDatabaseSql =
+        """
+        SET NOCOUNT ON;
+        DECLARE @version int;
+
+        IF OBJECT_ID(N'moltaro_work_schema', N'U') IS NOT NULL
+            SELECT @version = version FROM moltaro_work_schema;
+
+        SELECT @version, is_read_committed_snapshot_on
+        FROM sys.databases
+        WHERE database_id = DB_ID();
+        """;
+
+    // A fenced write of one batch, as EndingHold or CompleteCoalescingSql makes it, in a transaction of the store's
+    // own: true when the batch changed the row of the item held with the claim's fence, false when there is none and
+    // nothing was written.
+    private Task<bool> WriteHeldAsync(
+        string sql,
+        WorkClaim claim,
+        SqlParameter[] parameters,
+        CancellationToken cancellationToken)
+    {
+        return InOwnTransactionAsync(
+            async (connection, transaction) =>
+            {
+                await using var write = new SqlCommand(sql, connection, transaction);
+                write.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = claim.Item.Id });
+                write.Parameters.Add(new SqlParameter("@fence", SqlDbType.BigInt) { Value = claim.Fence });
+                write.Parameters.AddRange(parameters);
+
+                return (bool)(await write.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+            },
+            commitWithoutToken: false,
+            cancellationToken);
+    }
+
+    // Runs operation on a connection and in a transaction of the store's own, at READ COMMITTED, then commits that
+    // transaction, without the token when commitWithoutToken, so that an operation whose statement ran completes with
+    // its result. Under READ_COMMITTED_SNAPSHOT a plain read of that isolation reads the statement's snapshot, on which
+    // the claims and the look choose, while a read WITH (UPDLOCK) and a write lock the rows they read and judge their
+    // latest committed version. A failure of operation propagates, and the dispose of the transaction rolls it back.
+    //
+    // It is the one place of the cancellation rule (Q4) for the store's own transactions: a token that is already
+    // cancelled ends it cancelled before it opens a connection, as IWorkStore promises for every operation, and once
+    // the token is cancelled, the driver's report of the cancelled command ends it cancelled as well.
+    private async Task<T> InOwnTransactionAsync<T>(
+        Func<SqlConnection, SqlTransaction, Task<T>> operation,
+        bool commitWithoutToken,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        try
+        {
+            await using var connection = (SqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await using var transaction = (SqlTransaction)await connection
+                .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+                .ConfigureAwait(false);
+
+            T result = await operation(connection, transaction).ConfigureAwait(false);
+
+            await transaction.CommitAsync(commitWithoutToken ? CancellationToken.None : cancellationToken).ConfigureAwait(false);
+
+            return result;
+        }
+        catch (Exception exception) when (IsCancellation(exception, cancellationToken))
+        {
+            throw Cancelled(exception, cancellationToken);
+        }
+    }
+
+    // Runs the enqueue's batch on the caller's connection, in the caller's transaction, at its isolation, and reports
+    // the item's id and status. It neither catches nor retries a database error (W10), and keeps the cancellation rule
+    // (Q4) as InOwnTransactionAsync does.
+    private static async Task<WorkEnqueueResult> EnqueueInTransactionAsync(
+        string sql,
+        SqlConnection connection,
+        SqlTransaction transaction,
+        WorkQueue queue,
+        string? key,
+        string? scope,
+        string? payload,
+        TimeSpan delay,
+        CancellationToken cancellationToken)
+    {
+        await using var enqueue = new SqlCommand(sql, connection, transaction);
+        enqueue.Parameters.Add(QueueParameter(queue));
+        enqueue.Parameters.Add(new SqlParameter("@key", SqlDbType.NVarChar, KeyLength) { Value = (object?)key ?? DBNull.Value });
+        enqueue.Parameters.Add(new SqlParameter("@scope", SqlDbType.NVarChar, KeyLength) { Value = (object?)scope ?? DBNull.Value });
+        enqueue.Parameters.Add(new SqlParameter("@payload", SqlDbType.NVarChar, -1) { Value = (object?)payload ?? DBNull.Value });
+        enqueue.Parameters.AddRange(DurationParameters("delay", delay));
+
+        try
+        {
+            await using SqlDataReader reader = await enqueue.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+
+            long id = reader.GetInt64(0);
+            WorkEnqueueStatusEnum status;
+
+            if (reader.GetBoolean(1))
+            {
+                status = WorkEnqueueStatusEnum.Added;
+            }
+            else if (queue.Shape == WorkShapeEnum.Coalescing)
+            {
+                status = WorkEnqueueStatusEnum.Coalesced;
+            }
+            else
+            {
+                status = WorkEnqueueStatusEnum.KeyActive;
+            }
+
+            return new WorkEnqueueResult(status, id);
+        }
+        catch (Exception exception) when (IsCancellation(exception, cancellationToken))
+        {
+            throw Cancelled(exception, cancellationToken);
+        }
+    }
+
+    // Whether exception is the driver's report of the caller's cancellation (Q4): once the token is cancelled,
+    // Microsoft.Data.SqlClient reports the cancellation of a command it sent as a SqlException, of error number 0, and
+    // of one not yet sent as an InvalidOperationException. Either is the caller's own cancellation, not a database
+    // error.
+    private static bool IsCancellation(Exception exception, CancellationToken cancellationToken)
+    {
+        return cancellationToken.IsCancellationRequested && exception is SqlException or InvalidOperationException;
+    }
+
+    // The cancellation of the token, with the driver's exception as its inner one.
+    private static OperationCanceledException Cancelled(Exception exception, CancellationToken cancellationToken)
+    {
+        return new OperationCanceledException("The operation was cancelled through its token.", exception, cancellationToken);
+    }
+
+    // Reads the schema's version and applies the script where the schema is missing, in one transaction, all or
+    // nothing. Two calls at once may both find it missing: the CREATE TABLE of the later one waits for the earlier
+    // one's transaction and, once that committed, fails as an object that exists, and the later call reads what the
+    // earlier one created. No advisory lock is needed.
+    private async Task ApplySchemaWhereMissingAsync(CancellationToken cancellationToken)
+    {
+        int? version;
+
+        try
+        {
+            version = await InOwnTransactionAsync(
+                async (connection, transaction) =>
+                {
+                    (int? found, _) = await ReadDatabaseAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
+
+                    if (found is not null)
+                    {
+                        return found;
+                    }
+
+                    await using var apply = new SqlCommand(SchemaScript, connection, transaction);
+                    await apply.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+                    return SchemaVersion;
+                },
+                commitWithoutToken: false,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (SqlException exception) when (exception.Number == ObjectExists)
+        {
+            // The other call's tables, once it committed; without them the duplicate was of something else, and it is
+            // the database's error.
+            (version, _) = await InOwnTransactionAsync(
+                (connection, transaction) => ReadDatabaseAsync(connection, transaction, cancellationToken),
+                commitWithoutToken: false,
+                cancellationToken).ConfigureAwait(false);
+
+            if (version is null)
+            {
+                throw;
+            }
+        }
+
+        CheckSchemaVersion(version);
+    }
+
+    // The schema's version, or null where the schema is missing, and whether the database has READ_COMMITTED_SNAPSHOT
+    // ON, as ReadDatabaseSql reads them.
+    private static async Task<(int? Version, bool ReadCommittedSnapshot)> ReadDatabaseAsync(
+        SqlConnection connection,
+        SqlTransaction transaction,
+        CancellationToken cancellationToken)
+    {
+        await using var read = new SqlCommand(ReadDatabaseSql, connection, transaction);
+        await using SqlDataReader reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+
+        return (reader.IsDBNull(0) ? null : reader.GetInt32(0), reader.GetBoolean(1));
+    }
+
+    // Refuses a schema that is missing or of another version than the one this store needs, naming both.
+    private static void CheckSchemaVersion(int? found)
+    {
+        if (found is null)
+        {
+            throw new InvalidOperationException(
+                $"The database has no schema of Moltaro.Work, and the SQL Server store needs version {SchemaVersion}: "
+                + "apply it with ApplySchemaAsync, or apply SchemaScript with the application's migration tool.");
+        }
+
+        if (found != SchemaVersion)
+        {
+            throw new InvalidOperationException(
+                $"The database has version {found} of the schema of Moltaro.Work, and the SQL Server store needs version {SchemaVersion}.");
+        }
+    }
+
+    // A duration of NextDueSql, in microseconds: null where there is none, and zero where it is negative, a time that
+    // has passed.
+    private static TimeSpan? DurationOf(SqlDataReader reader, int ordinal)
+    {
+        if (reader.IsDBNull(ordinal))
+        {
+            return null;
+        }
+
+        long microseconds = reader.GetInt64(ordinal);
+
+        return microseconds <= 0 ? TimeSpan.Zero : TimeSpan.FromTicks(microseconds * TimeSpan.TicksPerMicrosecond);
+    }
+
+    // The queue's name, as the varchar of its column, so that a comparison with the column needs no conversion of it.
+    private static SqlParameter QueueParameter(WorkQueue queue)
+    {
+        return new SqlParameter("@queue", SqlDbType.VarChar, QueueLength) { Value = queue.Name };
+    }
+
+    // A duration goes to the database as whole seconds and the microseconds left over, truncated, which the statements
+    // add one after the other: DATEADD takes an int, which holds the seconds of every duration the core passes, up to
+    // 3650 days, but the microseconds of about 35 minutes only.
+    private static SqlParameter[] DurationParameters(string name, TimeSpan duration)
+    {
+        return
+        [
+            new SqlParameter($"@{name}_seconds", SqlDbType.Int) { Value = checked((int)(duration.Ticks / TimeSpan.TicksPerSecond)) },
+            new SqlParameter($"@{name}_microseconds", SqlDbType.Int)
+            {
+                Value = (int)(duration.Ticks % TimeSpan.TicksPerSecond / TimeSpan.TicksPerMicrosecond),
+            },
+        ];
+    }
+
+    // The table variable of the item whose hold a fenced write ended, with the columns that name its scope row, and
+    // those given.
+    private static string HeldTable(string name, string columns)
+    {
+        return $"""
+            DECLARE {name} TABLE (
+                id bigint NOT NULL,
+                queue varchar(100) COLLATE Latin1_General_100_BIN2 NOT NULL,
+                scope nvarchar(200) COLLATE Latin1_General_100_BIN2 NULL{columns});
+            """;
+    }
+
+    // Deletes the scope row that names the item of the table variable, if any, and returns whether the table variable
+    // holds an item: whether the fenced write changed the item's row. An item without a scope has no row, and a write
+    // that the fence refused left the table variable empty, so it deletes nothing.
+    private static string FreeScope(string name)
+    {
+        return $"""
+            DELETE hold
+            FROM {name} AS written
+            JOIN moltaro_work_scope AS hold WITH (FORCESEEK)
+                ON hold.queue = written.queue AND hold.scope = written.scope AND hold.item_id = written.id;
+
+            SELECT CAST(CASE WHEN EXISTS (SELECT 1 FROM {name}) THEN 1 ELSE 0 END AS bit);
+            """;
+    }
+
+    // Makes a fenced write that ends a hold, the head of an UPDATE or a DELETE of the row of the item held with the
+    // claim's fence, into the one batch that also ends the hold of the item's scope: OUTPUT INTO carries the item that
+    // the write changed to the delete of its scope row, which comes after the write locked and changed the item's row.
+    private static string EndingHold(string write)
+    {
+        return $"""
+            SET NOCOUNT ON;
+            {Now}
+            {HeldTable("@written", "")}
+
+            {write}
+            OUTPUT deleted.id, deleted.queue, deleted.scope INTO @written
+            WHERE id = @id AND state = 2 AND fence = @fence;
+
+            {FreeScope("@written")}
+            """;
     }
 
     private static string ReadSchemaScript()

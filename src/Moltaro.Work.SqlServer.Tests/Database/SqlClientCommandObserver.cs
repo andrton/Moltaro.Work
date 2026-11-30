@@ -4,9 +4,11 @@ using Microsoft.Data.SqlClient.Diagnostics;
 namespace Moltaro.Work.SqlServer.Tests.Database;
 
 // Hands each command that Microsoft.Data.SqlClient reports before it sends it, a batch of several statements included,
-// to an action: it observes the diagnostic listeners of the process and subscribes to SqlClient's when it appears, for
-// that one event alone. SqlClient reports the begin and the commit of a transaction as events of their own, which are
-// no commands. The action runs on the thread that sends the command, for every connection of the process.
+// to an action: it observes the diagnostic listeners of the process and subscribes to each of SqlClient's as it appears,
+// for that one event alone. SqlClient has several listeners of one name, one per kind of object that writes to it, so
+// the one of its commands may appear after the others. SqlClient reports the begin and the commit of a transaction as
+// events of their own, which are no commands. The action runs on the thread that sends the command, for every
+// connection of the process.
 internal sealed class SqlClientCommandObserver
     : IObserver<DiagnosticListener>, IObserver<KeyValuePair<string, object?>>, IDisposable
 {
@@ -14,12 +16,12 @@ internal sealed class SqlClientCommandObserver
 
     private readonly Action<SqlClientCommandBefore> _command;
 
-    // Guards _listenerSubscription, which a listener's appearance sets while the run disposes it.
+    // Guards _listenerSubscriptions, to which a listener's appearance adds while the run disposes them.
     private readonly Lock _lock = new();
 
-    private readonly IDisposable _listenersSubscription;
+    private readonly List<IDisposable> _listenerSubscriptions = [];
 
-    private IDisposable? _listenerSubscription;
+    private readonly IDisposable _listenersSubscription;
 
     public SqlClientCommandObserver(Action<SqlClientCommandBefore> command)
     {
@@ -36,7 +38,7 @@ internal sealed class SqlClientCommandObserver
 
         lock (_lock)
         {
-            _listenerSubscription ??= listener.Subscribe(this, name => name == SqlClientCommandBefore.Name);
+            _listenerSubscriptions.Add(listener.Subscribe(this, name => name == SqlClientCommandBefore.Name));
         }
     }
 
@@ -62,7 +64,10 @@ internal sealed class SqlClientCommandObserver
 
         lock (_lock)
         {
-            _listenerSubscription?.Dispose();
+            foreach (IDisposable subscription in _listenerSubscriptions)
+            {
+                subscription.Dispose();
+            }
         }
     }
 }
