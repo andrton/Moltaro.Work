@@ -601,8 +601,11 @@ public abstract class RetentionConformance
     // items, each committed and woken after the one before ended, run on the worker's two lanes. Each costs its claim, the
     // look after it, its completion and the look after that, and no delete: the next delete is due an idle bound after
     // the look that followed the delete that took nothing, and the case moves no clock. Each item is committed once the
-    // worker waits again after the look that followed the completion before it; committed sooner, it would be found by
-    // that look and claimed at once, and its wake, still pending, would cost a claim and a look for nothing.
+    // look that followed the completion before it has returned, as the depth that the look measured shows; committed
+    // while that look runs, it could be found by it and claimed at once, and its wake, still pending, would cost a claim
+    // and a look for nothing. The statement count shows only that the look was sent, and after the first wait the timer
+    // of the worker's wait for its idle bound shows nothing: the worker's subscription to its signal keeps that timer
+    // armed from one wait to the next.
     [Fact]
     public async Task A_locked_expired_item_while_woken_items_run_costs_no_delete_between_idle_bounds()
     {
@@ -621,6 +624,7 @@ public abstract class RetentionConformance
         var client = new WorkClient(store, signals, clock);
         var handler = new DelegateHandler((_, _) => Task.FromResult(WorkHandlerResult.Completed));
         var options = new WorkWorkerOptions { Lanes = 2 };
+        using var measurements = new WorkMeasurements(queue);
 
         await using DbConnection connection = await _database.OpenConnectionAsync(cancellationToken);
         await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
@@ -629,15 +633,15 @@ public abstract class RetentionConformance
         await using var worker = ConformanceWorker.Start(client, queue, handler, options);
         await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
         int before = statements.Value;
+        int looks = measurements.Count("moltaro.work.depth");
 
         for (int invoice = 1; invoice <= items; invoice++)
         {
             await CommitAndWakeAsync(client, queue, $"invoice-{invoice}", cancellationToken);
             Assert.Equal(WorkAttemptOutcomeEnum.Completed, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
 
-            // The look after the completion was sent, and returned, once the worker waits for its idle bound again.
-            await statements.WaitForAsync(before + (invoice * 4), cancellationToken);
-            await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
+            // The item's second look, the one after its completion, has returned once it measured the depth.
+            await measurements.WaitForCountAsync("moltaro.work.depth", looks + (invoice * 2), cancellationToken);
         }
 
         int sent = statements.Value - before;
