@@ -5,7 +5,7 @@ S1 to S4B, done and approved by the owner with its samples on 29 November 2026; 
 of Stage 2, written with the owner's decisions of that day, reviewed and approved by the
 owner on 29 November 2026; S5 to S7 done, which closes Stage 2; the architect's review of Stage 2
 done on 30 November 2026, and S7R, its refactoring sprint, done; the contract of Stage 3
-written, reviewed and approved by the owner on 30 November 2026; S9, S11 and S12 done, which closes Stage 3; the architect's review of Stage 3 done on 30 November 2026, and S12R, its refactoring sprint, done; the contract of Stage 4 written, reviewed and approved by the owner on 30 November 2026; S14 next.
+written, reviewed and approved by the owner on 30 November 2026; S9, S11 and S12 done, which closes Stage 3; the architect's review of Stage 3 done on 30 November 2026, and S12R, its refactoring sprint, done; the contract of Stage 4 written, reviewed and approved by the owner on 30 November 2026; S14 done; S15 next.
 
 ## Standing permission
 
@@ -296,6 +296,11 @@ here for the owner, with the sprint and the reason.
   deadlock victim (1213) in the one case S15's brief names, which W12 covers; and, only if
   MySqlConnector reports a command cancelled through its token as its own error, the sentence of Q4
   that `SqlServerWorkStore` has. The planner, with the contract of Stage 4. S15 makes it.
+- **S14, an application reads the tables at READ COMMITTED.** `docs/storage.md`, "Reading the
+  tables", says so: on SQL Server a read at REPEATABLE READ or SERIALIZABLE keeps shared locks that
+  claims, heartbeats, deletes and the writes of an item's holder wait for, which `READPAST` does not
+  skip, and SERIALIZABLE's range locks cannot be skipped at all. The breaker of S14 found it; the
+  coordinator stated it rather than building for it, for the owner's approval with S14.
 
 ## Open questions
 
@@ -668,7 +673,7 @@ sprint.
 | S12 | Retention and metrics | Full | Done, in three review rounds and a check of one change after them, with a breaker |
 | S12R | The architect's list after Stage 3 | Refactoring | Done, in two review rounds, with a breaker |
 | S13 | Merged into S12 | — | — |
-| S14 | The SQL Server provider | Full | Not started |
+| S14 | The SQL Server provider | Full | Done, in three review rounds, with a breaker |
 | S15 | The MySQL provider | Full | Not started |
 | S16 | The measurements and the explanations | Light | Not started |
 | S17 | Merged into S16 | — | — |
