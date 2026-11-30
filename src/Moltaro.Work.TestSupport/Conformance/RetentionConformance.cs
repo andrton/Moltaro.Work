@@ -19,10 +19,6 @@ public abstract class RetentionConformance
     // The retention of the cases of a worker: within its idle bound, so that the expiry is the deadline of its wait.
     private static readonly TimeSpan ShortRetention = TimeSpan.FromSeconds(30);
 
-    // The longest a case waits for what a right worker or store does at once, so that a wrong one fails the case instead
-    // of holding the run.
-    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(30);
-
     private readonly ConformanceDatabase _database;
 
     protected RetentionConformance(ConformanceDatabase database)
@@ -215,7 +211,7 @@ public abstract class RetentionConformance
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run, new WorkQueueOptions { DeadRetention = Retention });
         IWorkStore store = _database.CreateStore();
-        WorkEnqueueResult dead = await EnqueueDeadAsync(store, queue, "import-7", cancellationToken);
+        WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "import-7", cancellationToken);
         await _database.MoveClockAsync(queue, Retention + TimeSpan.FromSeconds(1), cancellationToken);
         Task<WorkRequeueStatusEnum> requeue;
 
@@ -225,9 +221,9 @@ public abstract class RetentionConformance
             await store.EnqueueAsync(transaction, queue, "import-7", null, "{}", null, cancellationToken);
 
             requeue = store.RequeueAsync(queue, dead.ItemId, cancellationToken);
-            await WaitUntilBlockedAsync(connection, cancellationToken);
+            await _database.WaitUntilBlockedAsync(connection, cancellationToken);
 
-            Assert.Equal(0, await store.DeleteExpiredAsync(queue, 10, cancellationToken).WaitAsync(Deadline, cancellationToken));
+            Assert.Equal(0, await store.DeleteExpiredAsync(queue, 10, cancellationToken).WaitAsync(ConformanceDatabase.Deadline, cancellationToken));
             Assert.False(requeue.IsCompleted);
 
             if (commit)
@@ -257,7 +253,7 @@ public abstract class RetentionConformance
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
         IWorkStore store = _database.CreateStore();
-        WorkEnqueueResult dead = await EnqueueDeadAsync(store, queue, "invoice-7", cancellationToken);
+        WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "invoice-7", cancellationToken);
         await _database.MoveClockAsync(queue, Retention + TimeSpan.FromSeconds(1), cancellationToken);
 
         await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
@@ -266,7 +262,7 @@ public abstract class RetentionConformance
             WorkEnqueueResult revived = await store.EnqueueAsync(transaction, queue, "invoice-7", null, null, null, cancellationToken);
             Assert.Equal(new WorkEnqueueResult(WorkEnqueueStatusEnum.Added, dead.ItemId), revived);
 
-            Assert.Equal(0, await store.DeleteExpiredAsync(queue, 10, cancellationToken).WaitAsync(Deadline, cancellationToken));
+            Assert.Equal(0, await store.DeleteExpiredAsync(queue, 10, cancellationToken).WaitAsync(ConformanceDatabase.Deadline, cancellationToken));
             Assert.Equal(4, await ReadStateAsync(dead.ItemId, cancellationToken));
 
             if (commit)
@@ -289,11 +285,11 @@ public abstract class RetentionConformance
     public async Task A_worker_deletes_an_expired_item_at_its_expiry_without_a_signal()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = ShortRetention });
         IWorkStore store = _database.CreateStore();
-        WorkEnqueueResult dead = await EnqueueDeadAsync(store, queue, "invoice-7", cancellationToken);
+        WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "invoice-7", cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -326,12 +322,12 @@ public abstract class RetentionConformance
     public async Task A_worker_whose_every_lane_is_busy_deletes_an_expired_item_at_its_expiry()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = ShortRetention });
         var statements = new StatementCount();
         IWorkStore store = _database.CreateStore(statements);
-        WorkEnqueueResult dead = await EnqueueDeadAsync(store, queue, "invoice-dead", cancellationToken);
+        WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "invoice-dead", cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -346,7 +342,7 @@ public abstract class RetentionConformance
         {
             DateTimeOffset expiresAt = start + ShortRetention;
             await clock.WaitForTimerAsync(expiresAt, cancellationToken);
-            await CommitAndWakeAsync(client, queue, "invoice-long", cancellationToken);
+            await _database.CommitAndWakeAsync(client, queue, "invoice-long", cancellationToken);
             await started.Task.WaitAsync(cancellationToken);
 
             // The worker waits for the expiry with a timer of its own, as no lane is free.
@@ -375,12 +371,12 @@ public abstract class RetentionConformance
     public async Task A_worker_whose_claims_keep_its_lanes_full_deletes_an_expired_item_at_most_an_idle_bound_late()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
         var statements = new StatementCount();
         IWorkStore store = _database.CreateStore(statements);
-        WorkEnqueueResult dead = await EnqueueDeadAsync(store, queue, "invoice-dead", cancellationToken);
+        WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "invoice-dead", cancellationToken);
         await _database.MoveClockAsync(queue, Retention + TimeSpan.FromSeconds(1), cancellationToken);
 
         for (int invoice = 1; invoice <= 3; invoice++)
@@ -446,12 +442,12 @@ public abstract class RetentionConformance
     public async Task A_delete_behind_a_reviving_enqueue_costs_no_statement_until_its_commit_and_wake()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
         var statements = new StatementCount();
         IWorkStore store = _database.CreateStore(statements);
-        WorkEnqueueResult dead = await EnqueueDeadAsync(store, queue, "invoice-7", cancellationToken);
+        WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "invoice-7", cancellationToken);
         await _database.MoveClockAsync(queue, Retention + TimeSpan.FromSeconds(1), cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
@@ -494,12 +490,12 @@ public abstract class RetentionConformance
     public async Task A_delete_behind_a_reviving_enqueue_that_rolls_back_costs_no_statement_until_the_idle_bound()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
         var statements = new StatementCount();
         IWorkStore store = _database.CreateStore(statements);
-        WorkEnqueueResult dead = await EnqueueDeadAsync(store, queue, "invoice-7", cancellationToken);
+        WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "invoice-7", cancellationToken);
         await _database.MoveClockAsync(queue, Retention + TimeSpan.FromSeconds(1), cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
@@ -536,12 +532,12 @@ public abstract class RetentionConformance
     public async Task A_delete_behind_a_reviving_enqueue_while_every_lane_is_busy_costs_one_delete_and_one_look_per_idle_bound()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = ShortRetention });
         var statements = new StatementCount();
         IWorkStore store = _database.CreateStore(statements);
-        WorkEnqueueResult dead = await EnqueueDeadAsync(store, queue, "invoice-dead", cancellationToken);
+        WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "invoice-dead", cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -556,7 +552,7 @@ public abstract class RetentionConformance
         {
             DateTimeOffset expiresAt = start + ShortRetention;
             await clock.WaitForTimerAsync(expiresAt, cancellationToken);
-            await CommitAndWakeAsync(client, queue, "invoice-long", cancellationToken);
+            await _database.CommitAndWakeAsync(client, queue, "invoice-long", cancellationToken);
             await started.Task.WaitAsync(cancellationToken);
             await clock.WaitForTimerAsync(expiresAt, cancellationToken);
 
@@ -608,12 +604,12 @@ public abstract class RetentionConformance
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         const int items = 20;
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
         var statements = new StatementCount();
         IWorkStore store = _database.CreateStore(statements);
-        WorkEnqueueResult dead = await EnqueueDeadAsync(store, queue, "invoice-dead", cancellationToken);
+        WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "invoice-dead", cancellationToken);
         await _database.MoveClockAsync(queue, Retention + TimeSpan.FromSeconds(1), cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
@@ -632,7 +628,7 @@ public abstract class RetentionConformance
 
         for (int invoice = 1; invoice <= items; invoice++)
         {
-            await CommitAndWakeAsync(client, queue, $"invoice-{invoice}", cancellationToken);
+            await _database.CommitAndWakeAsync(client, queue, $"invoice-{invoice}", cancellationToken);
             Assert.Equal(WorkAttemptOutcomeEnum.Completed, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
 
             // The look after the completion was sent, and returned, once the worker waits for its idle bound again.
@@ -658,7 +654,7 @@ public abstract class RetentionConformance
     public async Task An_item_due_right_after_another_member_took_the_handed_on_work_is_handed_on_by_the_next_look()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = TimeSpan.FromSeconds(50) });
         IWorkStore store = _database.CreateStore();
@@ -740,7 +736,7 @@ public abstract class RetentionConformance
     public async Task An_item_that_falls_due_during_a_busy_workers_delete_pass_after_a_look_that_found_nothing_claimable_is_handed_on()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = TimeSpan.FromSeconds(50) });
         var statements = new StatementCount();
@@ -786,7 +782,7 @@ public abstract class RetentionConformance
         {
             // The worker knows the first expiry, then its one lane takes the long item.
             await clock.WaitForTimerAsync(start + TimeSpan.FromSeconds(30), cancellationToken);
-            await CommitAndWakeAsync(client, queue, "invoice-long", cancellationToken);
+            await _database.CommitAndWakeAsync(client, queue, "invoice-long", cancellationToken);
             await started.Task.WaitAsync(cancellationToken);
 
             using ISignalSubscription idle = signals.Subscribe("moltaro.work." + queue.Name, "moltaro.work");
@@ -810,7 +806,7 @@ public abstract class RetentionConformance
             Assert.False(second.IsCompleted);
 
             // The later item falls due before the batch at 50, whose look finds it and hands it on.
-            await EnqueueCommittedAsync(store, queue, "invoice-later", TimeSpan.FromSeconds(5), cancellationToken);
+            await _database.EnqueueCommittedAsync(store, queue, "invoice-later", null, TimeSpan.FromSeconds(5), cancellationToken);
             await MoveBothClocksToAsync(clock, start + TimeSpan.FromSeconds(50), heartbeat: false, queue, cancellationToken);
             Assert.Equal(SignalWaitResultEnum.Signaled, await second.WaitAsync(cancellationToken));
             WorkClaim later = Assert.Single((await member.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
@@ -830,16 +826,16 @@ public abstract class RetentionConformance
     public async Task An_item_due_with_two_expired_batches_is_claimed_before_the_second_batch()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = ShortRetention });
         var statements = new StatementCount();
         IWorkStore store = _database.CreateStore(statements);
-        WorkEnqueueResult firstDead = await EnqueueDeadAsync(store, queue, "invoice-dead-1", cancellationToken);
-        WorkEnqueueResult secondDead = await EnqueueDeadAsync(store, queue, "invoice-dead-2", cancellationToken);
+        WorkEnqueueResult firstDead = await _database.EnqueueDeadAsync(store, queue, "invoice-dead-1", cancellationToken);
+        WorkEnqueueResult secondDead = await _database.EnqueueDeadAsync(store, queue, "invoice-dead-2", cancellationToken);
 
         // Enqueued after both died, so that it falls due a moment after they expire.
-        await EnqueueCommittedAsync(store, queue, "invoice-due", ShortRetention, cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-due", null, ShortRetention, cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -892,7 +888,7 @@ public abstract class RetentionConformance
     public async Task An_item_that_falls_due_during_a_delete_of_many_batches_starts_at_its_due_time_and_the_heartbeats_go_on()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         TimeSpan retention = TimeSpan.FromMinutes(1);
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = retention });
@@ -917,7 +913,7 @@ public abstract class RetentionConformance
         Assert.True(await store.GiveUpAsync(claims.Single(claim => claim.Item.Key == "invoice-dead-4"), "Gone.", cancellationToken));
 
         await _database.EnqueueCommittedAsync(store, queue, "invoice-long", null, cancellationToken);
-        await EnqueueCommittedAsync(store, queue, "invoice-due", TimeSpan.FromSeconds(45), cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-due", null, TimeSpan.FromSeconds(45), cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -1000,20 +996,6 @@ public abstract class RetentionConformance
         clock.Advance(by);
     }
 
-    // An item of the key, claimed and given up: it is dead. The queue has no other claimable item.
-    private async Task<WorkEnqueueResult> EnqueueDeadAsync(
-        IWorkStore store,
-        WorkQueue queue,
-        string key,
-        CancellationToken cancellationToken)
-    {
-        WorkEnqueueResult enqueued = await _database.EnqueueCommittedAsync(store, queue, key, null, cancellationToken);
-        WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
-        Assert.True(await store.GiveUpAsync(claim, "The item is gone.", cancellationToken));
-
-        return enqueued;
-    }
-
     // The state of an item, as an application reads its tables with its own SQL (PQ4), the same SQL in every provider;
     // null once the item is deleted.
     private async Task<int?> ReadStateAsync(long itemId, CancellationToken cancellationToken)
@@ -1031,43 +1013,6 @@ public abstract class RetentionConformance
         return state is null ? null : Convert.ToInt32(state, CultureInfo.InvariantCulture);
     }
 
-    // Enqueues an item with a delay in a transaction of its own and commits it, without a wake.
-    private async Task EnqueueCommittedAsync(
-        IWorkStore store,
-        WorkQueue queue,
-        string key,
-        TimeSpan delay,
-        CancellationToken cancellationToken)
-    {
-        await using DbConnection connection = await _database.OpenConnectionAsync(cancellationToken);
-        await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
-
-        await store.EnqueueAsync(transaction, queue, key, null, null, delay, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-    }
-
-    // Enqueues an item through the client in a transaction of its own, commits it and wakes the workers, as an
-    // application does.
-    private async Task CommitAndWakeAsync(WorkClient client, WorkQueue queue, string key, CancellationToken cancellationToken)
-    {
-        await using DbConnection connection = await _database.OpenConnectionAsync(cancellationToken);
-        await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
-        WorkTransaction work = client.Join(transaction);
-
-        await work.EnqueueAsync(queue, key: key, cancellationToken: cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        await work.WakeAsync(cancellationToken);
-    }
-
-    // Waits until a session waits for a lock of blocker's transaction, at most Deadline.
-    private async Task WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken)
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(Deadline);
-
-        await _database.WaitUntilBlockedAsync(blocker, deadline.Token);
-    }
-
     // A handler that reports its start and runs until the case releases it.
     private static DelegateHandler BlockingHandler(
         TaskCompletionSource started,
@@ -1079,13 +1024,5 @@ public abstract class RetentionConformance
 
             return release.Task;
         });
-    }
-
-    private static CancellationTokenSource StartDeadline()
-    {
-        var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        deadline.CancelAfter(Deadline);
-
-        return deadline;
     }
 }

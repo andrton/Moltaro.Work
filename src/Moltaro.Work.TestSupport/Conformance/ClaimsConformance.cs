@@ -13,10 +13,6 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // sends no statement.
 public abstract class ClaimsConformance
 {
-    // How long a case waits for an event that a right store brings at once: an operation that must not wait for a lock
-    // of another transaction, or one that must reach such a lock, fails the case instead of holding it.
-    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(10);
-
     private readonly ConformanceDatabase _database;
 
     protected ClaimsConformance(ConformanceDatabase database)
@@ -159,7 +155,7 @@ public abstract class ClaimsConformance
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
         await _database.EnqueueCommittedAsync(store, queue, "invoice-1", null, cancellationToken);
-        await EnqueueCommittedAsync(store, queue, "invoice-2", TimeSpan.FromSeconds(30), cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-2", null, TimeSpan.FromSeconds(30), cancellationToken);
 
         WorkClaimResult claimed = await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken);
 
@@ -202,7 +198,7 @@ public abstract class ClaimsConformance
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
-        WorkEnqueueResult first = await EnqueueCommittedAsync(store, queue, "invoice-7", TimeSpan.FromSeconds(30), cancellationToken);
+        WorkEnqueueResult first = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, TimeSpan.FromSeconds(30), cancellationToken);
         Assert.Empty((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
         WorkEnqueueResult second = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
@@ -374,7 +370,7 @@ public abstract class ClaimsConformance
             await store.EnqueueAsync(transaction, queue, "invoice-7", null, null, null, cancellationToken);
 
             completion = store.CompleteAsync(claim, cancellationToken);
-            await WaitUntilBlockedAsync(connection, cancellationToken);
+            await _database.WaitUntilBlockedAsync(connection, cancellationToken);
             Assert.False(completion.IsCompleted);
             await transaction.CommitAsync(cancellationToken);
         }
@@ -403,7 +399,7 @@ public abstract class ClaimsConformance
             await store.EnqueueAsync(transaction, queue, "invoice-7", null, null, null, cancellationToken);
 
             completion = store.CompleteAsync(claim, cancellationToken);
-            await WaitUntilBlockedAsync(connection, cancellationToken);
+            await _database.WaitUntilBlockedAsync(connection, cancellationToken);
             Assert.False(completion.IsCompleted);
             await transaction.RollbackAsync(cancellationToken);
         }
@@ -439,7 +435,7 @@ public abstract class ClaimsConformance
             {
                 heartbeat = await store
                     .HeartbeatAsync([locked, free], ConformanceDatabase.Lease, cancellationToken)
-                    .WaitAsync(Deadline, cancellationToken);
+                    .WaitAsync(ConformanceDatabase.Deadline, cancellationToken);
             }
             finally
             {
@@ -468,8 +464,8 @@ public abstract class ClaimsConformance
         Assert.Null(empty.UntilClaimable);
         Assert.Null(empty.UntilExpired);
 
-        await EnqueueCommittedAsync(store, queue, "invoice-later", TimeSpan.FromSeconds(60), cancellationToken);
-        await EnqueueCommittedAsync(store, queue, "invoice-earlier", TimeSpan.FromSeconds(30), cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-later", null, TimeSpan.FromSeconds(60), cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-earlier", null, TimeSpan.FromSeconds(30), cancellationToken);
         WorkNextDue waiting = await store.GetNextDueAsync(queue, cancellationToken);
         Assert.InRange(waiting.UntilClaimable!.Value, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(30));
         Assert.Null(waiting.UntilExpired);
@@ -495,7 +491,7 @@ public abstract class ClaimsConformance
         Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.Null((await store.GetNextDueAsync(queue, cancellationToken)).UntilClaimable);
 
-        await EnqueueCommittedAsync(store, queue, "invoice-2", TimeSpan.FromSeconds(60), cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-2", null, TimeSpan.FromSeconds(60), cancellationToken);
         TimeSpan? untilClaimable = (await store.GetNextDueAsync(queue, cancellationToken)).UntilClaimable;
         Assert.InRange(untilClaimable!.Value, TimeSpan.FromSeconds(50), TimeSpan.FromSeconds(60));
 
@@ -518,7 +514,7 @@ public abstract class ClaimsConformance
         Assert.Equal(0, empty.Depth);
         Assert.Null(empty.OldestDueAge);
 
-        await EnqueueCommittedAsync(store, queue, "invoice-later", TimeSpan.FromSeconds(60), cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-later", null, TimeSpan.FromSeconds(60), cancellationToken);
         WorkNextDue notDue = await store.GetNextDueAsync(queue, cancellationToken);
         Assert.Equal(1, notDue.Depth);
         Assert.Null(notDue.OldestDueAge);
@@ -665,32 +661,6 @@ public abstract class ClaimsConformance
 
         TestContext.Current.TestOutputHelper?.WriteLine(FormattableString.Invariant(
             $"Statements per item in a batch of {batch}: claim {(double)claim / batch}, heartbeat {(double)heartbeat / batch}, completion {(double)completion / batch}."));
-    }
-
-    // Waits until a session waits for a lock of blocker's transaction, at most Deadline.
-    private async Task WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken)
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(Deadline);
-
-        await _database.WaitUntilBlockedAsync(blocker, deadline.Token);
-    }
-
-    // Enqueues an item with a delay in a transaction of its own and commits it.
-    private async Task<WorkEnqueueResult> EnqueueCommittedAsync(
-        IWorkStore store,
-        WorkQueue queue,
-        string key,
-        TimeSpan delay,
-        CancellationToken cancellationToken)
-    {
-        await using DbConnection connection = await _database.OpenConnectionAsync(cancellationToken);
-        await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
-
-        WorkEnqueueResult result = await store.EnqueueAsync(transaction, queue, key, null, null, delay, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-
-        return result;
     }
 
     private static async Task<List<WorkClaim>> ClaimUntilNothingAsync(

@@ -17,10 +17,6 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // duration, so a case finds them at an instant it knows.
 public abstract class WorkerConformance
 {
-    // The longest a case waits for what a right worker does at once, so that a wrong one fails the case instead of
-    // holding the run.
-    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(30);
-
     private readonly ConformanceDatabase _database;
 
     protected WorkerConformance(ConformanceDatabase database)
@@ -112,7 +108,7 @@ public abstract class WorkerConformance
     public async Task A_commit_and_its_wake_start_the_handler_without_moving_a_clock()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         var clock = new FakeClock();
@@ -125,7 +121,7 @@ public abstract class WorkerConformance
         await using var worker = ConformanceWorker.Start(client, queue, StartingHandler(started), options);
         await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
 
-        WorkEnqueueResult enqueued = await CommitAndWakeAsync(client, queue, "invoice-7", null, cancellationToken);
+        WorkEnqueueResult enqueued = await _database.CommitAndWakeAsync(client, queue, "invoice-7", cancellationToken);
 
         WorkItem item = await started.Task.WaitAsync(cancellationToken);
         Assert.Equal(enqueued.ItemId, item.Id);
@@ -137,11 +133,11 @@ public abstract class WorkerConformance
     public async Task An_item_due_in_30_seconds_starts_once_the_clocks_of_the_database_and_the_worker_moved()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
-        await EnqueueCommittedAsync(store, queue, "invoice-7", TimeSpan.FromSeconds(30), cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, TimeSpan.FromSeconds(30), cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -168,7 +164,7 @@ public abstract class WorkerConformance
     public async Task An_idle_worker_sends_no_statement_before_its_idle_bound_and_one_then()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         var statements = new StatementCount();
@@ -198,7 +194,7 @@ public abstract class WorkerConformance
     public async Task Two_workers_of_one_lane_each_share_a_commit_of_three_items_without_waiting_for_an_idle_bound()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         var clock = new FakeClock();
@@ -262,11 +258,11 @@ public abstract class WorkerConformance
     public async Task A_due_time_reached_while_the_lanes_of_a_worker_are_busy_wakes_another_member_once()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
-        await EnqueueCommittedAsync(store, queue, "invoice-later", TimeSpan.FromSeconds(30), cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-later", null, TimeSpan.FromSeconds(30), cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -287,7 +283,7 @@ public abstract class WorkerConformance
         try
         {
             await clock.WaitForTimerAsync(start + TimeSpan.FromSeconds(30), cancellationToken);
-            await CommitAndWakeAsync(client, queue, "invoice-now", null, cancellationToken);
+            await _database.CommitAndWakeAsync(client, queue, "invoice-now", cancellationToken);
             Assert.Equal("invoice-now", (await started.Task.WaitAsync(cancellationToken)).Key);
 
             using ISignalSubscription other = signals.Subscribe("moltaro.work." + queue.Name, "moltaro.work");
@@ -329,7 +325,7 @@ public abstract class WorkerConformance
     public async Task A_completion_that_applies_a_mark_starts_the_item_again_without_a_signal()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -374,12 +370,12 @@ public abstract class WorkerConformance
     public async Task An_item_that_another_store_claimed_first_keeps_no_later_item_from_starting_at_its_own_due_time()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
-        await EnqueueCommittedAsync(store, queue, "invoice-earlier", TimeSpan.FromSeconds(10), cancellationToken);
-        await EnqueueCommittedAsync(store, queue, "invoice-later", TimeSpan.FromSeconds(30), cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-earlier", null, TimeSpan.FromSeconds(10), cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-later", null, TimeSpan.FromSeconds(30), cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -409,7 +405,7 @@ public abstract class WorkerConformance
     public async Task A_due_item_locked_by_an_open_transaction_costs_no_statement_until_that_transaction_ends()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         var statements = new StatementCount();
@@ -462,7 +458,7 @@ public abstract class WorkerConformance
     public async Task A_due_item_locked_by_a_transaction_that_rolls_back_starts_at_the_idle_bound_and_costs_no_statement_before_it()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         var statements = new StatementCount();
@@ -515,7 +511,7 @@ public abstract class WorkerConformance
     public async Task An_item_committed_without_a_wake_starts_at_the_idle_bound_while_another_lane_runs_a_long_handler()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -575,7 +571,7 @@ public abstract class WorkerConformance
     public async Task With_three_lanes_at_most_three_handlers_run_at_once()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -642,7 +638,7 @@ public abstract class WorkerConformance
     public async Task A_handler_that_outlives_the_lease_keeps_its_item_through_its_heartbeats()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -696,7 +692,7 @@ public abstract class WorkerConformance
     public async Task A_handler_whose_item_another_worker_claimed_again_has_its_token_cancelled_and_its_completion_refused()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -738,7 +734,7 @@ public abstract class WorkerConformance
     public async Task A_handler_whose_item_its_own_worker_claimed_again_on_another_lane_has_its_token_cancelled_and_its_completion_refused()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -803,7 +799,7 @@ public abstract class WorkerConformance
     public async Task At_its_attempt_timeout_an_attempt_has_its_token_cancelled_and_its_lease_renewed_no_more()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         var statements = new StatementCount();
@@ -869,7 +865,7 @@ public abstract class WorkerConformance
     public async Task A_stop_cancels_the_handlers_and_the_run_completes_after_they_ended()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -913,7 +909,7 @@ public abstract class WorkerConformance
     public async Task A_worker_on_a_database_of_another_schema_version_ends_its_run_with_InvalidOperationException()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         await using ConformanceDatabase other = await _database.CreateEmptyDatabaseAsync(cancellationToken);
         IWorkStore store = other.CreateStore();
@@ -939,7 +935,7 @@ public abstract class WorkerConformance
     public async Task A_worker_whose_database_cannot_be_reached_raises_Failed_and_goes_on_after_its_failure_delay()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         var clock = new FakeClock();
@@ -962,7 +958,7 @@ public abstract class WorkerConformance
     public async Task Of_two_subscribers_to_Failed_the_second_is_called_when_the_first_throws_and_the_run_ends_with_the_first_ones_exception()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         var clock = new FakeClock();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -986,7 +982,7 @@ public abstract class WorkerConformance
     public async Task A_wait_for_the_signal_that_fails_ends_the_run_with_its_exception()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
@@ -1010,7 +1006,7 @@ public abstract class WorkerConformance
     public async Task Each_counter_counts_its_event_with_the_queue_as_its_tag()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(
             WorkShapeEnum.Coalescing,
@@ -1056,7 +1052,7 @@ public abstract class WorkerConformance
     public async Task Idle_claims_counts_the_items_of_a_claim_at_the_idle_bound_and_not_those_of_a_claim_at_a_signal()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -1078,7 +1074,7 @@ public abstract class WorkerConformance
         Assert.Equal(1, measurements.Sum("moltaro.work.idle_claims"));
         Assert.Equal(1, measurements.Sum("moltaro.work.claims"));
 
-        await CommitAndWakeAsync(client, queue, "invoice-woken", null, cancellationToken);
+        await _database.CommitAndWakeAsync(client, queue, "invoice-woken", cancellationToken);
 
         Assert.Equal("invoice-woken", (await worker.NextAttemptEndedAsync(cancellationToken)).Item.Key);
         Assert.Equal(1, measurements.Sum("moltaro.work.idle_claims"));
@@ -1091,7 +1087,7 @@ public abstract class WorkerConformance
     public async Task Idle_claims_does_not_count_the_items_of_a_claim_at_once_after_a_look_that_an_attempts_end_brought()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -1132,11 +1128,11 @@ public abstract class WorkerConformance
     public async Task The_gauges_report_the_depth_and_the_oldest_due_age_at_each_look()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
-        await EnqueueCommittedAsync(store, queue, "invoice-later", TimeSpan.FromHours(1), cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-later", null, TimeSpan.FromHours(1), cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -1186,7 +1182,7 @@ public abstract class WorkerConformance
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         const int burst = 10;
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
 
         double alone = await CountStatementsPerItemAsync(workers: 1, burst, cancellationToken);
@@ -1290,14 +1286,6 @@ public abstract class WorkerConformance
         });
     }
 
-    private static CancellationTokenSource StartDeadline()
-    {
-        var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        deadline.CancelAfter(Deadline);
-
-        return deadline;
-    }
-
     private static void InterlockedMax(ref int location, int value)
     {
         int current = Volatile.Read(ref location);
@@ -1313,40 +1301,5 @@ public abstract class WorkerConformance
 
             current = seen;
         }
-    }
-
-    // Enqueues an item with a delay in a transaction of its own and commits it, without a wake.
-    private async Task EnqueueCommittedAsync(
-        IWorkStore store,
-        WorkQueue queue,
-        string key,
-        TimeSpan delay,
-        CancellationToken cancellationToken)
-    {
-        await using DbConnection connection = await _database.OpenConnectionAsync(cancellationToken);
-        await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
-
-        await store.EnqueueAsync(transaction, queue, key, null, null, delay, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-    }
-
-    // Enqueues an item through the client in a transaction of its own, commits it and wakes the workers, as an
-    // application does.
-    private async Task<WorkEnqueueResult> CommitAndWakeAsync(
-        WorkClient client,
-        WorkQueue queue,
-        string key,
-        TimeSpan? delay,
-        CancellationToken cancellationToken)
-    {
-        await using DbConnection connection = await _database.OpenConnectionAsync(cancellationToken);
-        await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
-        WorkTransaction work = client.Join(transaction);
-
-        WorkEnqueueResult enqueued = await work.EnqueueAsync(queue, key: key, delay: delay, cancellationToken: cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-        await work.WakeAsync(cancellationToken);
-
-        return enqueued;
     }
 }
