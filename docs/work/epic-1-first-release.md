@@ -5,7 +5,7 @@ S1 to S4B, done and approved by the owner with its samples on 29 November 2026; 
 of Stage 2, written with the owner's decisions of that day, reviewed and approved by the
 owner on 29 November 2026; S5 to S7 done, which closes Stage 2; the architect's review of Stage 2
 done on 30 November 2026, and S7R, its refactoring sprint, done; the contract of Stage 3
-written, reviewed and approved by the owner on 30 November 2026; S9 and S11 done; S12 next.
+written, reviewed and approved by the owner on 30 November 2026; S9, S11 and S12 done, which closes Stage 3; the architect's review of Stage 3 next.
 
 ## Standing permission
 
@@ -600,6 +600,7 @@ tested in `Moltaro.Work.Tests`; "conformance" is the suite on each real database
   | `08-Deployment` | `TwoProcesses` | Two generic hosts as two processes: a worker service with the one reachable `AddSignalHost`, `AddWork` and `AddWorkWorker`, and a web application with `AddSignalClient` and `AddWork` that enqueues | S4B; runs in S7 |
   | `09-EfCore` | `EnqueueWithEfCore` | An EF Core `DbContext` with an execution strategy: a unit of work that begins its transaction, joins it once, passes the `WorkTransaction` along, saves, enqueues, commits and wakes | S4B; runs in S5 |
   | `10-Recurring` | `RecurringWork` | A coalescing queue whose handler enqueues its own key with a delay, so that the mark to run again brings the next run | S4B; runs in S7 |
+  | `11-Metrics` | `CollectingMetrics` | The counters and gauges of `WorkMetrics`, collected by OpenTelemetry's in-memory exporter with `AddMeter(WorkMetrics.MeterName)` and printed | S12 |
 - **Documents.** In the documents step the coordinator brings `README.md`, the concept,
   `docs/storage.md` and the explanations up to what exists, as `AGENTS.md` and the process
   say. The concept is edited only as an answer of the owner says; S1 makes the edits that
@@ -644,7 +645,7 @@ sprint.
 | S9 | Retries, dead items, release and requeue; logs and runs | Full | Done, in one review round, with a breaker |
 | S10 | Merged into S9 | — | — |
 | S11 | Scopes | Full | Done, in three review rounds, with a breaker |
-| S12 | Retention and metrics | Full | Not started |
+| S12 | Retention and metrics | Full | Done, in three review rounds and a check of one change after them, with a breaker |
 | S13 | Merged into S12 | — | — |
 | S14 | The SQL Server provider | Full | Not started |
 | S15 | The MySQL provider | Full | Not started |
