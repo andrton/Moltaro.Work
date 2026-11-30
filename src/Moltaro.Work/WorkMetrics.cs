@@ -1,3 +1,5 @@
+using System.Diagnostics.Metrics;
+
 namespace Moltaro.Work;
 
 /// <summary>
@@ -61,9 +63,6 @@ namespace Moltaro.Work;
 /// therefore report the queue as one worker saw it at its last look; while several workers of a queue run, each
 /// reports its own. When a worker looks, the remarks of <see cref="WorkWorker.RunAsync"/> say.
 /// </para>
-/// <para>
-/// Not implemented yet: the instruments, so a worker takes no measurement.
-/// </para>
 /// </remarks>
 public static class WorkMetrics
 {
@@ -71,4 +70,50 @@ public static class WorkMetrics
     /// The name of the meter, <c>Moltaro.Work</c>.
     /// </summary>
     public const string MeterName = "Moltaro.Work";
+
+    // The meter of every worker of the process, which lives as long as the process; it is declared before the
+    // instruments, whose initializers use it.
+    private static readonly Meter Meter = new(MeterName);
+
+    // The instruments of the remarks, each measured on a worker's loop with the tag of Tag.
+    internal static readonly Counter<long> Claims = Meter.CreateCounter<long>(
+        "moltaro.work.claims",
+        "{item}",
+        "The items of each claim that took any.");
+
+    internal static readonly Counter<long> Completions = Meter.CreateCounter<long>(
+        "moltaro.work.completions",
+        "{item}",
+        "The attempts reported as Completed.");
+
+    internal static readonly Counter<long> Retries = Meter.CreateCounter<long>(
+        "moltaro.work.retries",
+        "{item}",
+        "The attempts reported as Retried.");
+
+    internal static readonly Counter<long> Dead = Meter.CreateCounter<long>(
+        "moltaro.work.dead",
+        "{item}",
+        "The attempts reported as Dead.");
+
+    internal static readonly Counter<long> IdleClaims = Meter.CreateCounter<long>(
+        "moltaro.work.idle_claims",
+        "{item}",
+        "The items of a claim at once after a look at the idle bound that found an item claimable now.");
+
+    internal static readonly Gauge<long> Depth = Meter.CreateGauge<long>(
+        "moltaro.work.depth",
+        "{item}",
+        "The number of the queue's waiting items, due or not, at a worker's look.");
+
+    internal static readonly Gauge<double> OldestDueAge = Meter.CreateGauge<double>(
+        "moltaro.work.oldest_due_age",
+        "s",
+        "The time since the due time of the queue's earliest due waiting item, 0 when none is due, at a worker's look.");
+
+    // The tag of every measurement of a worker of the queue.
+    internal static KeyValuePair<string, object?> Tag(WorkQueue queue)
+    {
+        return new KeyValuePair<string, object?>("moltaro.work.queue", queue.Name);
+    }
 }

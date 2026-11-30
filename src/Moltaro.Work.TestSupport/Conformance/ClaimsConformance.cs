@@ -505,9 +505,10 @@ public abstract class ClaimsConformance
     // The depth counts the waiting items, due or not, and no held, finished or dead one; the age of the oldest due item
     // is the time since the due time of the earliest waiting item that is due, by the database's clock, and none while
     // no waiting item is due.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_depth_counts_the_waiting_items_and_the_oldest_due_age_is_the_time_since_the_earliest_due_one_is_due()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -545,9 +546,10 @@ public abstract class ClaimsConformance
     // Every look counts the waiting items for the depth, so its time grows with them. The items are enqueued by
     // several transactions at once into a database of the case's own, which the case drops; the time of a look is the
     // mean of ten, after one that warms the connection.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_time_of_a_look_over_100000_waiting_items_is_written_to_the_output()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         const int items = 100_000;
         const int transactions = 20;
         const int looks = 10;

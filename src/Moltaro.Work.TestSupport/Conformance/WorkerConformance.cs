@@ -1006,9 +1006,10 @@ public abstract class WorkerConformance
     // Each counter is measured, with the queue's tag, before the worker reports the event it counts, so the case sees it
     // once that report has come: one item completes, one asks for a retry and completes at its second attempt, and one
     // is given up, from four claims.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Each_counter_counts_its_event_with_the_queue_as_its_tag()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(
@@ -1051,9 +1052,10 @@ public abstract class WorkerConformance
 
     // Rule 3: the item committed without a wake is found by the look at the idle bound and taken by the claim at once
     // after it, an idle claim; the item committed with a wake is taken by the claim at the signal, which is not.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Idle_claims_counts_the_items_of_a_claim_at_the_idle_bound_and_not_those_of_a_claim_at_a_signal()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -1083,12 +1085,53 @@ public abstract class WorkerConformance
         Assert.Equal(2, measurements.Sum("moltaro.work.claims"));
     }
 
+    // W16: the enqueue while the item is held marks it, so its completion makes it waiting at once; the look after the
+    // attempt's end finds it claimable now, and the claim at once after that look takes it, which is no idle claim.
+    [Fact]
+    public async Task Idle_claims_does_not_count_the_items_of_a_claim_at_once_after_a_look_that_an_attempts_end_brought()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        using CancellationTokenSource deadline = StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        var clock = new FakeClock();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        var client = new WorkClient(store, signals, clock);
+        var firstRuns = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<WorkHandlerResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new DelegateHandler((_, _) =>
+        {
+            if (firstRuns.TrySetResult())
+            {
+                return release.Task;
+            }
+
+            return Task.FromResult(WorkHandlerResult.Completed);
+        });
+        using var measurements = new WorkMeasurements(queue);
+
+        await using var worker = ConformanceWorker.Start(client, queue, handler);
+        await firstRuns.Task.WaitAsync(cancellationToken);
+
+        WorkEnqueueResult marked = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        Assert.Equal(WorkEnqueueStatusEnum.Coalesced, marked.Status);
+        release.SetResult(WorkHandlerResult.Completed);
+
+        Assert.Equal(WorkAttemptOutcomeEnum.Completed, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
+        Assert.Equal(WorkAttemptOutcomeEnum.Completed, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
+        Assert.Equal(2, measurements.Sum("moltaro.work.claims"));
+        Assert.Equal(0, measurements.Sum("moltaro.work.idle_claims"));
+    }
+
     // The first look finds one waiting item that is not due; the look at the idle bound finds it and another one that
     // has been due for half a minute by the database's clock. The handler keeps the claimed item, so that no look
     // follows until the case has read the gauges.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_gauges_report_the_depth_and_the_oldest_due_age_at_each_look()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);

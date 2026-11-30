@@ -11,8 +11,8 @@ store checks its data source and refuses the transaction of an enqueue on anothe
 PostgreSQL store applies its schema, checks the database, enqueues an item of every shape, with a
 scope or without one, claims the items of a queue, scoped or not, and says when the queue next has
 an item to claim or to delete, renews leases, completes, retries, gives up and releases an item,
-and requeues a dead item. Its delete of expired items, and every operation of the SQL Server and
-MySQL stores, throw `NotSupportedException`, and each is planned.
+requeues a dead item, and deletes expired items. Every operation of the SQL Server and MySQL stores
+throws `NotSupportedException`, and each is planned.
 
 ## The provider contract
 
@@ -52,7 +52,7 @@ What each operation does to an item, all times by the database's clock:
 | Give up | Held, with the claim's fence | Dead with the reason; a coalescing item with a mark is revived at once, as by an enqueue: waiting at `again_due_at`, `attempts` 0, the reason kept |
 | Release | Held, with the claim's fence | Waiting at now, with the attempts it had before the claim; a mark stays, as with a retry |
 | Requeue | Dead | Waiting at now, `attempts` 0, the reason kept |
-| Delete expired | Finished, `finished_at` older than the queue's finished retention; dead, `finished_at` older than its dead retention | Deleted, at most the batch, oldest first |
+| Delete expired | Finished, `finished_at` older than the queue's finished retention; dead, `finished_at` older than its dead retention | Deleted, at most the batch, the oldest `finished_at` first whichever the state; an item that another transaction locks is skipped |
 
 A fenced write that ends a hold also deletes the item's scope row. A finished or dead log or run
 item gives up its `active_key`, so its key is free again. An enqueue reports `Added` when an item
@@ -70,7 +70,11 @@ refused, whose item is not held with the claim's fence or is gone. It skips a ro
 transaction locks, usually a caller's enqueue of its key, so that it delays no other claim, and
 reports that claim in neither list. A completion, a retry, a give-up and a release, unlike a
 heartbeat, wait for such a lock and decide by the item as that transaction left it: they keep or
-apply the mark of an enqueue that commits, and are never refused with the current fence. An enqueue
+apply the mark of an enqueue that commits, and are never refused with the current fence. A delete of
+expired items, like a heartbeat, skips an item that another transaction locks, such as a requeue or an
+enqueue that revives a dead coalescing item, so that it waits for no transaction and deletes nothing
+that one may change: it deletes fewer, or none. It judges each item it locked by its state and
+`finished_at` as they are then. An enqueue
 of a log or run key that an uncommitted enqueue of another transaction added waits for that
 transaction, and a requeue of a dead log or run item waits in the same way: each reports
 `KeyActive` once that transaction committed.
@@ -103,7 +107,10 @@ its `InvalidOperationException` what it found. `GetNextDueAsync` returns two dur
 database's now: until an item may be claimed, zero once a lease has ended and never the time until
 a lease ends, which in a scoped queue leaves out a waiting item whose scope is held, so that it does
 not hide the later due times of the other scopes; and until an item is expired, a finished run by
-the finished retention and a dead item by the dead retention.
+the finished retention and a dead item by the dead retention. The same statement returns what the
+worker's gauges report: the number of the queue's waiting items, due or not, and the time since the
+due time of the earliest of them that is due, none when no waiting item is due. It counts the
+waiting items, so its cost grows with them.
 
 ## The schema, version 1
 

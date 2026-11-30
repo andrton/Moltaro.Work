@@ -21,14 +21,16 @@ internal static class WaitPolicy
         bool afterEmptyClaim,
         bool afterEmptyDelete)
     {
-        if (expiredAt is not null || afterEmptyDelete)
+        // The reached expiry is that of items a transaction locks: a requeue or an enqueue that revives one, whose end
+        // wakes a worker, or another worker's delete, which deletes them or tries again itself.
+        if (afterEmptyDelete && expiredAt <= lookedAt)
         {
-            throw new NotSupportedException("The wait for an expiry is not implemented yet.");
+            expiredAt = null;
         }
 
         if (!laneFree)
         {
-            return claimableAt is { } handOnAt ? new WaitDeadline(handOnAt, WaitDeadlineEnum.HandOn) : null;
+            return Earlier(claimableAt, WaitDeadlineEnum.HandOn, expiredAt);
         }
 
         // The reached time is that of an item a transaction locks, whose end wakes a worker; the idle bound covers a
@@ -38,11 +40,23 @@ internal static class WaitPolicy
             claimableAt = null;
         }
 
-        if (claimableAt is { } at && at - lookedAt <= idleBound)
+        if (Earlier(claimableAt, WaitDeadlineEnum.Claimable, expiredAt) is { } next && next.At - lookedAt <= idleBound)
         {
-            return new WaitDeadline(at, WaitDeadlineEnum.Claimable);
+            return next;
         }
 
         return new WaitDeadline(lookedAt + idleBound, WaitDeadlineEnum.IdleBound);
+    }
+
+    // The earlier of claimableAt, as kind, and Expired at expiredAt; claimableAt at a tie, so that a claim that is due
+    // comes before a batch of deletes; null when there is neither.
+    private static WaitDeadline? Earlier(DateTimeOffset? claimableAt, WaitDeadlineEnum kind, DateTimeOffset? expiredAt)
+    {
+        if (expiredAt is { } expired && !(claimableAt <= expired))
+        {
+            return new WaitDeadline(expired, WaitDeadlineEnum.Expired);
+        }
+
+        return claimableAt is { } at ? new WaitDeadline(at, kind) : null;
     }
 }

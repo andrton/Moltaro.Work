@@ -17,30 +17,32 @@ next due time the database tells it or its idle bound, claims for its free lanes
 handler of each item on a lane of its own, renews the leases until the attempt's timeout, hands
 the signal on to the other workers of its queue, and writes each outcome with the claim's fence: a
 completion, a retry after the queue's backoff, a give-up that makes the item dead with its reason,
-or, at its stop, a release that gives the attempt back. It reports each outcome through
-`AttemptEnded` and its own failures through `Failed`, and stops once its handlers have ended; it
-deletes no expired items yet. `WorkClient.RequeueAsync` puts a dead item back and wakes the
-workers of its queue. The providers `Moltaro.Work.PostgreSql`, `Moltaro.Work.SqlServer` and
-`Moltaro.Work.MySql` exist as their contracts and their schema scripts of version 1, which
-[storage](docs/storage.md) describes.
+or, at its stop, a release that gives the attempt back. It deletes the expired items of its queue
+in batches at the expiries the database tells it, reports each outcome through `AttemptEnded` and its
+own failures through `Failed`, measures its claims, its outcomes and what it finds at each look
+through `WorkMetrics`, and stops once its handlers have ended. `WorkClient.RequeueAsync` puts a dead
+item back and wakes the workers of its queue. The providers `Moltaro.Work.PostgreSql`,
+`Moltaro.Work.SqlServer` and `Moltaro.Work.MySql` exist as their contracts and their schema scripts
+of version 1, which [storage](docs/storage.md) describes.
 Each script creates the tables on its database: PostgreSQL 15, SQL Server 2019 or MySQL 8.4, or
 later. Each store checks its data source and refuses the transaction of an enqueue on another
 database. The PostgreSQL store applies its schema where it is missing, checks the database,
 enqueues an item of every shape, with a scope or without one, in the application's transaction,
 claims the items of a queue in batches under a lease, at most one item of a scope at a time in a
 scoped queue, renews the leases, says when the queue next has an item due, completes, retries,
-gives up and releases an item, each write of a holder fenced, and requeues a dead item; its
-delete of expired items, and every operation of the SQL Server and MySQL stores, throw
+gives up and releases an item, each write of a holder fenced, requeues a dead item and deletes
+expired items in batches; every operation of the SQL Server and MySQL stores throws
 `NotSupportedException`. The hosting package `Moltaro.Work.Hosting` registers the store, the
 client and a worker per queue in a .NET generic host, with a scope per item and its log lines.
 So an application on PostgreSQL can apply the schema, enqueue coalescing, log and run items with
 its business write, wake the workers after its commit, have a worker handle, retry and give up
-the items, one of a scope at a time, and keep its runs, and requeue a dead item, without a host
-or in one, as samples 02 to 10 show; retention is planned. The first epic, the library up to its
+the items, one of a scope at a time, and keep its runs, requeue a dead item, have its finished
+runs and dead items deleted after their retentions, and collect the metrics of its workers, without
+a host or in one, as samples 02 to 11 show. The first epic, the library up to its
 first release, is planned in [current work](docs/work/README.md); its second stage, the thinnest
 path on PostgreSQL, is done, and its third, which adds retries, dead items, logs, runs, scopes,
-retention and metrics on PostgreSQL, is under way: retries, dead items, logs, runs and scopes
-work.
+retention and metrics on PostgreSQL, is under way: retries, dead items, logs, runs, scopes,
+retention and metrics work.
 
 ## What it is, and what it is not
 
@@ -263,10 +265,44 @@ webBuilder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequ
 ```
 
 Without a reachable signal host a wake reaches no worker. The workers still find the items,
-but only at their idle bound, `WorkWorkerOptions.IdleBound`, one minute by default. A metric
-is planned that will show it: `moltaro.work.idle_claims` will count the items that workers
-found only at their idle bound, so that a missing wake, or a signal host out of reach, shows.
-It does not exist yet.
+but only at their idle bound, `WorkWorkerOptions.IdleBound`, one minute by default. The metric
+`moltaro.work.idle_claims` shows it: it counts the items that workers found only at their idle
+bound, so that a missing wake, or a signal host out of reach, shows as a rising count, as
+[Metrics](#metrics) says.
+
+## Metrics
+
+Each worker reports its queue through `System.Diagnostics.Metrics` of .NET, on the meter
+`Moltaro.Work`, which `WorkMetrics.MeterName` names; every measurement carries the tag
+`moltaro.work.queue` with the queue's name. The library takes no dependency for it: OpenTelemetry
+collects the meter by its name. Sample 11 does so with OpenTelemetry's in-memory exporter, where an
+application adds its own, such as Prometheus's or OTLP's:
+
+```csharp
+using MeterProvider meters = Sdk.CreateMeterProviderBuilder()
+    .AddMeter(WorkMetrics.MeterName)
+    .AddInMemoryExporter(exported)
+    .Build();
+```
+
+In a generic host, `AddOpenTelemetry().WithMetrics(metrics => metrics.AddMeter(WorkMetrics.MeterName))`
+of the package `OpenTelemetry.Extensions.Hosting` does the same.
+
+| Instrument | Kind | Name in Prometheus | What it measures |
+| --- | --- | --- | --- |
+| `moltaro.work.claims` | Counter, `{item}` | `moltaro_work_claims_total` | The items of each claim that took any |
+| `moltaro.work.completions` | Counter, `{item}` | `moltaro_work_completions_total` | Each attempt reported as `Completed` |
+| `moltaro.work.retries` | Counter, `{item}` | `moltaro_work_retries_total` | Each attempt reported as `Retried` |
+| `moltaro.work.dead` | Counter, `{item}` | `moltaro_work_dead_total` | Each attempt reported as `Dead` |
+| `moltaro.work.idle_claims` | Counter, `{item}` | `moltaro_work_idle_claims_total` | The items a worker found only at its idle bound |
+| `moltaro.work.depth` | Gauge, `{item}` | `moltaro_work_depth` | The queue's waiting items, due or not |
+| `moltaro.work.oldest_due_age` | Gauge, `s` | `moltaro_work_oldest_due_age_seconds` | How long the oldest due item has waited, 0 when none is due |
+
+A Prometheus exporter writes the tag as the label `moltaro_work_queue`. The gauges are taken at each
+look of a worker, its question of when the queue next has an item to claim or to delete, which costs
+no statement more: they report the queue as that worker last saw it, and while several workers of a
+queue run, each reports its own. A worker whose claims keep finding more items than its lanes take
+looks once its last look is an idle bound old.
 
 ## Packages
 

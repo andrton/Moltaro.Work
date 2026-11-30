@@ -49,6 +49,8 @@ internal static class CollectingMetrics
             }
         }
 
+        Console.WriteLine("The counters count what the worker did; the gauges hold what its last look found.");
+
         // While the worker runs: a commit sends three items, and the sample waits until the worker completed all three.
         async Task SendAndWaitAsync(WorkClient client, WorkWorker worker, CancellationToken token)
         {

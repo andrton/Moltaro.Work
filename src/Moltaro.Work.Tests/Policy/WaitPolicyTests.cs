@@ -110,7 +110,7 @@ public sealed class WaitPolicyTests
     }
 
     // Rule 11: the expiry comes before the claimable time, within the idle bound.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void With_a_free_lane_an_expiry_before_the_claimable_time_is_the_deadline()
     {
         DateTimeOffset expiredAt = Now + TimeSpan.FromSeconds(10);
@@ -122,7 +122,7 @@ public sealed class WaitPolicyTests
     }
 
     // The claim that is due goes before the batch of the same instant, so that the deletes keep no item waiting.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void With_a_free_lane_the_claimable_time_wins_a_tie_with_the_expiry()
     {
         WaitDeadline? deadline = WaitPolicy.GetDeadline(
@@ -131,7 +131,7 @@ public sealed class WaitPolicyTests
         Assert.Equal(new WaitDeadline(Now, WaitDeadlineEnum.Claimable), deadline);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void With_a_free_lane_an_expiry_beyond_the_idle_bound_waits_the_idle_bound()
     {
         DateTimeOffset expiredAt = Now + IdleBound + TimeSpan.FromTicks(1);
@@ -143,7 +143,7 @@ public sealed class WaitPolicyTests
     }
 
     // A worker whose lanes are busy deletes as well: it waits for the expiry with a timer, however far, as for a hand-on.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void Without_a_free_lane_an_expiry_before_the_claimable_time_is_the_deadline_however_far_away()
     {
         DateTimeOffset expiredAt = Now + (IdleBound * 10);
@@ -154,7 +154,7 @@ public sealed class WaitPolicyTests
         Assert.Equal(new WaitDeadline(expiredAt, WaitDeadlineEnum.Expired), deadline);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void Without_a_free_lane_the_hand_on_wins_a_tie_with_the_expiry()
     {
         WaitDeadline? deadline = WaitPolicy.GetDeadline(
@@ -165,7 +165,7 @@ public sealed class WaitPolicyTests
 
     // W7: a transaction locks the expired items, a requeue or an enqueue that revives one, whose end wakes a worker, or
     // another worker's delete, which deletes them or tries again; the idle bound covers a rollback.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void With_a_free_lane_after_an_empty_delete_a_reached_expiry_counts_as_none()
     {
         WaitDeadline? deadline = WaitPolicy.GetDeadline(
@@ -176,7 +176,7 @@ public sealed class WaitPolicyTests
 
     // W7: the next look comes at an attempt's end, or with the claim that fills the lanes once the last look is an idle
     // bound old (Q10); a claimable time is still handed on.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void Without_a_free_lane_after_an_empty_delete_a_reached_expiry_counts_as_none()
     {
         DateTimeOffset claimableAt = Now + TimeSpan.FromSeconds(30);
@@ -191,7 +191,7 @@ public sealed class WaitPolicyTests
     }
 
     // The items that expire later are not the ones a transaction locks.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void After_an_empty_delete_an_expiry_still_to_come_is_waited_for()
     {
         DateTimeOffset expiredAt = Now + TimeSpan.FromSeconds(30);

@@ -29,9 +29,10 @@ public abstract class RetentionConformance
         _database = database;
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_delete_removes_expired_items_in_batches_of_at_most_its_count()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
         IWorkStore store = _database.CreateStore();
@@ -57,9 +58,10 @@ public abstract class RetentionConformance
 
     // Two finished runs and one dead run, under a finished retention shorter than the dead one: a delete that applied one
     // retention to both states, or swapped them, would count otherwise.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_finished_run_and_a_dead_item_are_each_deleted_after_the_retention_of_its_state()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         var options = new WorkQueueOptions { FinishedRetention = Retention, DeadRetention = Retention * 2 };
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run, options);
@@ -85,9 +87,10 @@ public abstract class RetentionConformance
 
     // Rule 12: a second before its retention ends by the database's clock an item is kept, and a second after it is
     // deleted, a finished run and a dead one alike.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_dead_item_and_a_finished_run_are_deleted_after_their_retention_by_the_database_clock_and_not_before()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         var options = new WorkQueueOptions { FinishedRetention = Retention, DeadRetention = Retention };
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run, options);
@@ -111,9 +114,10 @@ public abstract class RetentionConformance
 
     // Four runs end ten minutes apart, dead and finished in turn, under one retention: a delete of two takes the oldest
     // two, a dead and a finished one, which a delete that took one state before the other would not.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_delete_removes_the_oldest_expired_items_first_whichever_their_state()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         var options = new WorkQueueOptions { FinishedRetention = Retention, DeadRetention = Retention };
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run, options);
@@ -178,9 +182,10 @@ public abstract class RetentionConformance
         Assert.Equal(TimeSpan.Zero, (await store.GetNextDueAsync(queue, cancellationToken)).UntilExpired);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_delete_never_removes_an_item_that_waits_or_is_held()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         var options = new WorkQueueOptions { FinishedRetention = Retention, DeadRetention = Retention };
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, options);
@@ -200,11 +205,12 @@ public abstract class RetentionConformance
     // W8: the enqueue of the key, in a transaction still open, has added an active run, and the requeue of the expired
     // dead run waits for that transaction while it holds the dead run's row. The delete neither waits for the requeue
     // nor deletes the row; once the transaction ended, the dead run is requeued, or stays dead and is deleted.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task A_delete_neither_waits_for_nor_removes_a_dead_item_that_a_requeue_holds_locked(bool commit)
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run, new WorkQueueOptions { DeadRetention = Retention });
         IWorkStore store = _database.CreateStore();
@@ -241,11 +247,12 @@ public abstract class RetentionConformance
     // PQ1: the enqueue of the expired dead item's key, in a transaction still open, revives it and keeps its row locked.
     // The delete neither waits for that transaction nor deletes the row; once it ended, the item waits again, or stays
     // dead and is deleted.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task A_delete_neither_waits_for_nor_removes_a_dead_item_that_a_reviving_enqueue_holds_locked(bool commit)
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
         IWorkStore store = _database.CreateStore();
@@ -277,9 +284,10 @@ public abstract class RetentionConformance
 
     // Rule 11: the worker learns the expiry from its look and waits for it on its own clock; nothing sets the queue's
     // key.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_worker_deletes_an_expired_item_at_its_expiry_without_a_signal()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = ShortRetention });
@@ -313,9 +321,10 @@ public abstract class RetentionConformance
 
     // Rule 11, W16: the worker looked before its one lane took the long item, so it knows the expiry, and while no lane
     // is free it waits for that expiry with a timer instead of its signal. The heartbeats come long after the expiry.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_worker_whose_every_lane_is_busy_deletes_an_expired_item_at_its_expiry()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = ShortRetention });
@@ -361,9 +370,10 @@ public abstract class RetentionConformance
     // Q10: the claims of the one lane keep finding the backlog, so the worker hands on and does not look, and knows of
     // no expiry. Once its last look, at its start, is an idle bound old, the claim that fills the lane is followed by a
     // look, which finds the expired item, and the worker deletes it while the lane is still busy.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_worker_whose_claims_keep_its_lanes_full_deletes_an_expired_item_at_most_an_idle_bound_late()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
@@ -431,9 +441,10 @@ public abstract class RetentionConformance
     // nothing, and after the look that follows it the worker waits for its signal or its idle bound, with no timer that
     // would wake it sooner, and sends no statement; the commit and its wake start the revived item, at the cost of its
     // claim alone.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_delete_behind_a_reviving_enqueue_costs_no_statement_until_its_commit_and_wake()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
@@ -478,9 +489,10 @@ public abstract class RetentionConformance
 
     // W7: the idle bound covers a rollback, which wakes nobody. The worker sends no statement before its idle bound; at
     // the idle bound it looks, finds the expiry reached again, deletes the item and looks.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_delete_behind_a_reviving_enqueue_that_rolls_back_costs_no_statement_until_the_idle_bound()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
@@ -519,9 +531,10 @@ public abstract class RetentionConformance
     // look that follows it the worker, with no lane free, waits for its heartbeat or the attempt's end and sends no
     // statement. Once the transaction rolled back, the attempt's end brings the look that finds the expiry, and the
     // delete.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_delete_behind_a_reviving_enqueue_while_every_lane_is_busy_costs_no_statement_until_an_attempt_ends()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = ShortRetention });
@@ -546,12 +559,13 @@ public abstract class RetentionConformance
             await started.Task.WaitAsync(cancellationToken);
             await clock.WaitForTimerAsync(expiresAt, cancellationToken);
 
+            // The database's clock moves before the transaction locks the row, which would hold the move.
+            await _database.MoveClockAsync(queue, ShortRetention, cancellationToken);
             await using DbConnection connection = await _database.OpenConnectionAsync(cancellationToken);
             await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
             await store.EnqueueAsync(transaction, queue, "invoice-dead", null, null, null, cancellationToken);
             int busy = statements.Value;
 
-            await _database.MoveClockAsync(queue, ShortRetention, cancellationToken);
             clock.Advance(ShortRetention);
 
             // The delete that took nothing and the look after it, after which only the heartbeat is due.
@@ -581,10 +595,14 @@ public abstract class RetentionConformance
     // the two later ones at their own expiries; the item that falls due between those expiries starts at its due time,
     // on the worker's free lane, and the heartbeats of the long attempt on its other lane go on throughout: its lease
     // still holds at the end, when it would have ended had they stopped once the deletes began. Both clocks move to each
-    // deadline in turn: the heartbeats every 10 seconds, the expiries at 40, 50 and 60, the due time at 45.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    // deadline in turn: the heartbeats every 10 seconds, the expiries at 40, 50 and 60, the due time at 45. Both handlers
+    // keep their lanes until the end, so that no attempt's end brings a look while the case moves the clocks: a look
+    // whose statement ran before a move of the database's clock and that read the worker's clock after it would wait for
+    // the next expiry a move too long.
+    [Fact]
     public async Task An_item_that_falls_due_during_a_delete_of_many_batches_starts_at_its_due_time_and_the_heartbeats_go_on()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         TimeSpan retention = TimeSpan.FromMinutes(1);
@@ -601,6 +619,7 @@ public abstract class RetentionConformance
         // and 60 seconds from now.
         IReadOnlyList<WorkClaim> claims = (await store.ClaimAsync(queue, deadKeys.Length, ConformanceDatabase.Lease, cancellationToken)).Claims;
         Assert.Equal(deadKeys.Length, claims.Count);
+        long[] deadIds = [.. deadKeys.Select(key => claims.Single(claim => claim.Item.Key == key).Item.Id)];
         Assert.True(await store.GiveUpAsync(claims.Single(claim => claim.Item.Key == "invoice-dead-1"), "Gone.", cancellationToken));
         Assert.True(await store.GiveUpAsync(claims.Single(claim => claim.Item.Key == "invoice-dead-2"), "Gone.", cancellationToken));
         await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(10), cancellationToken);
@@ -628,7 +647,7 @@ public abstract class RetentionConformance
 
             dueStartedAt.TrySetResult(clock.GetUtcNow());
 
-            return Task.FromResult(WorkHandlerResult.Completed);
+            return release.Task;
         });
         var options = new WorkWorkerOptions { Lanes = 2, RetentionBatchSize = 1 };
 
@@ -644,11 +663,12 @@ public abstract class RetentionConformance
                 await MoveBothClocksToAsync(clock, start + TimeSpan.FromSeconds(seconds), heartbeat: true, queue, cancellationToken);
             }
 
-            // The worker waits for the due time at 45: both items that expired at 40 are gone, and the next expiry is
-            // the one at 50.
+            // The worker waits for the due time at 45: both items that expired at 40 are gone, the later two are not.
             await clock.WaitForTimerAsync(start + TimeSpan.FromSeconds(45), cancellationToken);
-            TimeSpan? untilExpired = (await _database.CreateStore().GetNextDueAsync(queue, cancellationToken)).UntilExpired;
-            Assert.InRange(untilExpired!.Value, TimeSpan.FromSeconds(9), TimeSpan.FromSeconds(10));
+            Assert.Null(await ReadStateAsync(deadIds[0], cancellationToken));
+            Assert.Null(await ReadStateAsync(deadIds[1], cancellationToken));
+            Assert.Equal(4, await ReadStateAsync(deadIds[2], cancellationToken));
+            Assert.Equal(4, await ReadStateAsync(deadIds[3], cancellationToken));
 
             await MoveBothClocksToAsync(clock, start + TimeSpan.FromSeconds(45), heartbeat: false, queue, cancellationToken);
             Assert.Equal(start + TimeSpan.FromSeconds(45), await dueStartedAt.Task.WaitAsync(cancellationToken));
