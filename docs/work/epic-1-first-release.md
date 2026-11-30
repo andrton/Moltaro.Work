@@ -5,7 +5,7 @@ S1 to S4B, done and approved by the owner with its samples on 29 November 2026; 
 of Stage 2, written with the owner's decisions of that day, reviewed and approved by the
 owner on 29 November 2026; S5 to S7 done, which closes Stage 2; the architect's review of Stage 2
 done on 30 November 2026, and S7R, its refactoring sprint, done; the contract of Stage 3
-written, reviewed and approved by the owner on 30 November 2026; S9, S11 and S12 done, which closes Stage 3; the architect's review of Stage 3 done on 30 November 2026, and S12R, its refactoring sprint, in progress; the contract of Stage 4 written, reviewed and approved by the owner on 30 November 2026.
+written, reviewed and approved by the owner on 30 November 2026; S9, S11 and S12 done, which closes Stage 3; the architect's review of Stage 3 done on 30 November 2026, and S12R, its refactoring sprint, done; the contract of Stage 4 written, reviewed and approved by the owner on 30 November 2026; S14 next.
 
 ## Standing permission
 
@@ -666,7 +666,7 @@ sprint.
 | S10 | Merged into S9 | — | — |
 | S11 | Scopes | Full | Done, in three review rounds, with a breaker |
 | S12 | Retention and metrics | Full | Done, in three review rounds and a check of one change after them, with a breaker |
-| S12R | The architect's list after Stage 3 | Refactoring | In progress |
+| S12R | The architect's list after Stage 3 | Refactoring | Done, in two review rounds, with a breaker |
 | S13 | Merged into S12 | — | — |
 | S14 | The SQL Server provider | Full | Not started |
 | S15 | The MySQL provider | Full | Not started |
