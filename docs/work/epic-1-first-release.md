@@ -5,7 +5,7 @@ S1 to S4B, done and approved by the owner with its samples on 29 November 2026; 
 of Stage 2, written with the owner's decisions of that day, reviewed and approved by the
 owner on 29 November 2026; S5 to S7 done, which closes Stage 2; the architect's review of Stage 2
 done on 30 November 2026, and S7R, its refactoring sprint, done; the contract of Stage 3
-written and reviewed, for the owner's approval.
+written, reviewed and approved by the owner on 30 November 2026; S9 next.
 
 ## Standing permission
 
@@ -1509,8 +1509,9 @@ approved by the owner that day. Its public changes, `WorkClaimResult` and `WorkH
 
 ## Stage 3: hardening and widening on PostgreSQL
 
-Its contract is written out below. Its public changes are listed under [Changes of the
-contract](#changes-of-the-contract); every other type and member is internal.
+Its contract is written out below and was approved by the owner on 30 November 2026. Its
+public changes are listed under [Changes of the contract](#changes-of-the-contract); every
+other type and member is internal.
 
 ### S9 · Retries, dead items, release and requeue; logs and runs
 
@@ -1840,6 +1841,13 @@ contract](#changes-of-the-contract); every other type and member is internal.
   at the idle bound and not after one at a signal, and the gauges after a look; the idle
   statement count of S7 is unchanged. "Deployment" of `README.md` says that `idle_claims`
   exists.
+- **Using the metrics** (the owner's question of 30 November 2026). The instruments are
+  `System.Diagnostics.Metrics` of .NET, which OpenTelemetry collects with
+  `AddMeter(WorkMetrics.MeterName)`; the core takes no dependency for it. `README.md` gains a
+  section "Metrics" with that wiring and the names a Prometheus exporter gives them, such as
+  `moltaro_work_claims_total` and `moltaro_work_oldest_due_age_seconds`. A sample `11-Metrics`
+  collects them with OpenTelemetry's in-memory exporter, which only the samples reference,
+  and prints them; it runs to the end.
 - **Breaker's targets, in order.**
   1. Retention never deletes an item that is not finished or dead, nor before its state's
      retention by the database's clock, also against a requeue, a reviving enqueue and a
