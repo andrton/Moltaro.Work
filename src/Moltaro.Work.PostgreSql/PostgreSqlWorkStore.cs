@@ -954,7 +954,9 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 await using NpgsqlDataReader reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                 await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
 
-                return new WorkNextDue(UntilReached(reader, 0), UntilReached(reader, 1));
+                // The depth and the age of the oldest due item come with the implementation of S12; nothing reads them
+                // before.
+                return new WorkNextDue(UntilReached(reader, 0), UntilReached(reader, 1), Depth: 0, OldestDueAge: null);
             },
             commitWithoutToken: false,
             cancellationToken);

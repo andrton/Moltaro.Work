@@ -224,14 +224,14 @@ public sealed class HandOutWorkStore : IWorkStore
         return Task.FromResult(WorkRequeueStatusEnum.NotDead);
     }
 
-    // Claimable at once while claims are left to hand out; otherwise nothing is due.
+    // Claimable at once while claims are left to hand out, each a waiting item due now; otherwise nothing is due.
     public Task<WorkNextDue> GetNextDueAsync(WorkQueue queue, CancellationToken cancellationToken)
     {
         lock (_lock)
         {
             TimeSpan? untilClaimable = _claims.Count > 0 ? TimeSpan.Zero : null;
 
-            return Task.FromResult(new WorkNextDue(untilClaimable, UntilExpired: null));
+            return Task.FromResult(new WorkNextDue(untilClaimable, UntilExpired: null, Depth: _claims.Count, OldestDueAge: untilClaimable));
         }
     }
 

@@ -1,7 +1,8 @@
 namespace Moltaro.Work;
 
 /// <summary>
-/// What a queue has next, as the database computed it from its own now: the durations a worker waits for.
+/// What a queue has next, and what waits in it, as the database computed it from its own now: the durations a worker
+/// waits for, and the values its gauges report.
 /// </summary>
 /// <param name="UntilClaimable">
 /// The time until the queue's next item may be claimed: zero when one already may, an item whose lease has ended
@@ -14,8 +15,18 @@ namespace Moltaro.Work;
 /// dead item its <see cref="WorkQueue.DeadRetention"/>, whichever comes first: zero when one already has;
 /// <see langword="null"/> when there is none.
 /// </param>
+/// <param name="Depth">
+/// The number of the queue's waiting items, due or not. Held, finished and dead items do not count.
+/// </param>
+/// <param name="OldestDueAge">
+/// The time since the due time of the queue's earliest waiting item that is due: how long the oldest due item has
+/// waited, by the database's clock; <see langword="null"/> when no waiting item is due. It counts every waiting item,
+/// one whose scope is held included, and no held item whose lease has ended.
+/// </param>
 /// <remarks>
-/// Each value is a duration, not an instant, so that no two clocks are compared: the worker adds the shorter one,
-/// bounded by its idle bound, to the now of its client's clock to find the deadline of its wait.
+/// The times are durations, not instants, so that no two clocks are compared: the worker adds the shorter of
+/// <paramref name="UntilClaimable"/> and <paramref name="UntilExpired"/>, bounded by its idle bound, to the now of its
+/// client's clock to find the deadline of its wait. <paramref name="Depth"/> and <paramref name="OldestDueAge"/> are
+/// what the gauges of <see cref="WorkMetrics"/> report.
 /// </remarks>
-public readonly record struct WorkNextDue(TimeSpan? UntilClaimable, TimeSpan? UntilExpired);
+public readonly record struct WorkNextDue(TimeSpan? UntilClaimable, TimeSpan? UntilExpired, long Depth, TimeSpan? OldestDueAge);

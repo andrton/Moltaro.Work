@@ -12,4 +12,8 @@ internal enum WaitDeadlineEnum
     // A claimable time reached while no lane is free: the worker sets the queue's key once for that time, so that
     // another member of the group takes the item (W16).
     HandOn = 3,
+
+    // The time at which the last look said an item expires: the worker deletes a batch of expired items, with a free
+    // lane or without one (rule 11).
+    Expired = 4,
 }

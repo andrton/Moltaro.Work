@@ -272,11 +272,11 @@ public interface IWorkStore
 
     /// <summary>
     /// Says, as durations from the database's now, when the queue has an item to claim next and an item to delete
-    /// next.
+    /// next, and how many items wait and since when the oldest due one is due.
     /// </summary>
     /// <param name="queue">The queue.</param>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
-    /// <returns>The durations, as <see cref="WorkNextDue"/> describes them.</returns>
+    /// <returns>The durations and the values of the gauges, as <see cref="WorkNextDue"/> describes them.</returns>
     /// <remarks>
     /// <para>
     /// The next item to claim is the waiting item due first; the duration is zero once a held item's lease has ended. In
@@ -286,6 +286,10 @@ public interface IWorkStore
     /// <para>
     /// The next item to delete is the finished run whose <see cref="WorkQueue.FinishedRetention"/>, or the dead item
     /// whose <see cref="WorkQueue.DeadRetention"/>, ends first.
+    /// </para>
+    /// <para>
+    /// The same statement counts the queue's waiting items, due or not, and finds the due time of the earliest of them
+    /// that is due, for the gauges of <see cref="WorkMetrics"/>; its cost grows with the number of waiting items.
     /// </para>
     /// </remarks>
     Task<WorkNextDue> GetNextDueAsync(WorkQueue queue, CancellationToken cancellationToken);
@@ -298,9 +302,17 @@ public interface IWorkStore
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
     /// <returns>The number of items deleted.</returns>
     /// <remarks>
+    /// <para>
     /// An item is expired when it is finished and ended longer ago than the queue's
     /// <see cref="WorkQueue.FinishedRetention"/>, or dead and ended longer ago than its
     /// <see cref="WorkQueue.DeadRetention"/>, by the database's clock. No item that waits or is held is ever deleted.
+    /// The oldest are deleted first, by the time they ended, whichever their state.
+    /// </para>
+    /// <para>
+    /// Like a heartbeat, it skips an item that another transaction locks, such as a requeue or an enqueue that revives
+    /// the item, so that it neither waits for that transaction nor deletes what it may change: it deletes fewer, or
+    /// none. It judges each item it locked by its state and the time it ended as they are then.
+    /// </para>
     /// </remarks>
     Task<int> DeleteExpiredAsync(WorkQueue queue, int count, CancellationToken cancellationToken);
 }

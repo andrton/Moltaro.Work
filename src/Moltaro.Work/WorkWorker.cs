@@ -444,7 +444,14 @@ public sealed class WorkWorker
             // rounds that heartbeats end do not move it.
             WaitDeadline? deadline = claim || look
                 ? null
-                : WaitPolicy.GetDeadline(_lookedAt, _claimableAt, IdleBound, lanes.Free > 0, _afterEmptyClaim);
+                : WaitPolicy.GetDeadline(
+                    _lookedAt,
+                    _claimableAt,
+                    expiredAt: null,
+                    IdleBound,
+                    lanes.Free > 0,
+                    _afterEmptyClaim,
+                    afterEmptyDelete: false);
 
             using var round = CancellationTokenSource.CreateLinkedTokenSource(stopToken);
             Task<SignalWaitResultEnum>? signal = deadline is { Kind: not WaitDeadlineEnum.HandOn } signalUntil
