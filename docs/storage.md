@@ -123,18 +123,19 @@ costs. A worker sends no statement while it waits; an idle one looks once per id
 - **A claim that takes nothing** is followed by a look. When that claim came at once after a look
   that returned zero, and the new look returns zero again, a transaction keeps a due item locked:
   the worker then waits for its signal or its idle bound, not for that item's due time.
-- **A write that ends an attempt** is followed, on the lane it freed, by a claim when the worker's
-  last claim found more, and otherwise by a look.
+- **A write that ends an attempt** is followed, outside a stop, on the lane it freed, by a claim
+  when the worker's last claim found more, and otherwise by a look.
 - **A wake for nothing**, for work that another worker took, costs a claim and a look.
 - **A due time learned before its scope became held**, in a scoped queue, costs a claim and a look
   at that time, or one hand-on while the worker holds the other item of that scope with no lane free.
-- **Deletes.** After a full batch the next comes at that look's expiry, after a claim due at the
-  same time. After a delete that took fewer than its batch, none included, the next comes no sooner
-  than an idle bound after the look that followed it: the rows left expire one at a time, or are
-  locked by a requeue, an enqueue that revives one, or another worker's delete. So an expired item
-  that a transaction keeps locked costs one delete and one look per idle bound, and an expiry that
-  comes meanwhile, of another item too, waits until then. While a transaction keeps a due item
-  locked, each batch also costs a claim and a look, or a hand-on while no lane is free.
+- **Deletes.** After a full batch and the look that follows it, the next comes at that look's
+  expiry, after a claim due at the same time. After a delete that took fewer than its batch, none
+  included, the next comes no sooner than an idle bound after the look that followed it: the rows
+  left expire one at a time, or are locked by a requeue, an enqueue that revives one, or another
+  worker's delete. So an expired item that a transaction keeps locked costs one delete and one look
+  per idle bound, and an expiry that comes meanwhile, of another item too, waits until then. While a
+  transaction keeps a due item locked, each batch also costs a claim and a look, or a hand-on while
+  no lane is free.
 
 ## The schema, version 1
 

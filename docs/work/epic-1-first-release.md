@@ -1931,9 +1931,9 @@ other type and member is internal.
 Its contract is written out below, with what the open questions and the architect's review of Stage
 3 raised; its public changes are listed under [Changes of the contract](#changes-of-the-contract),
 and every other type and member is internal or test code. The conformance suite gains the shared
-cases that these briefs name, which PostgreSQL's store passes as well; S12R moved `ScopeRaceTests`
-into `ScopesConformance` before them. A case that only one database needs lives in the test project
-of its provider.
+cases that these briefs name, which PostgreSQL's store passes as well. Each provider runs every
+shared case, the scope race among them, which S12R moved from `ScopeRaceTests` into
+`ScopesConformance`. A case that only one database needs lives in the test project of its provider.
 
 ### S14 · The SQL Server provider
 
@@ -1970,20 +1970,19 @@ of its provider.
   statement's snapshot, as PostgreSQL's does, and locks them in the order of `due_at` and `id`,
   with `CROSS APPLY` of a read `WITH (UPDLOCK, READPAST, FORCESEEK)` under `TOP (@count + 1)`, so
   that it stops locking at its count and one more. Without the forced seek SQL Server turns the
-  apply into a hash join over a locking scan, from a count of about 100 or under a plan cached for
-  such a count, and locks every due item. The new shared case of the row goal cannot catch that on SQL
-  Server, because its claim is small and its plan cached first; a case of `StaleStatisticsTests`
-  holds it.
+  apply into a hash join over a locking scan, at a large count or under a plan cached for one, and
+  locks every due item, which the shared case of the row goal, a small claim whose plan is cached
+  first, cannot show; a case of `StaleStatisticsTests` holds it.
 - **Stale statistics and parameter sniffing.** S14 writes cases of its own, `Store/StaleStatisticsTests`
   of its project: the four bursts of PostgreSQL's, with their one-second bounds and their results,
   each on a database of its own, whose statistics are taken before the burst and kept by
   `AUTO_UPDATE_STATISTICS OFF`, and each statement run once on a small queue first, because SQL
   Server caches one plan of a statement for every queue, compiled for the values it saw first. One
-  case more, on a database of its own and so with a plan of its own: thousands of due items in as
-  many scopes, a scoped claim of 100 kept open behind an open transaction's scope row, and meanwhile
-  a claim through another store takes an item beyond the 101st. They are not shared cases: taking
-  and keeping statistics and writing a burst are each database's own SQL, and a cached plan has no
-  counterpart on PostgreSQL; only the bound would be shared.
+  case more, on a database of its own and so with a plan of its own: 2000 due items in as many
+  scopes, a scoped claim of 300 that waits for an open transaction's scope row of one of its first
+  scopes, and meanwhile a claim through another store takes an item beyond the 301st. They are not
+  shared cases: taking and keeping statistics and writing a burst are each database's own SQL, and a
+  cached plan has no counterpart on PostgreSQL; only the bound would be shared.
 - **Durations,** from the architect's review of Stage 2. Every duration of the store, an enqueue's
   delay, a lease, a retry's delay and a retention, is added as whole seconds and the microseconds
   left over, as `SqlServerDatabase.MoveClockAsync` shifts its clock: `DATEADD` takes an `int`, which
@@ -2013,8 +2012,9 @@ of its provider.
     commands and count none.
   - `CreateUnreachableStore()`: a store over a data source of port 1 of the loopback address, as
     PostgreSQL's, with a connect timeout of one second.
-  - `WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken)`: asks at
-    once, again and again, whether a request of `sys.dm_exec_requests` has the blocker's
+  - `protected override Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken
+    cancellationToken)`, whose deadline `ConformanceDatabase.WaitUntilBlockedAsync` applies (S12R):
+    asks at once, again and again, whether a request of `sys.dm_exec_requests` has the blocker's
     `SqlConnection.ServerProcessId` as its `blocking_session_id`.
   - The data sources of these stores are disposed with the run, as PostgreSQL's.
 - **New shared cases**, in S14's tests commit. They state what PostgreSQL's store already does, and
@@ -2050,7 +2050,7 @@ of its provider.
      enqueue of its key and keeps or applies its mark; no write decided by a snapshot.
   3. Skipping: no claim, heartbeat or delete waits for a caller's lock, at any isolation of the
      caller, SNAPSHOT and SERIALIZABLE included; a claim keeps at most one row beyond its claims
-     locked, also at a count of 100 or more; `MoreClaimable` exact.
+     locked, also at a count of several hundred; `MoreClaimable` exact.
   4. One batch per operation: the exact counts of the W7, W16, Q10, delete and scope cases, and no
      statement while nothing is due.
   5. Time: every comparison on `SYSUTCDATETIME()`, every duration at its whole length to the
@@ -2129,8 +2129,9 @@ of its provider.
     source, and no BEGIN or COMMIT, whatever MySqlConnector traces of them.
   - `CreateUnreachableStore()`: a store over a data source of port 1 of the loopback address, as
     PostgreSQL's.
-  - `WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken)`: asks at
-    once, again and again, whether `performance_schema.data_lock_waits` has a wait whose blocking
+  - `protected override Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken
+    cancellationToken)`, as S14's: asks at once, again and again, whether
+    `performance_schema.data_lock_waits` has a wait whose blocking
     thread is that of the blocker's `MySqlConnection.ServerThread`.
   - Every provider then implements its store, so `StoreImplemented` and its calls go, which ends
     exception X3.
