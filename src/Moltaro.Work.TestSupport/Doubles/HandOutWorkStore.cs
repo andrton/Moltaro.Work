@@ -3,21 +3,23 @@ using System.Data.Common;
 namespace Moltaro.Work.TestSupport.Doubles;
 
 // The provider of the tests that need no database: the tests of the worker in the core and of the hosting package. It
-// records the transactions of its enqueues and hands out the claims a test gave it, each once; every fenced write
-// succeeds, every heartbeat renews, and nothing falls due later. A test changes that with the properties below, each
-// standing for what a real database does: ClaimException, CompleteException and HeartbeatException make that operation
-// fail, as on an unreachable database; RefusesWrites refuses every fenced write, as for a holder whose lease was
-// reclaimed; Lock has every heartbeat neither renew nor refuse the claims of one item, as when another transaction locks
-// its row; HangNextHeartbeat has the next heartbeat wait until its token is cancelled, as one that waits for a
-// connection or a lock.
+// records the transactions of its enqueues and the reasons of its retries and give-ups, and hands out the claims a test
+// gave it, each once; every fenced write succeeds, every heartbeat renews, and nothing falls due later. A test changes
+// that with the properties below, each standing for what a real database does: ClaimException, CompleteException and
+// HeartbeatException make that operation fail, as on an unreachable database; RefusesWrites refuses every fenced write,
+// as for a holder whose lease was reclaimed; Lock has every heartbeat neither renew nor refuse the claims of one item,
+// as when another transaction locks its row; HangNextHeartbeat has the next heartbeat wait until its token is
+// cancelled, as one that waits for a connection or a lock.
 public sealed class HandOutWorkStore : IWorkStore
 {
-    // Guards _claims and _enqueues, which the lanes of a worker and the test reach at once.
+    // Guards _claims, _enqueues and _reasons, which the lanes of a worker and the test reach at once.
     private readonly Lock _lock = new();
 
     private readonly Queue<WorkClaim> _claims = new();
 
     private readonly List<DbTransaction> _enqueues = [];
+
+    private readonly List<string> _reasons = [];
 
     // The items whose rows another transaction locks, which every heartbeat skips.
     private readonly HashSet<long> _locked = [];
@@ -44,6 +46,18 @@ public sealed class HandOutWorkStore : IWorkStore
             lock (_lock)
             {
                 return [.. _enqueues];
+            }
+        }
+    }
+
+    // The reasons of the retries and give-ups asked for so far, in order.
+    public IReadOnlyList<string> Reasons
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _reasons];
             }
         }
     }
@@ -188,11 +202,15 @@ public sealed class HandOutWorkStore : IWorkStore
 
     public Task<bool> RetryAsync(WorkClaim claim, TimeSpan delay, string reason, CancellationToken cancellationToken)
     {
+        AddReason(reason);
+
         return Task.FromResult(!RefusesWrites);
     }
 
     public Task<bool> GiveUpAsync(WorkClaim claim, string reason, CancellationToken cancellationToken)
     {
+        AddReason(reason);
+
         return Task.FromResult(!RefusesWrites);
     }
 
@@ -220,5 +238,13 @@ public sealed class HandOutWorkStore : IWorkStore
     public Task<int> DeleteExpiredAsync(WorkQueue queue, int count, CancellationToken cancellationToken)
     {
         return Task.FromResult(0);
+    }
+
+    private void AddReason(string reason)
+    {
+        lock (_lock)
+        {
+            _reasons.Add(reason);
+        }
     }
 }

@@ -2,12 +2,19 @@ using System.Data.Common;
 
 namespace Moltaro.Work.Tests.Doubles;
 
-// The provider of the tests that reach no operation of the store but the enqueue: it records its enqueues and answers
-// each with EnqueueResult, or throws EnqueueException by the call. Every other operation throws, because none of those
-// tests reaches one; the tests of a running worker use HandOutWorkStore.
+// The provider of the tests that reach no operation of the store but the enqueue and the requeue: it records its
+// enqueues and answers each with EnqueueResult, or throws EnqueueException by the call, and records its requeues and
+// answers each with RequeueResult. Every other operation throws, because none of those tests reaches one; the tests of
+// a running worker use HandOutWorkStore.
 internal sealed class RecordingWorkStore : IWorkStore
 {
     public List<EnqueueCall> EnqueueCalls { get; } = [];
+
+    // The queue and the item id of each requeue, as the store received them.
+    public List<(WorkQueue Queue, long ItemId)> RequeueCalls { get; } = [];
+
+    // The task every requeue returns: a status, or a task that the test completes later.
+    public Task<WorkRequeueStatusEnum> RequeueResult { get; set; } = Task.FromResult(WorkRequeueStatusEnum.Requeued);
 
     // The task every enqueue returns: a result, or a faulted or cancelled task.
     public Task<WorkEnqueueResult> EnqueueResult { get; set; } =
@@ -84,7 +91,9 @@ internal sealed class RecordingWorkStore : IWorkStore
 
     public Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
     {
-        throw NotExpected();
+        RequeueCalls.Add((queue, itemId));
+
+        return RequeueResult;
     }
 
     public Task<WorkNextDue> GetNextDueAsync(WorkQueue queue, CancellationToken cancellationToken)

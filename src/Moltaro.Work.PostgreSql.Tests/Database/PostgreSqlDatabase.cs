@@ -163,21 +163,23 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
     }
 
     // The one statement of this project that moves the database's clock: every time of the queue's items, NULL
-    // staying NULL, is shifted back.
+    // staying NULL, is shifted back. The shift is whole microseconds, as the store adds its durations: Npgsql sends a
+    // TimeSpan of a day or more as an interval of days, which PostgreSQL subtracts as calendar days in the session's
+    // time zone.
     public override async Task MoveClockAsync(WorkQueue queue, TimeSpan by, CancellationToken cancellationToken)
     {
         await using NpgsqlCommand command = DataSource.CreateCommand(
             """
             UPDATE moltaro_work_item
-            SET due_at = due_at - @by,
-                again_due_at = again_due_at - @by,
-                lease_until = lease_until - @by,
-                enqueued_at = enqueued_at - @by,
-                claimed_at = claimed_at - @by,
-                finished_at = finished_at - @by
+            SET due_at = due_at - @by * interval '1 microsecond',
+                again_due_at = again_due_at - @by * interval '1 microsecond',
+                lease_until = lease_until - @by * interval '1 microsecond',
+                enqueued_at = enqueued_at - @by * interval '1 microsecond',
+                claimed_at = claimed_at - @by * interval '1 microsecond',
+                finished_at = finished_at - @by * interval '1 microsecond'
             WHERE queue = @queue
             """);
-        command.Parameters.AddWithValue("by", by);
+        command.Parameters.Add(new NpgsqlParameter<long>("by", by.Ticks / TimeSpan.TicksPerMicrosecond));
         command.Parameters.AddWithValue("queue", queue.Name);
 
         await command.ExecuteNonQueryAsync(cancellationToken);
