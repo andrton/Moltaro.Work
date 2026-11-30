@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Diagnostics.Metrics;
 using Moltaro.Signals;
 using Moltaro.Work.TestSupport.Doubles;
 
@@ -6,13 +7,14 @@ namespace Moltaro.Work.TestSupport.Conformance;
 
 // Retries, dead items, releases and requeue (rules 6, 7 and 8 of concept section 3, W8, W9, W16, PQ1, PQ7, PQ8): a
 // retried item is due again after its delay by the database's clock, which an enqueue of its key does not shorten, and
-// the worker takes it then without a signal or hands it on while its lanes are busy; after the attempt limit, or a
-// give-up, an item is dead with its reason until a requeue; a lease lost on the last attempt makes the item dead without
-// its handler; a stop releases what runs and wakes another worker; that state lives in the item, not in a store or a
-// worker; every write is fenced, and with the current fence it waits for a lock and keeps or applies a mark; a dead
-// coalescing item is revived by an enqueue; and the longest durations end at their whole length. The worker reports a
-// retry, a give-up and a release of each attempt, a failure after an attempt's timeout is recorded as the timeout, and
-// a handler that outlives its lease loses the item.
+// the worker takes it then without a signal or hands it on while its lanes are busy, at that time however long a
+// collector of its metric takes; after the attempt limit, or a give-up, an item is dead with its reason until a
+// requeue; a lease lost on the last attempt makes the item dead without its handler; a stop releases what runs and
+// wakes another worker; that state lives in the item, not in a store or a worker; every write is fenced, and with the
+// current fence it waits for a lock and keeps or applies a mark; a dead coalescing item is revived by an enqueue; and
+// the longest durations end at their whole length. The worker reports a retry, a give-up and a release of each attempt,
+// a failure after an attempt's timeout is recorded as the timeout, and a handler that outlives its lease loses the
+// item.
 public abstract class RetriesConformance
 {
     // How far before the end of a long duration the database's clock is moved first, where the duration has not ended.
@@ -396,6 +398,76 @@ public abstract class RetriesConformance
             clock.Advance(options.HeartbeatInterval);
             await clock.WaitForTimersAsync(1, heartbeat + options.HeartbeatInterval, cancellationToken);
 
+            Assert.Equal(wakes + 1, sets.Value);
+        }
+        finally
+        {
+            release.TrySetResult(WorkHandlerResult.Completed);
+        }
+    }
+
+    // W16: as above, with a collector of the metric moltaro.work.retries whose work takes 2 seconds of the worker's clock;
+    // it runs on the worker's loop, inside the measurement of the retry. The retry is due its delay after its write, so
+    // the busy worker hands the item on at that time, not 2 seconds later. The retry is due before the busy item's first
+    // heartbeat, so the hand-on is the only timer armed by then.
+    [Fact]
+    public async Task A_retried_items_hand_on_comes_at_its_due_time_however_long_a_collector_of_the_retries_metric_takes()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        var options = new WorkWorkerOptions();
+        TimeSpan collecting = TimeSpan.FromSeconds(2);
+        WorkQueue queue = ConformanceDatabase.CreateQueue(
+            WorkShapeEnum.Coalescing,
+            new WorkQueueOptions { RetryDelay = options.HeartbeatInterval / 2 });
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-failing", null, cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-busy", null, cancellationToken);
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        using var sets = new SignalSetCount(signals);
+        var client = new WorkClient(store, signals, clock);
+        var busyStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<WorkHandlerResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new DelegateHandler((item, _) =>
+        {
+            if (item.Key == "invoice-busy")
+            {
+                busyStarted.TrySetResult();
+
+                return release.Task;
+            }
+
+            throw new InvalidOperationException("The invoice is locked.");
+        });
+        using MeterListener collector = StartSlowCollector(queue, clock, collecting);
+        using ISignalSubscription other = signals.Subscribe("moltaro.work." + queue.Name, "moltaro.work");
+        Assert.Equal(SignalWaitResultEnum.Joined, await other.WaitAsync(null, cancellationToken));
+        Task<SignalWaitResultEnum> handedOn = other.WaitAsync(null, cancellationToken).AsTask();
+
+        await using var worker = ConformanceWorker.Start(client, queue, handler, options);
+
+        try
+        {
+            Assert.Equal(SignalWaitResultEnum.Signaled, await handedOn.WaitAsync(cancellationToken));
+            Assert.Equal(WorkAttemptOutcomeEnum.Retried, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
+            await busyStarted.Task.WaitAsync(cancellationToken);
+
+            Task<SignalWaitResultEnum> woken = other.WaitAsync(null, cancellationToken).AsTask();
+            long wakes = sets.Value;
+
+            // The round that waits for the hand-on arms it before the busy item's first heartbeat, which counts from the
+            // claim after the collector's time.
+            await clock.WaitForTimersAsync(1, start + collecting + options.HeartbeatInterval, cancellationToken);
+            Assert.True(clock.IsTimerDueBy(start + queue.RetryDelay));
+
+            // The database's clock catches up with the collector's time, and both clocks reach the retry's due time.
+            await _database.MoveClockAsync(queue, queue.RetryDelay, cancellationToken);
+            clock.Advance(queue.RetryDelay - collecting);
+
+            Assert.Equal(SignalWaitResultEnum.Signaled, await woken.WaitAsync(cancellationToken));
             Assert.Equal(wakes + 1, sets.Value);
         }
         finally
@@ -979,5 +1051,34 @@ public abstract class RetriesConformance
     private static async Task<bool> ClaimsAnyAsync(IWorkStore store, WorkQueue queue, CancellationToken cancellationToken)
     {
         return (await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims.Count > 0;
+    }
+
+    // A collector of the queue's measurements of moltaro.work.retries whose work takes "collecting" of the clock: it
+    // advances the clock inside each measurement, as time passes while a slow collector runs. The case disposes it.
+    private static MeterListener StartSlowCollector(WorkQueue queue, FakeClock clock, TimeSpan collecting)
+    {
+        var collector = new MeterListener();
+        collector.InstrumentPublished = (instrument, listener) =>
+        {
+            if (instrument.Meter.Name == WorkMetrics.MeterName && instrument.Name == "moltaro.work.retries")
+            {
+                listener.EnableMeasurementEvents(instrument);
+            }
+        };
+
+        collector.SetMeasurementEventCallback<long>((_, _, tags, _) =>
+        {
+            foreach (KeyValuePair<string, object?> tag in tags)
+            {
+                if (tag.Key == "moltaro.work.queue" && Equals(tag.Value, queue.Name))
+                {
+                    clock.Advance(collecting);
+                }
+            }
+        });
+
+        collector.Start();
+
+        return collector;
     }
 }
