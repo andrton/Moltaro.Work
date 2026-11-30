@@ -68,12 +68,16 @@ public sealed class WaitStateTests
         Assert.Equal(new WaitDeadline(Now, WaitDeadlineEnum.Expired), deleted.GetDeadline(IdleBound, laneFree: true));
     }
 
-    // The claim took what was claimable when it was sent; a later time is still waited for.
+    // The claim took what was claimable when it was sent, so a free lane waits for the idle bound, not for that time; a
+    // later time is still waited for.
     [Fact]
     public void A_claim_spends_a_claimable_time_it_reached_and_no_later_one()
     {
-        Assert.Null(LookAt(Now, TimeSpan.Zero).Claimed(Now).ClaimableAt);
-        Assert.Equal(Now + TimeSpan.FromSeconds(30), LookAt(Now, TimeSpan.FromSeconds(30)).Claimed(Now).ClaimableAt);
+        WaitDeadline? reached = LookAt(Now, TimeSpan.Zero).Claimed(Now).GetDeadline(IdleBound, laneFree: true);
+        WaitDeadline? later = LookAt(Now, TimeSpan.FromSeconds(30)).Claimed(Now).GetDeadline(IdleBound, laneFree: true);
+
+        Assert.Equal(new WaitDeadline(Now + IdleBound, WaitDeadlineEnum.IdleBound), reached);
+        Assert.Equal(new WaitDeadline(Now + TimeSpan.FromSeconds(30), WaitDeadlineEnum.Claimable), later);
     }
 
     // Q10: a worker whose claims keep finding more still looks, and so deletes and reports its gauges, once per idle
