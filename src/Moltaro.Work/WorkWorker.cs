@@ -40,10 +40,8 @@ public sealed class WorkWorker
     // Whether the last look returned zero, so that a claim at the Claimable deadline it gave comes at once after it.
     private bool _lookReturnedZero;
 
-    // Whether the last claim took nothing at once after a look that returned zero, until the look that follows it.
-    private bool _emptyClaimAfterZeroLook;
-
-    // Whether the last look followed such a claim: a reached claimable time then counts as none (W7).
+    // Whether the last look followed a claim that took nothing at once after a look that returned zero: a reached
+    // claimable time then counts as none (W7).
     private bool _afterEmptyClaim;
 
     // Whether the last claim reported more claimable work, so that a lane that an attempt freed claims (W16).
@@ -380,8 +378,9 @@ public sealed class WorkWorker
         bool claim = false;
         bool look = false;
 
-        // Whether the claim to come is the one at once after a look that returned zero (W7).
-        bool claimAfterZeroLook = false;
+        // Whether the pass to come follows a look that returned zero, with nothing claimed since: the claim at once after
+        // that look, and then the look after that claim when it took nothing (W7).
+        bool afterZeroLook = false;
 
         _lookedAt = Client.TimeProvider.GetUtcNow();
 
@@ -397,13 +396,14 @@ public sealed class WorkWorker
                 {
                     if (claim)
                     {
-                        look = await ClaimAsync(lanes, claimAfterZeroLook, stopToken).ConfigureAwait(false);
+                        (look, afterZeroLook) = await ClaimAsync(lanes, afterZeroLook, stopToken).ConfigureAwait(false);
                         claim = false;
                     }
                     else
                     {
-                        await LookAsync(stopToken).ConfigureAwait(false);
+                        await LookAsync(afterZeroLook, stopToken).ConfigureAwait(false);
                         look = false;
+                        afterZeroLook = false;
                     }
                 }
                 catch (OperationCanceledException) when (stopToken.IsCancellationRequested)
@@ -434,9 +434,10 @@ public sealed class WorkWorker
             Task? delayed = _passNotBefore is { } notBefore ? DelayUntilAsync(notBefore, round.Token) : null;
             Task? heartbeat = lanes.NextHeartbeatAt is { } beatAt ? DelayUntilAsync(beatAt, round.Token) : null;
             Task? ended = lanes.Ended?.WaitAsync(round.Token);
-            Task stopped = Task.Delay(Timeout.InfiniteTimeSpan, round.Token);
 
-            await WaitForFirstAsync(round, signal, handOn, delayed, ended, heartbeat, stopped).ConfigureAwait(false);
+            // The stop ends every round, because each has a wait linked to it: the delay while a pass is pending, and
+            // otherwise the signal while a lane is free and an attempt's end while none is.
+            await WaitForFirstAsync(round, signal, handOn, delayed, ended, heartbeat).ConfigureAwait(false);
 
             if (ended is { IsCompletedSuccessfully: true })
             {
@@ -449,7 +450,7 @@ public sealed class WorkWorker
                 if (_moreClaimable)
                 {
                     claim = true;
-                    claimAfterZeroLook = false;
+                    afterZeroLook = false;
                 }
                 else
                 {
@@ -472,7 +473,7 @@ public sealed class WorkWorker
                 {
                     if (deadline!.Value.Kind == WaitDeadlineEnum.Claimable)
                     {
-                        claimAfterZeroLook = !claim && _lookReturnedZero;
+                        afterZeroLook = !claim && _lookReturnedZero;
                         claim = true;
                     }
                     else
@@ -483,7 +484,7 @@ public sealed class WorkWorker
                 else
                 {
                     claim = true;
-                    claimAfterZeroLook = false;
+                    afterZeroLook = false;
                 }
             }
 
@@ -496,7 +497,7 @@ public sealed class WorkWorker
                 {
                     // A lane freed meanwhile takes the item itself.
                     claim = true;
-                    claimAfterZeroLook = false;
+                    afterZeroLook = false;
                 }
                 else
                 {
@@ -508,13 +509,17 @@ public sealed class WorkWorker
 
     // Claims for the free lanes and starts an attempt of each claim. Returns whether a look follows: after a claim that
     // took fewer than it asked for. A claim that filled them and found more claimable work hands the signal on (W16).
-    private async Task<bool> ClaimAsync(WorkLanes lanes, bool afterZeroLook, CancellationToken stopToken)
+    // Returns too whether that look follows a claim that took nothing at once after a look that returned zero (W7).
+    private async Task<(bool Look, bool AfterEmptyClaim)> ClaimAsync(
+        WorkLanes lanes,
+        bool afterZeroLook,
+        CancellationToken stopToken)
     {
         int count = lanes.Free;
 
         if (count == 0)
         {
-            return false;
+            return (false, false);
         }
 
         DateTimeOffset sentAt = Client.TimeProvider.GetUtcNow();
@@ -526,7 +531,6 @@ public sealed class WorkWorker
         }
 
         _moreClaimable = claimed.MoreClaimable;
-        _emptyClaimAfterZeroLook = claimed.Claims.Count == 0 && afterZeroLook;
 
         // The claim took what was claimable when it was sent, and reported more when there was more.
         if (_claimableAt <= sentAt)
@@ -536,7 +540,7 @@ public sealed class WorkWorker
 
         if (claimed.Claims.Count < count)
         {
-            return true;
+            return (true, afterZeroLook && claimed.Claims.Count == 0);
         }
 
         if (claimed.MoreClaimable)
@@ -544,12 +548,13 @@ public sealed class WorkWorker
             await HandOnAsync(stopToken).ConfigureAwait(false);
         }
 
-        return false;
+        return (false, false);
     }
 
-    // Asks the database when the queue next has an item to claim. Until S12 deletes expired items, the worker leaves the
-    // next expiry out.
-    private async Task LookAsync(CancellationToken stopToken)
+    // Asks the database when the queue next has an item to claim; afterEmptyClaim says whether the look follows a claim
+    // that took nothing at once after a look that returned zero (W7). Until S12 deletes expired items, the worker leaves
+    // the next expiry out.
+    private async Task LookAsync(bool afterEmptyClaim, CancellationToken stopToken)
     {
         WorkNextDue next = await Client.Store.GetNextDueAsync(Queue, stopToken).ConfigureAwait(false);
 
@@ -560,8 +565,7 @@ public sealed class WorkWorker
         _lookedAt = now;
         _claimableAt = next.UntilClaimable is { } untilClaimable ? now + untilClaimable : null;
         _lookReturnedZero = next.UntilClaimable == TimeSpan.Zero;
-        _afterEmptyClaim = _emptyClaimAfterZeroLook;
-        _emptyClaimAfterZeroLook = false;
+        _afterEmptyClaim = afterEmptyClaim;
     }
 
     // Sets the queue's key, so that another member of the group takes claimable work this worker does not (W16). A
