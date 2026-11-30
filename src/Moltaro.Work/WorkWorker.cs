@@ -56,11 +56,6 @@ public sealed class WorkWorker
     // before the first look. A round that a heartbeat or an attempt's end ends does not move it.
     private DateTimeOffset _lookedAt;
 
-    // How the wait that began the current run of passes ended: the kind of its deadline, or null at a signal or an
-    // attempt's end. The Claimable deadline of a look that returned zero, reached at once, keeps it, so that a claim after
-    // a look at the idle bound counts as one at the idle bound, as S12 counts the items claimed at the idle bound.
-    private WaitDeadlineEnum? _waitEndedAt;
-
     /// <summary>
     /// Creates a worker of a queue, with its options validated and copied. It starts nothing: <see cref="RunAsync"/>
     /// runs it.
@@ -450,8 +445,6 @@ public sealed class WorkWorker
                     _passNotBefore = Client.TimeProvider.GetUtcNow() + FailureDelay;
                 }
 
-                _waitEndedAt = null;
-
                 // The freed lane takes what the write made claimable (W16).
                 if (_moreClaimable)
                 {
@@ -481,21 +474,14 @@ public sealed class WorkWorker
                     {
                         claimAfterZeroLook = !claim && _lookReturnedZero;
                         claim = true;
-
-                        if (!claimAfterZeroLook)
-                        {
-                            _waitEndedAt = WaitDeadlineEnum.Claimable;
-                        }
                     }
                     else
                     {
-                        _waitEndedAt = WaitDeadlineEnum.IdleBound;
                         look = true;
                     }
                 }
                 else
                 {
-                    _waitEndedAt = null;
                     claim = true;
                     claimAfterZeroLook = false;
                 }
@@ -504,7 +490,6 @@ public sealed class WorkWorker
             // A timer of more than the longest of TimeProvider ends early, before the deadline.
             if (handOn is { IsCompletedSuccessfully: true } && Client.TimeProvider.GetUtcNow() >= deadline!.Value.At)
             {
-                _waitEndedAt = WaitDeadlineEnum.HandOn;
                 _claimableAt = null;
 
                 if (lanes.Free > 0)
