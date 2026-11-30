@@ -727,8 +727,8 @@ public sealed class WorkWorker
         WorkAttemptEndedEventArgs attempt = ended.Result;
         KeyValuePair<string, object?> tag = WorkMetrics.Tag(Queue);
 
-        // Before the raise: the measurement, so that a collector has it once the attempt was reported, and the now of a
-        // retry's write, so that a slow subscriber does not move its deadline.
+        // Before the raise: the measurement, so that a collector has it once the attempt was reported, and before both
+        // the now of a retry's write, so that neither a slow collector nor a slow subscriber moves its deadline.
         switch (attempt.Outcome)
         {
             case WorkAttemptOutcomeEnum.Completed:
@@ -737,10 +737,10 @@ public sealed class WorkWorker
                 break;
 
             case WorkAttemptOutcomeEnum.Retried:
-                WorkMetrics.Retries.Add(1, tag);
-                _endedSincePass = true;
                 TimeSpan delay = AttemptPolicy.GetRetryDelay(attempt.Item.Attempt, Queue.RetryDelay, Queue.MaxRetryDelay);
                 _wait = _wait.Retried(Client.TimeProvider.GetUtcNow() + delay);
+                WorkMetrics.Retries.Add(1, tag);
+                _endedSincePass = true;
                 break;
 
             case WorkAttemptOutcomeEnum.Dead:
