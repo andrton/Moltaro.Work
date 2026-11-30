@@ -12,10 +12,6 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // active item, also one enqueued at the same moment.
 public abstract class ShapesConformance
 {
-    // How long a case waits for an event that a right store brings at once: an operation that must not wait for a lock
-    // of another transaction, or one that must reach such a lock, fails the case instead of holding it.
-    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(10);
-
     private readonly ConformanceDatabase _database;
 
     protected ShapesConformance(ConformanceDatabase database)
@@ -118,7 +114,7 @@ public abstract class ShapesConformance
             Assert.Equal(WorkEnqueueStatusEnum.Added, first.Status);
 
             second = store.EnqueueAsync(secondTransaction, queue, "mail-7", null, "{}", null, cancellationToken);
-            await WaitUntilBlockedAsync(connection, cancellationToken);
+            await _database.WaitUntilBlockedAsync(connection, cancellationToken);
             Assert.False(second.IsCompleted);
 
             if (commit)
@@ -163,7 +159,7 @@ public abstract class ShapesConformance
             {
                 heartbeat = await store
                     .HeartbeatAsync([claim], ConformanceDatabase.Lease, cancellationToken)
-                    .WaitAsync(Deadline, cancellationToken);
+                    .WaitAsync(ConformanceDatabase.Deadline, cancellationToken);
             }
             finally
             {
@@ -232,7 +228,7 @@ public abstract class ShapesConformance
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(shape);
         IWorkStore store = _database.CreateStore();
-        WorkEnqueueResult dead = await EnqueueDeadAsync(store, queue, "import-7", cancellationToken);
+        WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "import-7", cancellationToken);
 
         WorkEnqueueResult next = await EnqueueCommittedAsync(store, queue, "import-7", "{}", cancellationToken);
 
@@ -248,7 +244,7 @@ public abstract class ShapesConformance
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run);
         IWorkStore store = _database.CreateStore();
-        WorkEnqueueResult dead = await EnqueueDeadAsync(store, queue, "import-7", cancellationToken);
+        WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "import-7", cancellationToken);
         WorkEnqueueResult active = await EnqueueCommittedAsync(store, queue, "import-7", "{}", cancellationToken);
 
         Assert.Equal(WorkRequeueStatusEnum.KeyActive, await store.RequeueAsync(queue, dead.ItemId, cancellationToken));
@@ -271,7 +267,7 @@ public abstract class ShapesConformance
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run);
         IWorkStore store = _database.CreateStore();
-        WorkEnqueueResult dead = await EnqueueDeadAsync(store, queue, "import-7", cancellationToken);
+        WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "import-7", cancellationToken);
         Task<WorkRequeueStatusEnum> requeue;
 
         await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
@@ -281,7 +277,7 @@ public abstract class ShapesConformance
             Assert.Equal(WorkEnqueueStatusEnum.Added, added.Status);
 
             requeue = store.RequeueAsync(queue, dead.ItemId, cancellationToken);
-            await WaitUntilBlockedAsync(connection, cancellationToken);
+            await _database.WaitUntilBlockedAsync(connection, cancellationToken);
             Assert.False(requeue.IsCompleted);
 
             if (commit)
@@ -300,20 +296,6 @@ public abstract class ShapesConformance
         WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.Equal(!commit, claim.Item.Id == dead.ItemId);
         Assert.Equal(1, claim.Item.Attempt);
-    }
-
-    // An item of the key, claimed and given up: it is dead.
-    private async Task<WorkEnqueueResult> EnqueueDeadAsync(
-        IWorkStore store,
-        WorkQueue queue,
-        string key,
-        CancellationToken cancellationToken)
-    {
-        WorkEnqueueResult enqueued = await EnqueueCommittedAsync(store, queue, key, "{}", cancellationToken);
-        WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
-        Assert.True(await store.GiveUpAsync(claim, "The file is gone.", cancellationToken));
-
-        return enqueued;
     }
 
     // Enqueues a log or run item in a transaction of its own and commits it.
@@ -361,14 +343,5 @@ public abstract class ShapesConformance
             reader.IsDBNull(3) ? null : reader.GetDateTime(3),
             reader.IsDBNull(4) ? null : reader.GetDateTime(4),
             reader.IsDBNull(5) ? null : reader.GetString(5));
-    }
-
-    // Waits until a session waits for a lock of blocker's transaction, at most Deadline.
-    private async Task WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken)
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(Deadline);
-
-        await _database.WaitUntilBlockedAsync(blocker, deadline.Token);
     }
 }

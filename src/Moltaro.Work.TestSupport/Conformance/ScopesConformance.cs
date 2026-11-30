@@ -7,20 +7,18 @@ using Moltaro.Work.TestSupport.Doubles;
 namespace Moltaro.Work.TestSupport.Conformance;
 
 // Scopes (rule 10 of concept section 3, D9, W3, W7, W16, Q2): in a scoped queue no item is claimed while another item of
-// its scope is held, also under concurrent claimers, which never fail with a deadlock; a claim takes at most one item per
+// its scope is held, also under concurrent claimers, which never fail with a deadlock, and a claim that races another
+// transaction for a free scope leaves its item out only if that transaction committed; a claim takes at most one item per
 // scope, leaves out the waiting items of a held scope and the repeated items of a free one before it counts, and reports
 // more claimable work only of a free scope; items without a scope are not serialized; an item keeps the scope of the
 // enqueue that added it; a scope row exists exactly while an item of its scope is held and names that item; and the next
 // claimable time leaves out a waiting item whose scope is held, so that a worker starts an item of another scope at its
 // due time, sends no statement for an item behind a held scope, and starts the next item of a scope once its hold ended.
 //
-// The scope rows are read with the same SQL in every provider, as an application reads the tables (PQ4).
+// The scope rows are read with the same SQL in every provider, as an application reads the tables (PQ4); the race
+// inserts its row with the same SQL as well.
 public abstract class ScopesConformance
 {
-    // The longest a case waits for what a right worker does at once, so that a wrong one fails the case instead of
-    // holding the run.
-    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(30);
-
     // The lease of a claim that holds a scope while a case moves the database's clock: no move of a case ends it, so the
     // claim keeps its item and its scope.
     private static readonly TimeSpan LongLease = TimeSpan.FromHours(1);
@@ -317,6 +315,49 @@ public abstract class ScopesConformance
         Assert.True(claimed.MoreClaimable);
     }
 
+    // Two claims that race for one free scope. The open transaction inserts the scope's row, as a claim does that found
+    // the scope free first and has not committed yet. The claim under test found the scope free as well, because its
+    // statement does not see that row: its insert of the row waits for that transaction, then leaves its item of the
+    // scope out if the transaction committed, with no unique violation, and takes it if the transaction rolled back. The
+    // item of the other scope is taken either way.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_claim_whose_scope_row_another_transaction_inserts_first_waits_for_it_and_leaves_its_item_out_only_if_it_committed(bool commit)
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+
+        WorkClaimResult claimed = await ClaimBehindAnOpenScopeRowAsync(10, commit, TestContext.Current.CancellationToken);
+
+        string[] expected = commit ? ["invoice-2"] : ["invoice-1", "invoice-2"];
+        Assert.Equal(expected, claimed.Claims.Select(claim => claim.Item.Key).Order());
+        Assert.False(claimed.MoreClaimable);
+    }
+
+    // A claim of one takes the contested item and reads the other scope's item beyond it. Lost to the other transaction,
+    // the contested item is left out, and the claim, which took fewer than it asked for, reports no more claimable work,
+    // although it read an item beyond its count.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_claim_of_one_that_loses_the_race_for_its_scope_takes_nothing_and_reports_no_more_claimable(bool commit)
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+
+        WorkClaimResult claimed = await ClaimBehindAnOpenScopeRowAsync(1, commit, TestContext.Current.CancellationToken);
+
+        if (commit)
+        {
+            Assert.Empty(claimed.Claims);
+            Assert.False(claimed.MoreClaimable);
+        }
+        else
+        {
+            Assert.Equal("invoice-1", Assert.Single(claimed.Claims).Item.Key);
+            Assert.True(claimed.MoreClaimable);
+        }
+    }
+
     // The claim inserts the scope row, which names the item it took. The write ends the hold and deletes the row, so the
     // next claim takes the scope's other item, which was due before a retried or released item is again, and inserts its
     // row. The completion of a log item deletes it and that of a run finishes it, each with a statement of its own.
@@ -338,7 +379,7 @@ public abstract class ScopesConformance
         WorkClaim first = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.Equal([("customer-7", first.Item.Id)], await ReadScopeRowsAsync(queue, cancellationToken));
 
-        Assert.True(await WriteAsync(store, first, write, cancellationToken));
+        Assert.True(await ConformanceDatabase.WriteAsync(store, first, write, cancellationToken));
 
         Assert.Empty(await ReadScopeRowsAsync(queue, cancellationToken));
         WorkClaim next = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
@@ -409,7 +450,7 @@ public abstract class ScopesConformance
         await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
         WorkClaim current = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
-        Assert.False(await WriteAsync(store, reclaimed, write, cancellationToken));
+        Assert.False(await ConformanceDatabase.WriteAsync(store, reclaimed, write, cancellationToken));
 
         Assert.Equal([("customer-7", current.Item.Id)], await ReadScopeRowsAsync(queue, cancellationToken));
         Assert.Empty((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
@@ -431,7 +472,7 @@ public abstract class ScopesConformance
 
         Assert.Null((await store.GetNextDueAsync(queue, cancellationToken)).UntilClaimable);
 
-        await EnqueueCommittedAsync(store, queue, "invoice-other", "customer-8", TimeSpan.FromSeconds(30), cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-other", "customer-8", TimeSpan.FromSeconds(30), cancellationToken);
         TimeSpan? untilClaimable = (await store.GetNextDueAsync(queue, cancellationToken)).UntilClaimable;
         Assert.InRange(untilClaimable!.Value, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(30));
 
@@ -450,7 +491,7 @@ public abstract class ScopesConformance
         WorkQueue scoped = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         var unscoped = new WorkQueue(scoped.Name, WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
-        await EnqueueCommittedAsync(store, scoped, "invoice-7", "customer-7", TimeSpan.FromSeconds(30), cancellationToken);
+        await _database.EnqueueCommittedAsync(store, scoped, "invoice-7", "customer-7", TimeSpan.FromSeconds(30), cancellationToken);
 
         TimeSpan? untilClaimable = (await store.GetNextDueAsync(unscoped, cancellationToken)).UntilClaimable;
         Assert.InRange(untilClaimable!.Value, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(30));
@@ -511,13 +552,13 @@ public abstract class ScopesConformance
     public async Task An_item_of_another_scope_that_falls_due_while_a_held_scopes_item_waits_starts_at_its_due_time()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
         await HoldScopeAsync(store, queue, "customer-7", cancellationToken);
         await _database.EnqueueCommittedAsync(store, queue, "invoice-behind", "customer-7", cancellationToken);
-        await EnqueueCommittedAsync(store, queue, "invoice-other", "customer-8", TimeSpan.FromSeconds(30), cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-other", "customer-8", TimeSpan.FromSeconds(30), cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -551,7 +592,7 @@ public abstract class ScopesConformance
     public async Task After_a_completion_the_next_item_of_the_scope_starts_without_waiting_for_an_idle_bound()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -583,7 +624,7 @@ public abstract class ScopesConformance
     public async Task An_item_waiting_behind_a_held_scope_costs_no_statement()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -621,7 +662,7 @@ public abstract class ScopesConformance
     public async Task A_completion_during_a_stop_hands_the_next_item_of_its_scope_on_to_another_worker()
     {
         Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
-        using CancellationTokenSource deadline = StartDeadline();
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -712,21 +753,21 @@ public abstract class ScopesConformance
         IWorkStore store = _database.CreateStore(statements);
         var claimPerItem = new List<double>();
 
-        double complete = await CountPerItemAsync(
+        double complete = await ConformanceDatabase.CountPerItemAsync(
             statements,
-            await ClaimBatchAsync(statements, claimPerItem, store, queue, batch, cancellationToken),
+            await ClaimScopedBatchAsync(statements, claimPerItem, store, queue, batch, cancellationToken),
             claim => store.CompleteAsync(claim, cancellationToken));
-        double retry = await CountPerItemAsync(
+        double retry = await ConformanceDatabase.CountPerItemAsync(
             statements,
-            await ClaimBatchAsync(statements, claimPerItem, store, queue, batch, cancellationToken),
+            await ClaimScopedBatchAsync(statements, claimPerItem, store, queue, batch, cancellationToken),
             claim => store.RetryAsync(claim, TimeSpan.FromSeconds(10), "The import was locked.", cancellationToken));
-        double release = await CountPerItemAsync(
+        double release = await ConformanceDatabase.CountPerItemAsync(
             statements,
-            await ClaimBatchAsync(statements, claimPerItem, store, queue, batch, cancellationToken),
+            await ClaimScopedBatchAsync(statements, claimPerItem, store, queue, batch, cancellationToken),
             claim => store.ReleaseAsync(claim, cancellationToken));
-        double giveUp = await CountPerItemAsync(
+        double giveUp = await ConformanceDatabase.CountPerItemAsync(
             statements,
-            await ClaimBatchAsync(statements, claimPerItem, store, queue, batch, cancellationToken),
+            await ClaimScopedBatchAsync(statements, claimPerItem, store, queue, batch, cancellationToken),
             claim => store.GiveUpAsync(claim, "The file is gone.", cancellationToken));
 
         TestContext.Current.TestOutputHelper?.WriteLine(FormattableString.Invariant(
@@ -740,6 +781,54 @@ public abstract class ScopesConformance
         await _database.EnqueueCommittedAsync(store, queue, "invoice-held", scope, cancellationToken);
         WorkClaim held = Assert.Single((await _database.CreateStore().ClaimAsync(queue, 1, LongLease, cancellationToken)).Claims);
         Assert.Equal("invoice-held", held.Item.Key);
+    }
+
+    // invoice-1 of customer-7 is due first and invoice-2 of customer-8 after it. An open transaction inserts the row of
+    // customer-7; the claim of count starts, and once it waits for that row the transaction commits or rolls back.
+    private async Task<WorkClaimResult> ClaimBehindAnOpenScopeRowAsync(int count, bool commit, CancellationToken cancellationToken)
+    {
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
+        IWorkStore store = _database.CreateStore();
+        WorkEnqueueResult contested = await _database.EnqueueCommittedAsync(store, queue, "invoice-1", "customer-7", cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-2", "customer-8", cancellationToken);
+        Task<WorkClaimResult> claiming;
+
+        await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
+        {
+            await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+            await using (DbCommand insert = connection.CreateCommand())
+            {
+                insert.Transaction = transaction;
+                insert.CommandText = "INSERT INTO moltaro_work_scope (queue, scope, item_id) VALUES (@queue, 'customer-7', @item)";
+                DbParameter name = insert.CreateParameter();
+                name.ParameterName = "@queue";
+                name.Value = queue.Name;
+                insert.Parameters.Add(name);
+                DbParameter item = insert.CreateParameter();
+                item.ParameterName = "@item";
+                item.Value = contested.ItemId;
+                insert.Parameters.Add(item);
+                await insert.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            claiming = store.ClaimAsync(queue, count, ConformanceDatabase.Lease, cancellationToken);
+
+            await _database.WaitUntilBlockedAsync(connection, cancellationToken);
+
+            Assert.False(claiming.IsCompleted);
+
+            if (commit)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+            else
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
+        }
+
+        return await claiming;
     }
 
     // The scope rows of the queue, by scope: the scope and the id of the item each names.
@@ -764,25 +853,9 @@ public abstract class ScopesConformance
         return [.. rows.OrderBy(row => row.Scope, StringComparer.Ordinal)];
     }
 
-    // Enqueues an item with a scope and a delay in a transaction of its own and commits it, without a wake.
-    private async Task EnqueueCommittedAsync(
-        IWorkStore store,
-        WorkQueue queue,
-        string key,
-        string scope,
-        TimeSpan delay,
-        CancellationToken cancellationToken)
-    {
-        await using DbConnection connection = await _database.OpenConnectionAsync(cancellationToken);
-        await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
-
-        await store.EnqueueAsync(transaction, queue, key, scope, null, delay, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
-    }
-
     // Claims a batch, which takes the count it asks for, one item of each scope, and adds the statements it sent per item
     // to perItem.
-    private static async Task<IReadOnlyList<WorkClaim>> ClaimBatchAsync(
+    private static async Task<IReadOnlyList<WorkClaim>> ClaimScopedBatchAsync(
         StatementCount statements,
         List<double> perItem,
         IWorkStore store,
@@ -791,47 +864,11 @@ public abstract class ScopesConformance
         CancellationToken cancellationToken)
     {
         int before = statements.Value;
-        IReadOnlyList<WorkClaim> claims = (await store.ClaimAsync(queue, batch, ConformanceDatabase.Lease, cancellationToken)).Claims;
+        IReadOnlyList<WorkClaim> claims = await ConformanceDatabase.ClaimBatchAsync(store, queue, batch, cancellationToken);
 
-        Assert.Equal(batch, claims.Count);
         Assert.Equal(batch, claims.Select(claim => claim.Item.Scope).Distinct().Count());
         perItem.Add((double)(statements.Value - before) / batch);
 
         return claims;
-    }
-
-    // The statements that write sent per claim, each write accepted.
-    private static async Task<double> CountPerItemAsync(
-        StatementCount statements,
-        IReadOnlyList<WorkClaim> batch,
-        Func<WorkClaim, Task<bool>> write)
-    {
-        int before = statements.Value;
-
-        foreach (WorkClaim claim in batch)
-        {
-            Assert.True(await write(claim));
-        }
-
-        return (double)(statements.Value - before) / batch.Count;
-    }
-
-    private static Task<bool> WriteAsync(IWorkStore store, WorkClaim claim, string write, CancellationToken cancellationToken)
-    {
-        return write switch
-        {
-            "complete" => store.CompleteAsync(claim, cancellationToken),
-            "retry" => store.RetryAsync(claim, TimeSpan.FromSeconds(10), "The import was locked.", cancellationToken),
-            "give-up" => store.GiveUpAsync(claim, "The invoice is gone.", cancellationToken),
-            _ => store.ReleaseAsync(claim, cancellationToken),
-        };
-    }
-
-    private static CancellationTokenSource StartDeadline()
-    {
-        var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        deadline.CancelAfter(Deadline);
-
-        return deadline;
     }
 }

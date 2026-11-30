@@ -4,12 +4,18 @@ namespace Moltaro.Work.TestSupport.Conformance;
 
 // The real database of one run of a provider's conformance suite, derived once by each provider's test project. The run
 // creates the database, applies the provider's schema script and drops the database at the end. The tests share it,
-// each with queues of its own name, so that no test sees the items of another.
+// each with queues of its own name, so that no test sees the items of another. It also holds the steps that the cases of
+// several areas share.
 public abstract class ConformanceDatabase : IAsyncDisposable
 {
     // The lease of every claim of the suite, long enough that no lease ends while a test runs unless the test moves the
     // database's clock.
     public static readonly TimeSpan Lease = TimeSpan.FromSeconds(30);
+
+    // The longest a case waits for what a right store or worker does at once, so that a wrong one fails the case instead
+    // of holding the run: an operation that must not wait for a lock of another transaction, or one that must reach such
+    // a lock.
+    public static readonly TimeSpan Deadline = TimeSpan.FromSeconds(30);
 
     // Whether the provider's store is implemented beyond its checks. A shared case of the sprints that implement the
     // store on PostgreSQL first begins with Assert.SkipUnless(StoreImplemented, SkipReason.NotImplemented), so that it
@@ -38,9 +44,14 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     public abstract Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken);
 
     // Completes once a session waits for a lock that the transaction of blocker holds, so that a case knows that an
-    // operation it started has reached that lock before the case goes on. It observes the wait and never sleeps; the
-    // case's token bounds it.
-    public abstract Task WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken);
+    // operation it started has reached that lock before the case goes on, at most Deadline after its call.
+    public async Task WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(Deadline);
+
+        await WaitUntilBlockedCoreAsync(blocker, deadline.Token);
+    }
 
     // Moves the database's clock forward for one queue, so that a test never waits for a due time, a lease end or a
     // retention: one statement shifts every time of the queue's items back by "by".
@@ -52,13 +63,35 @@ public abstract class ConformanceDatabase : IAsyncDisposable
         return new WorkQueue("conformance-" + Guid.NewGuid().ToString("N"), shape, options);
     }
 
+    // A source of the token of a wait of the case: the case's token cancels it, and so does Deadline after its start.
+    // The case disposes it.
+    public static CancellationTokenSource StartDeadline()
+    {
+        var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(Deadline);
+
+        return deadline;
+    }
+
     // Enqueues an item in a transaction of its own and commits it, so that the item is waiting once this returns. A log
     // or run item carries the payload "{}", as every one carries a payload.
+    public Task<WorkEnqueueResult> EnqueueCommittedAsync(
+        IWorkStore store,
+        WorkQueue queue,
+        string key,
+        string? scope,
+        CancellationToken cancellationToken)
+    {
+        return EnqueueCommittedAsync(store, queue, key, scope, delay: null, cancellationToken);
+    }
+
+    // As above, due after delay, without a wake.
     public async Task<WorkEnqueueResult> EnqueueCommittedAsync(
         IWorkStore store,
         WorkQueue queue,
         string key,
         string? scope,
+        TimeSpan? delay,
         CancellationToken cancellationToken)
     {
         await using DbConnection connection = await OpenConnectionAsync(cancellationToken);
@@ -70,11 +103,88 @@ public abstract class ConformanceDatabase : IAsyncDisposable
             key,
             scope,
             payload: queue.Shape == WorkShapeEnum.Coalescing ? null : "{}",
-            delay: null,
+            delay,
             cancellationToken);
 
         await transaction.CommitAsync(cancellationToken);
 
         return result;
     }
+
+    // An item of the key, claimed and given up: it is dead. The queue has no other claimable item, so the claim takes it.
+    public async Task<WorkEnqueueResult> EnqueueDeadAsync(
+        IWorkStore store,
+        WorkQueue queue,
+        string key,
+        CancellationToken cancellationToken)
+    {
+        WorkEnqueueResult enqueued = await EnqueueCommittedAsync(store, queue, key, null, cancellationToken);
+        WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 1, Lease, cancellationToken)).Claims);
+        Assert.True(await store.GiveUpAsync(claim, "The item is gone.", cancellationToken));
+
+        return enqueued;
+    }
+
+    // Enqueues an item through the client in a transaction of its own, commits it and wakes the workers, as an
+    // application does.
+    public async Task<WorkEnqueueResult> CommitAndWakeAsync(
+        WorkClient client,
+        WorkQueue queue,
+        string key,
+        CancellationToken cancellationToken)
+    {
+        await using DbConnection connection = await OpenConnectionAsync(cancellationToken);
+        await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+        WorkTransaction work = client.Join(transaction);
+
+        WorkEnqueueResult enqueued = await work.EnqueueAsync(queue, key: key, cancellationToken: cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        await work.WakeAsync(cancellationToken);
+
+        return enqueued;
+    }
+
+    // Claims a batch, which takes the count it asks for.
+    public static async Task<IReadOnlyList<WorkClaim>> ClaimBatchAsync(
+        IWorkStore store,
+        WorkQueue queue,
+        int batch,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<WorkClaim> claims = (await store.ClaimAsync(queue, batch, Lease, cancellationToken)).Claims;
+        Assert.Equal(batch, claims.Count);
+
+        return claims;
+    }
+
+    // The statements that write sent per claim, each write accepted.
+    public static async Task<double> CountPerItemAsync(
+        StatementCount statements,
+        IReadOnlyList<WorkClaim> claims,
+        Func<WorkClaim, Task<bool>> write)
+    {
+        int before = statements.Value;
+
+        foreach (WorkClaim claim in claims)
+        {
+            Assert.True(await write(claim));
+        }
+
+        return (double)(statements.Value - before) / claims.Count;
+    }
+
+    // One of the writes that end a hold, by its name: "complete", "retry", "give-up" or "release".
+    public static Task<bool> WriteAsync(IWorkStore store, WorkClaim claim, string write, CancellationToken cancellationToken)
+    {
+        return write switch
+        {
+            "complete" => store.CompleteAsync(claim, cancellationToken),
+            "retry" => store.RetryAsync(claim, TimeSpan.FromSeconds(10), "The invoice was locked.", cancellationToken),
+            "give-up" => store.GiveUpAsync(claim, "The invoice is gone.", cancellationToken),
+            _ => store.ReleaseAsync(claim, cancellationToken),
+        };
+    }
+
+    // The provider's part of WaitUntilBlockedAsync: it observes the wait and never sleeps, and the token bounds it.
+    protected abstract Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken cancellationToken);
 }

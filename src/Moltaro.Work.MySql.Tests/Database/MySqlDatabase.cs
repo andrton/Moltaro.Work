@@ -90,7 +90,7 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
     }
 
     // S15 reads the sessions that wait for a lock of blocker's session from the server's own views.
-    public override Task WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken)
+    protected override Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken cancellationToken)
     {
         throw new NotSupportedException("Waiting until a session of MySQL is blocked is not implemented yet.");
     }

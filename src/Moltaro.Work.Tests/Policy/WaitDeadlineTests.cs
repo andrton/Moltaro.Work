@@ -8,7 +8,7 @@ namespace Moltaro.Work.Tests.Policy;
 // while no lane is free, until the claimable time, to hand the signal on, or the expiry, whichever comes first, however
 // far. A reached claimable time after a claim that found nothing behind a look that returned zero counts as none, and
 // a delete after one that took fewer than its batch waits until an idle bound after the look that followed it.
-public sealed class WaitPolicyTests
+public sealed class WaitDeadlineTests
 {
     private static readonly DateTimeOffset Now = new(2026, 11, 29, 12, 0, 0, TimeSpan.Zero);
 
@@ -17,8 +17,7 @@ public sealed class WaitPolicyTests
     [Fact]
     public void With_a_free_lane_and_nothing_claimable_the_worker_waits_its_idle_bound()
     {
-        WaitDeadline? deadline = WaitPolicy.GetDeadline(
-            Now, claimableAt: null, expiredAt: null, IdleBound, laneFree: true, afterEmptyClaim: false, deleteNotBefore: null);
+        WaitDeadline? deadline = new WaitState(Now).GetDeadline(IdleBound, laneFree: true);
 
         Assert.Equal(new WaitDeadline(Now + IdleBound, WaitDeadlineEnum.IdleBound), deadline);
     }
@@ -28,8 +27,7 @@ public sealed class WaitPolicyTests
     {
         DateTimeOffset claimableAt = Now + IdleBound;
 
-        WaitDeadline? deadline = WaitPolicy.GetDeadline(
-            Now, claimableAt, expiredAt: null, IdleBound, laneFree: true, afterEmptyClaim: false, deleteNotBefore: null);
+        WaitDeadline? deadline = new WaitState(Now, ClaimableAt: claimableAt).GetDeadline(IdleBound, laneFree: true);
 
         Assert.Equal(new WaitDeadline(claimableAt, WaitDeadlineEnum.Claimable), deadline);
     }
@@ -39,8 +37,7 @@ public sealed class WaitPolicyTests
     {
         DateTimeOffset claimableAt = Now + IdleBound + TimeSpan.FromTicks(1);
 
-        WaitDeadline? deadline = WaitPolicy.GetDeadline(
-            Now, claimableAt, expiredAt: null, IdleBound, laneFree: true, afterEmptyClaim: false, deleteNotBefore: null);
+        WaitDeadline? deadline = new WaitState(Now, ClaimableAt: claimableAt).GetDeadline(IdleBound, laneFree: true);
 
         Assert.Equal(new WaitDeadline(Now + IdleBound, WaitDeadlineEnum.IdleBound), deadline);
     }
@@ -49,8 +46,7 @@ public sealed class WaitPolicyTests
     [Fact]
     public void With_a_free_lane_a_reached_claimable_time_is_a_deadline_that_has_come()
     {
-        WaitDeadline? deadline = WaitPolicy.GetDeadline(
-            Now, claimableAt: Now, expiredAt: null, IdleBound, laneFree: true, afterEmptyClaim: false, deleteNotBefore: null);
+        WaitDeadline? deadline = new WaitState(Now, ClaimableAt: Now).GetDeadline(IdleBound, laneFree: true);
 
         Assert.Equal(new WaitDeadline(Now, WaitDeadlineEnum.Claimable), deadline);
     }
@@ -59,8 +55,8 @@ public sealed class WaitPolicyTests
     [Fact]
     public void After_an_empty_claim_behind_a_look_that_returned_zero_a_reached_claimable_time_counts_as_none()
     {
-        WaitDeadline? deadline = WaitPolicy.GetDeadline(
-            Now, claimableAt: Now, expiredAt: null, IdleBound, laneFree: true, afterEmptyClaim: true, deleteNotBefore: null);
+        WaitDeadline? deadline = new WaitState(Now, ClaimableAt: Now, AfterEmptyClaim: true)
+            .GetDeadline(IdleBound, laneFree: true);
 
         Assert.Equal(new WaitDeadline(Now + IdleBound, WaitDeadlineEnum.IdleBound), deadline);
     }
@@ -71,8 +67,8 @@ public sealed class WaitPolicyTests
     {
         DateTimeOffset claimableAt = Now + TimeSpan.FromSeconds(30);
 
-        WaitDeadline? deadline = WaitPolicy.GetDeadline(
-            Now, claimableAt, expiredAt: null, IdleBound, laneFree: true, afterEmptyClaim: true, deleteNotBefore: null);
+        WaitDeadline? deadline = new WaitState(Now, ClaimableAt: claimableAt, AfterEmptyClaim: true)
+            .GetDeadline(IdleBound, laneFree: true);
 
         Assert.Equal(new WaitDeadline(claimableAt, WaitDeadlineEnum.Claimable), deadline);
     }
@@ -83,8 +79,7 @@ public sealed class WaitPolicyTests
     {
         DateTimeOffset claimableAt = Now + (IdleBound * 10);
 
-        WaitDeadline? deadline = WaitPolicy.GetDeadline(
-            Now, claimableAt, expiredAt: null, IdleBound, laneFree: false, afterEmptyClaim: false, deleteNotBefore: null);
+        WaitDeadline? deadline = new WaitState(Now, ClaimableAt: claimableAt).GetDeadline(IdleBound, laneFree: false);
 
         Assert.Equal(new WaitDeadline(claimableAt, WaitDeadlineEnum.HandOn), deadline);
     }
@@ -94,8 +89,7 @@ public sealed class WaitPolicyTests
     {
         DateTimeOffset claimableAt = Now - TimeSpan.FromSeconds(1);
 
-        WaitDeadline? deadline = WaitPolicy.GetDeadline(
-            Now, claimableAt, expiredAt: null, IdleBound, laneFree: false, afterEmptyClaim: false, deleteNotBefore: null);
+        WaitDeadline? deadline = new WaitState(Now, ClaimableAt: claimableAt).GetDeadline(IdleBound, laneFree: false);
 
         Assert.Equal(new WaitDeadline(claimableAt, WaitDeadlineEnum.HandOn), deadline);
     }
@@ -103,8 +97,7 @@ public sealed class WaitPolicyTests
     [Fact]
     public void Without_a_free_lane_and_nothing_claimable_the_worker_has_no_deadline()
     {
-        WaitDeadline? deadline = WaitPolicy.GetDeadline(
-            Now, claimableAt: null, expiredAt: null, IdleBound, laneFree: false, afterEmptyClaim: false, deleteNotBefore: null);
+        WaitDeadline? deadline = new WaitState(Now).GetDeadline(IdleBound, laneFree: false);
 
         Assert.Null(deadline);
     }
@@ -115,8 +108,8 @@ public sealed class WaitPolicyTests
     {
         DateTimeOffset expiredAt = Now + TimeSpan.FromSeconds(10);
 
-        WaitDeadline? deadline = WaitPolicy.GetDeadline(
-            Now, expiredAt + TimeSpan.FromSeconds(10), expiredAt, IdleBound, laneFree: true, afterEmptyClaim: false, deleteNotBefore: null);
+        WaitDeadline? deadline = new WaitState(Now, ClaimableAt: expiredAt + TimeSpan.FromSeconds(10), ExpiredAt: expiredAt)
+            .GetDeadline(IdleBound, laneFree: true);
 
         Assert.Equal(new WaitDeadline(expiredAt, WaitDeadlineEnum.Expired), deadline);
     }
@@ -125,8 +118,8 @@ public sealed class WaitPolicyTests
     [Fact]
     public void With_a_free_lane_the_claimable_time_wins_a_tie_with_the_expiry()
     {
-        WaitDeadline? deadline = WaitPolicy.GetDeadline(
-            Now, claimableAt: Now, expiredAt: Now, IdleBound, laneFree: true, afterEmptyClaim: false, deleteNotBefore: null);
+        WaitDeadline? deadline = new WaitState(Now, ClaimableAt: Now, ExpiredAt: Now)
+            .GetDeadline(IdleBound, laneFree: true);
 
         Assert.Equal(new WaitDeadline(Now, WaitDeadlineEnum.Claimable), deadline);
     }
@@ -136,8 +129,7 @@ public sealed class WaitPolicyTests
     {
         DateTimeOffset expiredAt = Now + IdleBound + TimeSpan.FromTicks(1);
 
-        WaitDeadline? deadline = WaitPolicy.GetDeadline(
-            Now, claimableAt: null, expiredAt, IdleBound, laneFree: true, afterEmptyClaim: false, deleteNotBefore: null);
+        WaitDeadline? deadline = new WaitState(Now, ExpiredAt: expiredAt).GetDeadline(IdleBound, laneFree: true);
 
         Assert.Equal(new WaitDeadline(Now + IdleBound, WaitDeadlineEnum.IdleBound), deadline);
     }
@@ -148,8 +140,8 @@ public sealed class WaitPolicyTests
     {
         DateTimeOffset expiredAt = Now + (IdleBound * 10);
 
-        WaitDeadline? deadline = WaitPolicy.GetDeadline(
-            Now, expiredAt + TimeSpan.FromTicks(1), expiredAt, IdleBound, laneFree: false, afterEmptyClaim: false, deleteNotBefore: null);
+        WaitDeadline? deadline = new WaitState(Now, ClaimableAt: expiredAt + TimeSpan.FromTicks(1), ExpiredAt: expiredAt)
+            .GetDeadline(IdleBound, laneFree: false);
 
         Assert.Equal(new WaitDeadline(expiredAt, WaitDeadlineEnum.Expired), deadline);
     }
@@ -157,8 +149,8 @@ public sealed class WaitPolicyTests
     [Fact]
     public void Without_a_free_lane_the_hand_on_wins_a_tie_with_the_expiry()
     {
-        WaitDeadline? deadline = WaitPolicy.GetDeadline(
-            Now, claimableAt: Now, expiredAt: Now, IdleBound, laneFree: false, afterEmptyClaim: false, deleteNotBefore: null);
+        WaitDeadline? deadline = new WaitState(Now, ClaimableAt: Now, ExpiredAt: Now)
+            .GetDeadline(IdleBound, laneFree: false);
 
         Assert.Equal(new WaitDeadline(Now, WaitDeadlineEnum.HandOn), deadline);
     }
@@ -170,8 +162,8 @@ public sealed class WaitPolicyTests
     {
         DateTimeOffset deleteNotBefore = Now + TimeSpan.FromSeconds(20);
 
-        WaitDeadline? deadline = WaitPolicy.GetDeadline(
-            Now, claimableAt: null, expiredAt: Now, IdleBound, laneFree: true, afterEmptyClaim: false, deleteNotBefore);
+        WaitDeadline? deadline = new WaitState(Now, ExpiredAt: Now, DeleteNotBefore: deleteNotBefore)
+            .GetDeadline(IdleBound, laneFree: true);
 
         Assert.Equal(new WaitDeadline(deleteNotBefore, WaitDeadlineEnum.Expired), deadline);
     }
@@ -181,8 +173,8 @@ public sealed class WaitPolicyTests
     [Fact]
     public void With_a_free_lane_a_delete_not_due_before_the_idle_bound_waits_for_the_look_at_the_idle_bound()
     {
-        WaitDeadline? deadline = WaitPolicy.GetDeadline(
-            Now, claimableAt: null, expiredAt: Now, IdleBound, laneFree: true, afterEmptyClaim: false, Now + IdleBound);
+        WaitDeadline? deadline = new WaitState(Now, ExpiredAt: Now, DeleteNotBefore: Now + IdleBound)
+            .GetDeadline(IdleBound, laneFree: true);
 
         Assert.Equal(new WaitDeadline(Now + IdleBound, WaitDeadlineEnum.IdleBound), deadline);
     }
@@ -195,10 +187,10 @@ public sealed class WaitPolicyTests
         DateTimeOffset deleteNotBefore = Now + IdleBound;
         DateTimeOffset claimableAt = Now + TimeSpan.FromSeconds(30);
 
-        WaitDeadline? expiredOnly = WaitPolicy.GetDeadline(
-            Now, claimableAt: null, expiredAt: Now, IdleBound, laneFree: false, afterEmptyClaim: false, deleteNotBefore);
-        WaitDeadline? withClaimable = WaitPolicy.GetDeadline(
-            Now, claimableAt, expiredAt: Now, IdleBound, laneFree: false, afterEmptyClaim: false, deleteNotBefore);
+        WaitDeadline? expiredOnly = new WaitState(Now, ExpiredAt: Now, DeleteNotBefore: deleteNotBefore)
+            .GetDeadline(IdleBound, laneFree: false);
+        WaitDeadline? withClaimable = new WaitState(Now, ClaimableAt: claimableAt, ExpiredAt: Now, DeleteNotBefore: deleteNotBefore)
+            .GetDeadline(IdleBound, laneFree: false);
 
         Assert.Equal(new WaitDeadline(deleteNotBefore, WaitDeadlineEnum.Expired), expiredOnly);
         Assert.Equal(new WaitDeadline(claimableAt, WaitDeadlineEnum.HandOn), withClaimable);
@@ -210,8 +202,8 @@ public sealed class WaitPolicyTests
     {
         DateTimeOffset expiredAt = Now + TimeSpan.FromSeconds(30);
 
-        WaitDeadline? deadline = WaitPolicy.GetDeadline(
-            Now, claimableAt: null, expiredAt, IdleBound, laneFree: true, afterEmptyClaim: false, Now + TimeSpan.FromSeconds(10));
+        WaitDeadline? deadline = new WaitState(Now, ExpiredAt: expiredAt, DeleteNotBefore: Now + TimeSpan.FromSeconds(10))
+            .GetDeadline(IdleBound, laneFree: true);
 
         Assert.Equal(new WaitDeadline(expiredAt, WaitDeadlineEnum.Expired), deadline);
     }

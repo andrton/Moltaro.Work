@@ -105,12 +105,30 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     /// <inheritdoc/>
     public Task CheckDatabaseAsync(CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested)
-        {
-            return Task.FromCanceled(cancellationToken);
-        }
+        // The database's encoding first, which a store cannot change, then the schema's version. Its operation returns
+        // the version it checked, because InOwnTransactionAsync takes a result.
+        return InOwnTransactionAsync(
+            async (connection, transaction) =>
+            {
+                await using (var read = new NpgsqlCommand("SELECT current_setting('server_encoding')", connection, transaction))
+                {
+                    string encoding = (string)(await read.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
 
-        return CheckEncodingAndVersionAsync(cancellationToken);
+                    if (encoding != "UTF8")
+                    {
+                        throw new InvalidOperationException(
+                            $"The database's encoding is {encoding}, and the PostgreSQL store needs UTF8.");
+                    }
+                }
+
+                int? version = await ReadSchemaVersionAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
+
+                CheckSchemaVersion(version);
+
+                return version;
+            },
+            commitWithoutToken: false,
+            cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -157,12 +175,36 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested)
-        {
-            return Task.FromCanceled<WorkClaimResult>(cancellationToken);
-        }
+        return InOwnTransactionAsync(
+            async (connection, transaction) =>
+            {
+                await using var claim = new NpgsqlCommand(queue.Scoped ? ClaimScopedSql : ClaimSql, connection, transaction);
+                claim.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
+                claim.Parameters.Add(new NpgsqlParameter<int>("count", count));
+                claim.Parameters.Add(new NpgsqlParameter<long>("lease", ToMicroseconds(lease)));
 
-        return ClaimItemsAsync(queue.Scoped ? ClaimScopedSql : ClaimSql, queue, count, lease, cancellationToken);
+                await using NpgsqlDataReader reader = await claim.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                var claims = new List<WorkClaim>(count);
+                bool moreClaimable = false;
+
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    var item = new WorkItem(
+                        queue,
+                        id: reader.GetInt64(0),
+                        key: reader.IsDBNull(1) ? null : reader.GetString(1),
+                        scope: reader.IsDBNull(2) ? null : reader.GetString(2),
+                        payload: reader.IsDBNull(3) ? null : reader.GetString(3),
+                        attempt: reader.GetInt32(4));
+
+                    claims.Add(new WorkClaim(item, fence: reader.GetInt64(5)));
+                    moreClaimable = reader.GetBoolean(6);
+                }
+
+                return new WorkClaimResult(claims, moreClaimable);
+            },
+            commitWithoutToken: false,
+            cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -171,22 +213,45 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested)
-        {
-            return Task.FromCanceled<WorkHeartbeatResult>(cancellationToken);
-        }
+        return InOwnTransactionAsync(
+            async (connection, transaction) =>
+            {
+                long[] ids = claims.Select(claim => claim.Item.Id).ToArray();
+                long[] fences = claims.Select(claim => claim.Fence).ToArray();
 
-        return RenewLeasesAsync(claims, lease, cancellationToken);
+                await using var heartbeat = new NpgsqlCommand(HeartbeatSql, connection, transaction);
+                heartbeat.Parameters.Add(new NpgsqlParameter<long[]>("ids", ids));
+                heartbeat.Parameters.Add(new NpgsqlParameter<long[]>("fences", fences));
+                heartbeat.Parameters.Add(new NpgsqlParameter<long>("lease", ToMicroseconds(lease)));
+
+                await using NpgsqlDataReader reader = await heartbeat.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                var renewed = new List<WorkClaim>();
+                var refused = new List<WorkClaim>();
+
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    // WITH ORDINALITY counts from 1.
+                    WorkClaim claim = claims[(int)reader.GetInt64(0) - 1];
+
+                    if (reader.GetBoolean(1))
+                    {
+                        renewed.Add(claim);
+                    }
+                    else
+                    {
+                        refused.Add(claim);
+                    }
+                }
+
+                return new WorkHeartbeatResult(renewed, refused);
+            },
+            commitWithoutToken: false,
+            cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<bool> CompleteAsync(WorkClaim claim, CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested)
-        {
-            return Task.FromCanceled<bool>(cancellationToken);
-        }
-
         return claim.Item.Queue.Shape switch
         {
             WorkShapeEnum.Coalescing => CompleteCoalescingAsync(claim, cancellationToken),
@@ -198,11 +263,6 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     /// <inheritdoc/>
     public Task<bool> RetryAsync(WorkClaim claim, TimeSpan delay, string reason, CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested)
-        {
-            return Task.FromCanceled<bool>(cancellationToken);
-        }
-
         NpgsqlParameter[] parameters =
         [
             new NpgsqlParameter<long>("delay", ToMicroseconds(delay)),
@@ -215,11 +275,6 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     /// <inheritdoc/>
     public Task<bool> GiveUpAsync(WorkClaim claim, string reason, CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested)
-        {
-            return Task.FromCanceled<bool>(cancellationToken);
-        }
-
         NpgsqlParameter[] parameters =
         [
             new NpgsqlParameter<string>("reason", reason),
@@ -232,45 +287,79 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     /// <inheritdoc/>
     public Task<bool> ReleaseAsync(WorkClaim claim, CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested)
-        {
-            return Task.FromCanceled<bool>(cancellationToken);
-        }
-
         return WriteHeldAsync(ReleaseSql, claim, [], cancellationToken);
     }
 
     /// <inheritdoc/>
-    public Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
+    public async Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested)
+        // The transaction commits without the token, so that a requeue that committed completes with its status and the
+        // caller sets the queue's signal. The unique violation reaches this method only after the dispose of the
+        // transaction rolled it back, and is reported as the status it means, never as the database's error.
+        try
         {
-            return Task.FromCanceled<WorkRequeueStatusEnum>(cancellationToken);
-        }
+            return await InOwnTransactionAsync(
+                async (connection, transaction) =>
+                {
+                    await using var requeue = new NpgsqlCommand(RequeueSql, connection, transaction);
+                    requeue.Parameters.Add(new NpgsqlParameter<long>("id", itemId));
+                    requeue.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
 
-        return RequeueDeadAsync(queue, itemId, cancellationToken);
+                    int requeued = await requeue.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+                    return requeued == 1 ? WorkRequeueStatusEnum.Requeued : WorkRequeueStatusEnum.NotDead;
+                },
+                commitWithoutToken: true,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (PostgresException exception)
+            when (exception.SqlState == PostgresErrorCodes.UniqueViolation && exception.ConstraintName == ActiveKeyIndex)
+        {
+            return WorkRequeueStatusEnum.KeyActive;
+        }
     }
 
     /// <inheritdoc/>
     public Task<WorkNextDue> GetNextDueAsync(WorkQueue queue, CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested)
-        {
-            return Task.FromCanceled<WorkNextDue>(cancellationToken);
-        }
+        return InOwnTransactionAsync(
+            async (connection, transaction) =>
+            {
+                await using var read = new NpgsqlCommand(NextDueSql, connection, transaction);
+                read.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
+                read.Parameters.Add(new NpgsqlParameter<bool>("scoped", queue.Scoped));
+                read.Parameters.Add(new NpgsqlParameter<long>("finished_retention", ToMicroseconds(queue.FinishedRetention)));
+                read.Parameters.Add(new NpgsqlParameter<long>("dead_retention", ToMicroseconds(queue.DeadRetention)));
 
-        return ReadNextDueAsync(queue, cancellationToken);
+                await using NpgsqlDataReader reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+
+                return new WorkNextDue(
+                    UntilClaimable: DurationOf(reader, 0),
+                    UntilExpired: DurationOf(reader, 1),
+                    Depth: reader.GetInt64(2),
+                    OldestDueAge: DurationOf(reader, 3));
+            },
+            commitWithoutToken: false,
+            cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<int> DeleteExpiredAsync(WorkQueue queue, int count, CancellationToken cancellationToken)
     {
-        if (cancellationToken.IsCancellationRequested)
-        {
-            return Task.FromCanceled<int>(cancellationToken);
-        }
+        return InOwnTransactionAsync(
+            async (connection, transaction) =>
+            {
+                await using var delete = new NpgsqlCommand(DeleteExpiredSql, connection, transaction);
+                delete.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
+                delete.Parameters.Add(new NpgsqlParameter<int>("count", count));
+                delete.Parameters.Add(new NpgsqlParameter<long>("finished_retention", ToMicroseconds(queue.FinishedRetention)));
+                delete.Parameters.Add(new NpgsqlParameter<long>("dead_retention", ToMicroseconds(queue.DeadRetention)));
 
-        return DeleteExpiredItemsAsync(queue, count, cancellationToken);
+                return await delete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+            },
+            commitWithoutToken: false,
+            cancellationToken);
     }
 
     // Adds a waiting item of the key, or coalesces into the item of the key while it waits or is held: one row per key
@@ -856,88 +945,6 @@ public sealed class PostgreSqlWorkStore : IWorkStore
             ) AS oldest_due_age
         """;
 
-    // Claims, in a transaction of the store's own, with ClaimSql or, in a scoped queue, ClaimScopedSql.
-    private Task<WorkClaimResult> ClaimItemsAsync(
-        string sql,
-        WorkQueue queue,
-        int count,
-        TimeSpan lease,
-        CancellationToken cancellationToken)
-    {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
-            {
-                await using var claim = new NpgsqlCommand(sql, connection, transaction);
-                claim.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
-                claim.Parameters.Add(new NpgsqlParameter<int>("count", count));
-                claim.Parameters.Add(new NpgsqlParameter<long>("lease", ToMicroseconds(lease)));
-
-                await using NpgsqlDataReader reader = await claim.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-                var claims = new List<WorkClaim>(count);
-                bool moreClaimable = false;
-
-                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-                {
-                    var item = new WorkItem(
-                        queue,
-                        id: reader.GetInt64(0),
-                        key: reader.IsDBNull(1) ? null : reader.GetString(1),
-                        scope: reader.IsDBNull(2) ? null : reader.GetString(2),
-                        payload: reader.IsDBNull(3) ? null : reader.GetString(3),
-                        attempt: reader.GetInt32(4));
-
-                    claims.Add(new WorkClaim(item, fence: reader.GetInt64(5)));
-                    moreClaimable = reader.GetBoolean(6);
-                }
-
-                return new WorkClaimResult(claims, moreClaimable);
-            },
-            commitWithoutToken: false,
-            cancellationToken);
-    }
-
-    // Renews leases, in a transaction of the store's own, as HeartbeatSql says.
-    private Task<WorkHeartbeatResult> RenewLeasesAsync(
-        IReadOnlyList<WorkClaim> claims,
-        TimeSpan lease,
-        CancellationToken cancellationToken)
-    {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
-            {
-                long[] ids = claims.Select(claim => claim.Item.Id).ToArray();
-                long[] fences = claims.Select(claim => claim.Fence).ToArray();
-
-                await using var heartbeat = new NpgsqlCommand(HeartbeatSql, connection, transaction);
-                heartbeat.Parameters.Add(new NpgsqlParameter<long[]>("ids", ids));
-                heartbeat.Parameters.Add(new NpgsqlParameter<long[]>("fences", fences));
-                heartbeat.Parameters.Add(new NpgsqlParameter<long>("lease", ToMicroseconds(lease)));
-
-                await using NpgsqlDataReader reader = await heartbeat.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-                var renewed = new List<WorkClaim>();
-                var refused = new List<WorkClaim>();
-
-                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-                {
-                    // WITH ORDINALITY counts from 1.
-                    WorkClaim claim = claims[(int)reader.GetInt64(0) - 1];
-
-                    if (reader.GetBoolean(1))
-                    {
-                        renewed.Add(claim);
-                    }
-                    else
-                    {
-                        refused.Add(claim);
-                    }
-                }
-
-                return new WorkHeartbeatResult(renewed, refused);
-            },
-            commitWithoutToken: false,
-            cancellationToken);
-    }
-
     // Completes a coalescing item, in a transaction of the store's own, as CompleteCoalescingSql says.
     private Task<bool> CompleteCoalescingAsync(WorkClaim claim, CancellationToken cancellationToken)
     {
@@ -977,87 +984,18 @@ public sealed class PostgreSqlWorkStore : IWorkStore
             cancellationToken);
     }
 
-    // Requeues, in a transaction of the store's own, as RequeueSql says. The transaction commits without the token, so
-    // that a requeue that committed completes with its status and the caller sets the queue's signal. The unique
-    // violation reaches this method only after the dispose of the transaction rolled it back, and is reported as the
-    // status it means, never as the database's error.
-    private async Task<WorkRequeueStatusEnum> RequeueDeadAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
-    {
-        try
-        {
-            return await InOwnTransactionAsync(
-                async (connection, transaction) =>
-                {
-                    await using var requeue = new NpgsqlCommand(RequeueSql, connection, transaction);
-                    requeue.Parameters.Add(new NpgsqlParameter<long>("id", itemId));
-                    requeue.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
-
-                    int requeued = await requeue.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-
-                    return requeued == 1 ? WorkRequeueStatusEnum.Requeued : WorkRequeueStatusEnum.NotDead;
-                },
-                commitWithoutToken: true,
-                cancellationToken).ConfigureAwait(false);
-        }
-        catch (PostgresException exception)
-            when (exception.SqlState == PostgresErrorCodes.UniqueViolation && exception.ConstraintName == ActiveKeyIndex)
-        {
-            return WorkRequeueStatusEnum.KeyActive;
-        }
-    }
-
-    // Reads the next due times, in a transaction of the store's own, as NextDueSql says.
-    private Task<WorkNextDue> ReadNextDueAsync(WorkQueue queue, CancellationToken cancellationToken)
-    {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
-            {
-                await using var read = new NpgsqlCommand(NextDueSql, connection, transaction);
-                read.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
-                read.Parameters.Add(new NpgsqlParameter<bool>("scoped", queue.Scoped));
-                read.Parameters.Add(new NpgsqlParameter<long>("finished_retention", ToMicroseconds(queue.FinishedRetention)));
-                read.Parameters.Add(new NpgsqlParameter<long>("dead_retention", ToMicroseconds(queue.DeadRetention)));
-
-                await using NpgsqlDataReader reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-                await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-
-                return new WorkNextDue(
-                    UntilClaimable: DurationOf(reader, 0),
-                    UntilExpired: DurationOf(reader, 1),
-                    Depth: reader.GetInt64(2),
-                    OldestDueAge: DurationOf(reader, 3));
-            },
-            commitWithoutToken: false,
-            cancellationToken);
-    }
-
-    // Deletes expired items, in a transaction of the store's own, as DeleteExpiredSql says.
-    private Task<int> DeleteExpiredItemsAsync(WorkQueue queue, int count, CancellationToken cancellationToken)
-    {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
-            {
-                await using var delete = new NpgsqlCommand(DeleteExpiredSql, connection, transaction);
-                delete.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
-                delete.Parameters.Add(new NpgsqlParameter<int>("count", count));
-                delete.Parameters.Add(new NpgsqlParameter<long>("finished_retention", ToMicroseconds(queue.FinishedRetention)));
-                delete.Parameters.Add(new NpgsqlParameter<long>("dead_retention", ToMicroseconds(queue.DeadRetention)));
-
-                return await delete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            },
-            commitWithoutToken: false,
-            cancellationToken);
-    }
-
     // Runs operation on a connection and in a transaction of the store's own, then commits that transaction, without the
     // token when commitWithoutToken, so that an operation whose statement ran completes with its result. Each such
     // transaction runs at READ COMMITTED, which SKIP LOCKED and the reads of the latest committed rows rely on. A failure
-    // of operation propagates, and the dispose of the transaction rolls it back.
+    // of operation propagates, and the dispose of the transaction rolls it back. A token that is already cancelled ends
+    // it cancelled before it opens a connection, as IWorkStore promises for every operation.
     private async Task<T> InOwnTransactionAsync<T>(
         Func<NpgsqlConnection, NpgsqlTransaction, Task<T>> operation,
         bool commitWithoutToken,
         CancellationToken cancellationToken)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+
         await using var connection = (NpgsqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         await using NpgsqlTransaction transaction = await connection
             .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
@@ -1133,34 +1071,6 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         }
 
         CheckSchemaVersion(version);
-    }
-
-    // The database's encoding first, which a store cannot change, then the schema's version, in a transaction of the
-    // store's own. Its operation returns the version it checked, because InOwnTransactionAsync takes a result.
-    private Task CheckEncodingAndVersionAsync(CancellationToken cancellationToken)
-    {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
-            {
-                await using (var read = new NpgsqlCommand("SELECT current_setting('server_encoding')", connection, transaction))
-                {
-                    string encoding = (string)(await read.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
-
-                    if (encoding != "UTF8")
-                    {
-                        throw new InvalidOperationException(
-                            $"The database's encoding is {encoding}, and the PostgreSQL store needs UTF8.");
-                    }
-                }
-
-                int? version = await ReadSchemaVersionAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
-
-                CheckSchemaVersion(version);
-
-                return version;
-            },
-            commitWithoutToken: false,
-            cancellationToken);
     }
 
     // The version of the schema, or null where the schema is missing: no table moltaro_work_schema along the
