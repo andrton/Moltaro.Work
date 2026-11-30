@@ -21,9 +21,9 @@ public sealed class EnqueueRaceTests
         _database = database;
     }
 
-    // The second transaction's snapshot begins before the first one adds the key, so the item it then finds is not in its
-    // snapshot: the enqueue waits for the first transaction's entry, and once that committed it updates the item through
-    // a read of its latest committed version.
+    // The second transaction's snapshot begins before the first one adds the key, so the item it then finds is not in
+    // its snapshot: the enqueue waits for the first transaction's entry, and once that committed it updates the item
+    // through a read of its latest committed version.
     [Fact]
     public async Task At_SNAPSHOT_an_enqueue_behind_an_uncommitted_enqueue_of_its_key_coalesces_into_its_item_once_it_committed()
     {
@@ -56,33 +56,37 @@ public sealed class EnqueueRaceTests
 
     // A third session reads the missing key at SERIALIZABLE and keeps the range up to the next key, invoice-9, locked:
     // both enqueues find no item, which that lock does not hold up, and their inserts wait for it, the second in the
-    // lock's queue behind the first, which SQL Server then names as its blocker. Once the third session ended, one insert
-    // adds the key and the other waits for that entry; once the first transaction committed, the other insert fails with
-    // a duplicate key inside its enqueue, which finds and updates the first one's item.
+    // lock's queue behind the first, which SQL Server then names as its blocker. Once the third session ended, one
+    // insert adds the key and the other waits for that entry; once the first transaction committed, the other insert
+    // fails with a duplicate key inside its enqueue, which finds and updates the first one's item. The range begins at
+    // the entry before invoice-7, of another queue in a shared database, whose enqueues would wait for the reader ahead
+    // of these inserts, so the case has a database of its own.
     [Fact]
     public async Task Of_two_enqueues_that_found_no_item_of_their_key_the_later_insert_coalesces_into_the_earlier_ones_item()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        await using SqlServerDatabase database = await _database.CreateEmptyDatabaseAsync(readCommittedSnapshot: true, cancellationToken);
+        IWorkStore store = database.CreateStore();
+        await store.ApplySchemaAsync(cancellationToken);
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
-        IWorkStore store = _database.CreateStore();
-        await _database.EnqueueCommittedAsync(store, queue, "invoice-9", null, cancellationToken);
+        await database.EnqueueCommittedAsync(store, queue, "invoice-9", null, cancellationToken);
 
-        await using DbConnection reading = await _database.OpenConnectionAsync(cancellationToken);
+        await using DbConnection reading = await database.OpenConnectionAsync(cancellationToken);
         await using DbTransaction reader = await reading.BeginTransactionAsync(IsolationLevel.Serializable, cancellationToken);
         await ReadKeyAsync(reader, queue, cancellationToken);
 
-        await using DbConnection oneConnection = await _database.OpenConnectionAsync(cancellationToken);
-        await using DbConnection otherConnection = await _database.OpenConnectionAsync(cancellationToken);
+        await using DbConnection oneConnection = await database.OpenConnectionAsync(cancellationToken);
+        await using DbConnection otherConnection = await database.OpenConnectionAsync(cancellationToken);
         await using DbTransaction one = await oneConnection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await using DbTransaction other = await otherConnection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         Task<WorkEnqueueResult> oneEnqueue = store.EnqueueAsync(one, queue, Key, null, null, null, cancellationToken);
         Task<WorkEnqueueResult> otherEnqueue = store.EnqueueAsync(other, queue, Key, null, null, null, cancellationToken);
-        await _database.WaitUntilBlockedAsync(2, [reading, oneConnection, otherConnection], except: null, cancellationToken);
+        await database.WaitUntilBlockedAsync(2, [reading, oneConnection, otherConnection], except: null, cancellationToken);
         await reader.CommitAsync(cancellationToken);
 
         Task<WorkEnqueueResult> earlier = await Task.WhenAny(oneEnqueue, otherEnqueue);
         Task<WorkEnqueueResult> later = earlier == oneEnqueue ? otherEnqueue : oneEnqueue;
-        await _database.WaitUntilBlockedAsync(1, [oneConnection, otherConnection], except: null, cancellationToken);
+        await database.WaitUntilBlockedAsync(1, [oneConnection, otherConnection], except: null, cancellationToken);
         await (earlier == oneEnqueue ? one : other).CommitAsync(cancellationToken);
 
         WorkEnqueueResult coalesced = await later;
@@ -104,8 +108,8 @@ public sealed class EnqueueRaceTests
         await read.ExecuteScalarAsync(cancellationToken);
     }
 
-    // Reads the key through the index of the active keys, where no item has it: at SERIALIZABLE the read keeps the range
-    // up to the next key locked until its transaction ends.
+    // Reads the key through the index of the active keys, where no item has it: at SERIALIZABLE the read keeps the
+    // range up to the next key locked until its transaction ends.
     private static async Task ReadKeyAsync(DbTransaction transaction, WorkQueue queue, CancellationToken cancellationToken)
     {
         await using DbCommand read = transaction.Connection!.CreateCommand();

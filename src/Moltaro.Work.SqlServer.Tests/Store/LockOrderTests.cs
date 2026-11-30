@@ -9,8 +9,9 @@ namespace Moltaro.Work.SqlServer.Tests.Store;
 // A write that ends a hold and changes the entry of the item's key in the index of the active keys, beside an enqueue
 // of that key in a caller's transaction: the completion of a coalescing item without a mark or of a log item, which
 // deletes the item, and the completion of a run and the give-up of a log or run item, which clear its key. The write
-// locks the item's row and then that entry, and the enqueue locks the row before it changes the entry, so neither waits
-// for the other in a cycle. SQL Server alone has such an index entry to lock, so this case is the provider's own.
+// locks that entry WITH (UPDLOCK) and then the item's row, and the enqueue holds no lock on the entry while it waits
+// for the row, so neither waits for the other in a cycle. SQL Server alone has such an index entry to lock, so this
+// case is the provider's own.
 public sealed class LockOrderTests
 {
     private const string Key = "invoice-7";
@@ -22,12 +23,13 @@ public sealed class LockOrderTests
         _database = database;
     }
 
-    // A third session holds the key's entry WITH (UPDLOCK) to order the two. An enqueue that took the entry before the row
-    // would wait for that session there, and the write would lock the row and wait for the entry behind the enqueue: once
-    // the third session ended, each would wait for the other. The enqueue that locks the row first has ended, or waits
-    // for the third session, before the write starts; the write then waits for the caller's transaction or for the third
-    // session, behind the enqueue in the lock's queue, where SQL Server names the enqueue as its blocker. Both end once
-    // the third session and the caller's transaction ended.
+    // A third session holds the key's entry WITH (UPDLOCK) to order the two. An enqueue that held the entry while it
+    // waited for the row would wait for that session there, and a write that locked the row before the entry would wait
+    // for the entry behind the enqueue: once the third session ended, each would wait for the other. The store's
+    // enqueue reads the entry without keeping a lock, which the third session's lock does not hold up, locks the row
+    // and ends before the write starts; the write then waits for the third session at the entry. Both end once the
+    // third session and the caller's transaction ended. The case goes on as well once the enqueue waits for the third
+    // session, so that an enqueue that held the entry fails it with a deadlock, not with a timeout.
     [Theory]
     [InlineData(WorkShapeEnum.Coalescing, "complete")]
     [InlineData(WorkShapeEnum.Log, "complete")]

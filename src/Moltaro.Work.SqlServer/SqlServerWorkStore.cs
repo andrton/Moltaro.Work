@@ -862,8 +862,10 @@ public sealed class SqlServerWorkStore : IWorkStore
     // its key back: where an active item of the queue has that key, the unique index on queue and active_key refuses
     // the statement with a duplicate key, also once an enqueue of the key that the statement waited for has committed,
     // and the store reports KeyActive. A coalescing item kept its key while dead, so it never conflicts. The statement
-    // locks the dead item's row before it waits for the entry of the key, so that a delete skips the item meanwhile; no
-    // transaction that holds that entry waits for the row of a dead item. It returns the requeued item's id.
+    // locks the dead item's row before it waits for the entry of the key, so that a delete skips the item meanwhile.
+    // For a log or run item that entry belongs to another item, or to an uncommitted enqueue, whose transaction does
+    // not wait for the dead item's row; a coalescing item keeps its own entry, which the requeue does not change, so it
+    // waits for no entry. It returns the requeued item's id.
     private static readonly string RequeueSql =
         $"""
         SET NOCOUNT ON;
