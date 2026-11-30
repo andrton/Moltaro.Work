@@ -1,6 +1,7 @@
 using System.Data;
 using System.Data.Common;
 using Microsoft.Data.SqlClient;
+using Microsoft.Data.SqlClient.Diagnostics;
 using Moltaro.Work.SqlServer.Tests.Database;
 using Moltaro.Work.TestSupport.Conformance;
 
@@ -21,18 +22,40 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
     // The connection string of the server, to create and drop the database; null until the run has created it.
     private string? _serverConnectionString;
 
+    // The connection string of the database, password included, which the data source no longer shows; null until the
+    // run has created it.
+    private string? _connectionString;
+
     private DbDataSource? _dataSource;
+
+    // Guards _storeDataSources, _statements and _commands, which the cases of the run reach at once.
+    private readonly Lock _storeLock = new();
+
+    // The data sources of the stores made for one case, which count their statements or reach no server, disposed with
+    // the run.
+    private readonly List<DbDataSource> _storeDataSources = [];
+
+    // The count of each counting store, by the Application Name of its data source's connections.
+    private readonly Dictionary<string, StatementCount> _statements = new(StringComparer.Ordinal);
+
+    // The one subscription to the diagnostics of Microsoft.Data.SqlClient, made with the first counting store and
+    // disposed with the run.
+    private SqlClientCommandObserver? _commands;
 
     private DbDataSource DataSource =>
         _dataSource ?? throw new InvalidOperationException("The database of the run has not been created.");
 
-    // The SQL Server store refuses every operation after its checks until S14.
+    // The SQL Server store refuses every operation after its checks until the implementation of S14.
     public override bool StoreImplemented => false;
+
+    // The connection string of the database, for a test that needs a data source or a connection of its own.
+    public string ConnectionString =>
+        _connectionString ?? throw new InvalidOperationException("The database of the run has not been created.");
 
     public async ValueTask InitializeAsync()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-        await CreateAsync(cancellationToken);
+        await CreateAsync(readCommittedSnapshot: true, cancellationToken);
 
         // The script runs in one transaction, so that a failure leaves no half of the schema behind.
         await using DbConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
@@ -46,6 +69,13 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
 
     public override async ValueTask DisposeAsync()
     {
+        _commands?.Dispose();
+
+        foreach (DbDataSource storeDataSource in _storeDataSources)
+        {
+            await storeDataSource.DisposeAsync();
+        }
+
         if (_dataSource is not null)
         {
             await _dataSource.DisposeAsync();
@@ -68,8 +98,15 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
 
     public override async Task<ConformanceDatabase> CreateEmptyDatabaseAsync(CancellationToken cancellationToken)
     {
+        return await CreateEmptyDatabaseAsync(readCommittedSnapshot: true, cancellationToken);
+    }
+
+    // An empty database of its own, with READ_COMMITTED_SNAPSHOT as given, for a case of a database without it. The
+    // test disposes it, which drops it.
+    public async Task<SqlServerDatabase> CreateEmptyDatabaseAsync(bool readCommittedSnapshot, CancellationToken cancellationToken)
+    {
         var empty = new SqlServerDatabase();
-        await empty.CreateAsync(cancellationToken);
+        await empty.CreateAsync(readCommittedSnapshot, cancellationToken);
 
         return empty;
     }
@@ -79,17 +116,38 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         return new SqlServerWorkStore(DataSource);
     }
 
-    // S14 counts the store's statements through the DiagnosticListener of Microsoft.Data.SqlClient, with the store's commands told apart by a name of its
-    // data source.
+    // The store's data source names its connections with an Application Name of their own, which also gives them a pool
+    // of their own. SqlClientCommandObserver hands this project every command that Microsoft.Data.SqlClient sends, and
+    // the count of the store whose connection sent it adds one.
     public override IWorkStore CreateStore(StatementCount statements)
     {
-        throw new NotSupportedException("Counting the statements of the SQL Server store is not implemented yet.");
+        string applicationName = "moltaro-work-statements-" + Guid.NewGuid().ToString("N");
+        var builder = new SqlConnectionStringBuilder(ConnectionString) { ApplicationName = applicationName };
+        DbDataSource dataSource = SqlClientFactory.Instance.CreateDataSource(builder.ConnectionString);
+
+        lock (_storeLock)
+        {
+            _storeDataSources.Add(dataSource);
+            _statements.Add(applicationName, statements);
+            _commands ??= new SqlClientCommandObserver(Count);
+        }
+
+        return new SqlServerWorkStore(dataSource);
     }
 
-    // S14 makes a store over a data source of a port where no server listens, as the PostgreSQL project does.
+    // The run's server, but on port 1 of the loopback address, where no server listens: every connection is refused,
+    // within the second of its connect timeout.
     public override IWorkStore CreateUnreachableStore()
     {
-        throw new NotSupportedException("A SQL Server store of a server that cannot be reached is not implemented yet.");
+        var builder = new SqlConnectionStringBuilder(ConnectionString) { DataSource = "127.0.0.1,1", ConnectTimeout = 1 };
+        DbDataSource dataSource = SqlClientFactory.Instance.CreateDataSource(builder.ConnectionString);
+
+        lock (_storeLock)
+        {
+            _storeDataSources.Add(dataSource);
+        }
+
+        return new SqlServerWorkStore(dataSource);
     }
 
     public override async Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken)
@@ -97,10 +155,20 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         return await DataSource.OpenConnectionAsync(cancellationToken);
     }
 
-    // S14 reads the sessions that wait for a lock of blocker's session from the server's own views.
-    protected override Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken cancellationToken)
+    // Asks at once, again and again, whether a request of the server waits for a lock of blocker's session, until one
+    // does: blocking_session_id names the session that holds the lock a request waits for.
+    protected override async Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken cancellationToken)
     {
-        throw new NotSupportedException("Waiting until a session of SQL Server is blocked is not implemented yet.");
+        int blockerSessionId = ((SqlConnection)blocker).ServerProcessId;
+        await using DbConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
+        await using var blocked = new SqlCommand(
+            "SELECT CASE WHEN EXISTS (SELECT 1 FROM sys.dm_exec_requests WHERE blocking_session_id = @blocker) THEN 1 ELSE 0 END",
+            (SqlConnection)connection);
+        blocked.Parameters.Add(new SqlParameter("@blocker", SqlDbType.Int) { Value = blockerSessionId });
+
+        while ((int)(await blocked.ExecuteScalarAsync(cancellationToken))! == 0)
+        {
+        }
     }
 
     // The one statement of this project that moves the database's clock: every time of the queue's items, NULL
@@ -126,8 +194,29 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    // Creates the database empty, with READ_COMMITTED_SNAPSHOT ON and without the schema, and the data source over it.
-    private async Task CreateAsync(CancellationToken cancellationToken)
+    // Adds one to the count of the store whose connection sent the command, and to none for a command of another
+    // connection. Called on the thread that sends the command, by every connection of the process.
+    private void Count(SqlClientCommandBefore before)
+    {
+        if (before.Command?.Connection is not SqlConnection connection)
+        {
+            return;
+        }
+
+        string applicationName = new SqlConnectionStringBuilder(connection.ConnectionString).ApplicationName;
+        StatementCount? statements;
+
+        lock (_storeLock)
+        {
+            _statements.TryGetValue(applicationName, out statements);
+        }
+
+        statements?.Add();
+    }
+
+    // Creates the database empty, with READ_COMMITTED_SNAPSHOT as given and without the schema, and the data source over
+    // it.
+    private async Task CreateAsync(bool readCommittedSnapshot, CancellationToken cancellationToken)
     {
         string? serverConnectionString = Environment.GetEnvironmentVariable(VariableName);
 
@@ -142,7 +231,7 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
             await server.OpenAsync(cancellationToken);
 
             await using var create = new SqlCommand(
-                $"CREATE DATABASE [{_name}]; ALTER DATABASE [{_name}] SET READ_COMMITTED_SNAPSHOT ON;",
+                $"CREATE DATABASE [{_name}]; ALTER DATABASE [{_name}] SET READ_COMMITTED_SNAPSHOT {(readCommittedSnapshot ? "ON" : "OFF")};",
                 server);
             await create.ExecuteNonQueryAsync(cancellationToken);
         }
@@ -150,6 +239,7 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         _serverConnectionString = serverConnectionString;
 
         var builder = new SqlConnectionStringBuilder(serverConnectionString) { InitialCatalog = _name };
+        _connectionString = builder.ConnectionString;
         _dataSource = SqlClientFactory.Instance.CreateDataSource(builder.ConnectionString);
     }
 }
