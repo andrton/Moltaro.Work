@@ -268,12 +268,13 @@ public sealed class WorkWorker
     /// otherwise looks, which finds an item that the write made waiting at once, such as a completion of an item that an
     /// enqueue marked to run again, or the next item of a scope whose hold the write ended. After a retry, its next
     /// deadline is at most the retry's delay, unless a due row that another transaction locks makes the look return zero,
-    /// when W7's rule applies. While no lane is free it does not wait for its signal, which a set then hands to another
-    /// member or leaves pending for its next wait. A worker woken for nothing costs a claim and a look. So does, in a
-    /// scoped queue, a due time that the worker learned before another item of that item's scope was claimed: at that
-    /// time it claims and looks for nothing, or, holding that other item with no lane free, hands on once. A claim that
-    /// fills its free lanes is followed by a look once the last look is an idle bound old, so that a worker whose claims
-    /// keep finding more still deletes expired items and reports its gauges.
+    /// when the rule above for a due item that a transaction keeps locked applies. While no lane is free it does not wait
+    /// for its signal, which a set then hands to another member or leaves pending for its next wait. A worker woken for
+    /// nothing costs a claim and a look. So does, in a scoped queue, a due time that the worker learned before another
+    /// item of that item's scope was claimed: at that time it claims and looks for nothing, or, holding that other item
+    /// with no lane free, hands on once. A claim that fills its free lanes is followed by a look once the last look is
+    /// an idle bound old, so that a worker whose claims keep finding more still deletes expired items and reports its
+    /// gauges.
     /// </para>
     /// <para>
     /// At the earliest time the database says an item expires, a finished run after the queue's
