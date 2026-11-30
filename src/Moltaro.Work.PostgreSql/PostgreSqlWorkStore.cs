@@ -32,12 +32,13 @@ namespace Moltaro.Work.PostgreSql;
 /// </para>
 /// <para>
 /// Every member may be called from any thread at any time. Implemented so far: <see cref="ApplySchemaAsync"/>,
-/// <see cref="CheckDatabaseAsync"/>, <see cref="EnqueueAsync"/> and <see cref="CompleteAsync"/> of a coalescing item
-/// without a scope, <see cref="ClaimAsync"/> and <see cref="GetNextDueAsync"/> of a queue that is not scoped, and
-/// <see cref="HeartbeatAsync"/>. Not implemented yet: an enqueue or a completion of a log or run item or of an item
-/// with a scope, a claim and the next due times of a scoped queue, and every other operation of
-/// <see cref="IWorkStore"/>; each throws <see cref="NotSupportedException"/> after its checks, and a token that is
-/// already cancelled gives a cancelled task before that.
+/// <see cref="CheckDatabaseAsync"/>, <see cref="HeartbeatAsync"/> and <see cref="RequeueAsync"/>;
+/// <see cref="EnqueueAsync"/>, <see cref="CompleteAsync"/>, <see cref="RetryAsync"/>, <see cref="GiveUpAsync"/> and
+/// <see cref="ReleaseAsync"/> of an item without a scope, of every shape; and <see cref="ClaimAsync"/> and
+/// <see cref="GetNextDueAsync"/> of a queue that is not scoped. Not implemented yet: an enqueue or a fenced write of
+/// an item with a scope, a claim and the next due times of a scoped queue, and <see cref="DeleteExpiredAsync"/>; each
+/// throws <see cref="NotSupportedException"/> after its checks, and a token that is already cancelled gives a cancelled
+/// task before that.
 /// </para>
 /// </remarks>
 public sealed class PostgreSqlWorkStore : IWorkStore
@@ -143,18 +144,20 @@ public sealed class PostgreSqlWorkStore : IWorkStore
             return Task.FromCanceled<WorkEnqueueResult>(cancellationToken);
         }
 
-        if (queue.Shape != WorkShapeEnum.Coalescing)
-        {
-            throw new NotSupportedException("Enqueueing a log or run item on PostgreSQL is not implemented yet.");
-        }
-
         if (scope is not null)
         {
             throw new NotSupportedException("Enqueueing an item with a scope on PostgreSQL is not implemented yet.");
         }
 
-        // The core passes a key for every coalescing item.
-        return EnqueueCoalescingAsync(connection, npgsqlTransaction, queue.Name, key!, delay ?? TimeSpan.Zero, cancellationToken);
+        TimeSpan due = delay ?? TimeSpan.Zero;
+
+        // The core passes a key for every coalescing item, and a payload for every log or run item.
+        if (queue.Shape == WorkShapeEnum.Coalescing)
+        {
+            return EnqueueCoalescingAsync(connection, npgsqlTransaction, queue.Name, key!, due, cancellationToken);
+        }
+
+        return EnqueueWithPayloadAsync(connection, npgsqlTransaction, queue.Name, key, payload!, due, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -199,41 +202,76 @@ public sealed class PostgreSqlWorkStore : IWorkStore
             return Task.FromCanceled<bool>(cancellationToken);
         }
 
-        if (claim.Item.Queue.Shape != WorkShapeEnum.Coalescing)
-        {
-            throw new NotSupportedException("Completing a log or run item on PostgreSQL is not implemented yet.");
-        }
+        RefuseScope(claim, "Completing");
 
-        if (claim.Item.Scope is not null)
+        return claim.Item.Queue.Shape switch
         {
-            throw new NotSupportedException("Completing an item with a scope on PostgreSQL is not implemented yet.");
-        }
-
-        return CompleteCoalescingAsync(claim, cancellationToken);
+            WorkShapeEnum.Coalescing => CompleteCoalescingAsync(claim, cancellationToken),
+            WorkShapeEnum.Log => WriteHeldAsync(DeleteLogSql, claim, [], cancellationToken),
+            _ => WriteHeldAsync(FinishRunSql, claim, [], cancellationToken),
+        };
     }
 
     /// <inheritdoc/>
     public Task<bool> RetryAsync(WorkClaim claim, TimeSpan delay, string reason, CancellationToken cancellationToken)
     {
-        return NotImplementedYet<bool>("Retrying an item", cancellationToken);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<bool>(cancellationToken);
+        }
+
+        RefuseScope(claim, "Retrying");
+
+        NpgsqlParameter[] parameters =
+        [
+            new NpgsqlParameter<long>("delay", ToMicroseconds(delay)),
+            new NpgsqlParameter<string>("reason", reason),
+        ];
+
+        return WriteHeldAsync(RetrySql, claim, parameters, cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<bool> GiveUpAsync(WorkClaim claim, string reason, CancellationToken cancellationToken)
     {
-        return NotImplementedYet<bool>("Giving up an item", cancellationToken);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<bool>(cancellationToken);
+        }
+
+        RefuseScope(claim, "Giving up");
+
+        NpgsqlParameter[] parameters =
+        [
+            new NpgsqlParameter<string>("reason", reason),
+            new NpgsqlParameter<bool>("coalescing", claim.Item.Queue.Shape == WorkShapeEnum.Coalescing),
+        ];
+
+        return WriteHeldAsync(GiveUpSql, claim, parameters, cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<bool> ReleaseAsync(WorkClaim claim, CancellationToken cancellationToken)
     {
-        return NotImplementedYet<bool>("Releasing an item", cancellationToken);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<bool>(cancellationToken);
+        }
+
+        RefuseScope(claim, "Releasing");
+
+        return WriteHeldAsync(ReleaseSql, claim, [], cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
     {
-        return NotImplementedYet<WorkRequeueStatusEnum>("Requeueing an item", cancellationToken);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<WorkRequeueStatusEnum>(cancellationToken);
+        }
+
+        return RequeueDeadAsync(queue, itemId, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -347,6 +385,61 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         long revivedId = (long)(await revive.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
 
         return new WorkEnqueueResult(WorkEnqueueStatusEnum.Added, revivedId);
+    }
+
+    // Adds a waiting log or run item with its payload, or reports the active item of its key (W2). Only an active key is
+    // in the unique index on queue and active_key, so an item without a key never conflicts, and one whose key a finished
+    // or dead item had is added. A conflict with the active item of the key sets its key to itself, which changes no
+    // value but locks its row until the caller's transaction ends, as a coalescing enqueue does, and returns its id in
+    // this one statement; an enqueue of a key that an uncommitted enqueue added waits for that transaction and conflicts
+    // once it committed. The id of the new row is drawn first, so that the row that comes back was added exactly when
+    // it has that id.
+    private const string UpsertWithPayloadSql =
+        """
+        WITH candidate AS (
+            SELECT nextval(pg_get_serial_sequence('moltaro_work_item', 'id')) AS id
+        )
+        INSERT INTO moltaro_work_item AS item (id, queue, state, item_key, active_key, payload, due_at, enqueued_at)
+        OVERRIDING SYSTEM VALUE
+        SELECT
+            candidate.id,
+            @queue,
+            1,
+            @key,
+            @key,
+            @payload,
+            statement_timestamp() + @delay * interval '1 microsecond',
+            statement_timestamp()
+        FROM candidate
+        ON CONFLICT (queue, active_key) WHERE active_key IS NOT NULL
+        DO UPDATE SET active_key = item.active_key
+        RETURNING item.id, item.id = (SELECT id FROM candidate) AS added
+        """;
+
+    // The enqueue of a log or run item, in the caller's transaction, at its isolation, in one statement that catches no
+    // database error (W10).
+    private static async Task<WorkEnqueueResult> EnqueueWithPayloadAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        string queue,
+        string? key,
+        string payload,
+        TimeSpan delay,
+        CancellationToken cancellationToken)
+    {
+        await using var upsert = new NpgsqlCommand(UpsertWithPayloadSql, connection, transaction);
+        upsert.Parameters.Add(new NpgsqlParameter<string>("queue", queue));
+        upsert.Parameters.Add(new NpgsqlParameter<string?>("key", key));
+        upsert.Parameters.Add(new NpgsqlParameter<string>("payload", payload));
+        upsert.Parameters.Add(new NpgsqlParameter<long>("delay", ToMicroseconds(delay)));
+
+        await using NpgsqlDataReader reader = await upsert.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+
+        long id = reader.GetInt64(0);
+        WorkEnqueueStatusEnum status = reader.GetBoolean(1) ? WorkEnqueueStatusEnum.Added : WorkEnqueueStatusEnum.KeyActive;
+
+        return new WorkEnqueueResult(status, id);
     }
 
     // The claim of an unscoped queue, in one statement. Each source of claimable items is read in its own order through
@@ -467,6 +560,90 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         SELECT (SELECT count(*) FROM deleted) + (SELECT count(*) FROM waiting) = 1
         """;
 
+    // The fenced writes below are one statement each, on the row of the item held with the claim's fence. Each waits for
+    // a transaction that locks the row, such as a caller's enqueue of the key, and decides by the row as that
+    // transaction left it: at READ COMMITTED an UPDATE or a DELETE that waited checks its condition again on the row's
+    // latest version and writes that version, so the current fence is never refused for the lock, and a mark that a
+    // committed enqueue set is the one the write keeps or applies.
+
+    // A completed log item is deleted (PQ2).
+    private const string DeleteLogSql =
+        """
+        DELETE FROM moltaro_work_item
+        WHERE id = @id AND state = 2 AND fence = @fence
+        """;
+
+    // A completed run is finished, kept with its attempts, times and last reason, and gives up its key.
+    private const string FinishRunSql =
+        """
+        UPDATE moltaro_work_item
+        SET state = 3,
+            active_key = NULL,
+            lease_until = NULL,
+            finished_at = statement_timestamp()
+        WHERE id = @id AND state = 2 AND fence = @fence
+        """;
+
+    // A retried item is waiting after the delay, the backoff of its attempt, with its attempts and the reason; a mark to
+    // run again stays for the next attempt (W3).
+    private const string RetrySql =
+        """
+        UPDATE moltaro_work_item
+        SET state = 1,
+            due_at = statement_timestamp() + @delay * interval '1 microsecond',
+            lease_until = NULL,
+            reason = @reason
+        WHERE id = @id AND state = 2 AND fence = @fence
+        """;
+
+    // A given-up item is dead with the reason; a dead log or run item gives up its key, while a coalescing item keeps its
+    // key in every state. A coalescing item with a mark is revived at once instead, as an enqueue of a dead item would
+    // revive it (PQ1): waiting at the mark's due time, with its attempts at zero and the reason kept. A log or run item
+    // never has a mark. Every expression reads the row as it was before this update.
+    private const string GiveUpSql =
+        """
+        UPDATE moltaro_work_item
+        SET state = CASE WHEN again_due_at IS NULL THEN 4 ELSE 1 END,
+            active_key = CASE WHEN @coalescing THEN active_key END,
+            due_at = coalesce(again_due_at, due_at),
+            again_due_at = NULL,
+            lease_until = NULL,
+            attempts = CASE WHEN again_due_at IS NULL THEN attempts ELSE 0 END,
+            finished_at = CASE WHEN again_due_at IS NULL THEN statement_timestamp() END,
+            reason = @reason
+        WHERE id = @id AND state = 2 AND fence = @fence
+        """;
+
+    // A released item is waiting at once, with the attempt of this claim given back, because the stop, not the item,
+    // ended it (PQ7); a mark stays, as with a retry.
+    private const string ReleaseSql =
+        """
+        UPDATE moltaro_work_item
+        SET state = 1,
+            due_at = statement_timestamp(),
+            lease_until = NULL,
+            attempts = attempts - 1
+        WHERE id = @id AND state = 2 AND fence = @fence
+        """;
+
+    // A requeued item is waiting at once, with its attempts at zero and its reason kept (W8). A log or run item takes its
+    // key back: where an active item of the queue has that key, the unique index on queue and active_key refuses the
+    // statement, also once an enqueue of the key that the statement waited for has committed, and the store reports
+    // KeyActive. A coalescing item kept its key while dead, so it never conflicts.
+    private const string RequeueSql =
+        """
+        UPDATE moltaro_work_item
+        SET state = 1,
+            due_at = statement_timestamp(),
+            active_key = item_key,
+            attempts = 0,
+            finished_at = NULL
+        WHERE id = @id AND queue = @queue AND state = 4
+        """;
+
+    // The index whose unique violation a requeue reports as KeyActive.
+    private const string ActiveKeyIndex = "moltaro_work_item_active_key";
+
     // The next due times of an unscoped queue, in one statement, as durations in microseconds from
     // statement_timestamp(), the database's now; negative once the time has passed, and NULL where there is none. An
     // item is claimable at once while a held item's lease has ended, and otherwise when its earliest waiting item is
@@ -528,6 +705,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
 
                 return new WorkClaimResult(claims, moreClaimable);
             },
+            commitWithoutToken: false,
             cancellationToken);
     }
 
@@ -569,6 +747,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
 
                 return new WorkHeartbeatResult(renewed, refused);
             },
+            commitWithoutToken: false,
             cancellationToken);
     }
 
@@ -584,7 +763,59 @@ public sealed class PostgreSqlWorkStore : IWorkStore
 
                 return (bool)(await complete.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
             },
+            commitWithoutToken: false,
             cancellationToken);
+    }
+
+    // A fenced write of one statement, in a transaction of the store's own: true when the statement changed the row of
+    // the item held with the claim's fence, false when there is none and nothing was written.
+    private Task<bool> WriteHeldAsync(
+        string sql,
+        WorkClaim claim,
+        NpgsqlParameter[] parameters,
+        CancellationToken cancellationToken)
+    {
+        return InOwnTransactionAsync(
+            async (connection, transaction) =>
+            {
+                await using var write = new NpgsqlCommand(sql, connection, transaction);
+                write.Parameters.Add(new NpgsqlParameter<long>("id", claim.Item.Id));
+                write.Parameters.Add(new NpgsqlParameter<long>("fence", claim.Fence));
+                write.Parameters.AddRange(parameters);
+
+                return await write.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
+            },
+            commitWithoutToken: false,
+            cancellationToken);
+    }
+
+    // Requeues, in a transaction of the store's own, as RequeueSql says. The transaction commits without the token, so
+    // that a requeue that committed completes with its status and the caller sets the queue's signal. The unique
+    // violation reaches this method only after the dispose of the transaction rolled it back, and is reported as the
+    // status it means, never as the database's error.
+    private async Task<WorkRequeueStatusEnum> RequeueDeadAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await InOwnTransactionAsync(
+                async (connection, transaction) =>
+                {
+                    await using var requeue = new NpgsqlCommand(RequeueSql, connection, transaction);
+                    requeue.Parameters.Add(new NpgsqlParameter<long>("id", itemId));
+                    requeue.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
+
+                    int requeued = await requeue.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+
+                    return requeued == 1 ? WorkRequeueStatusEnum.Requeued : WorkRequeueStatusEnum.NotDead;
+                },
+                commitWithoutToken: true,
+                cancellationToken).ConfigureAwait(false);
+        }
+        catch (PostgresException exception)
+            when (exception.SqlState == PostgresErrorCodes.UniqueViolation && exception.ConstraintName == ActiveKeyIndex)
+        {
+            return WorkRequeueStatusEnum.KeyActive;
+        }
     }
 
     // Reads the next due times, in a transaction of the store's own, as NextDueSql says.
@@ -603,14 +834,17 @@ public sealed class PostgreSqlWorkStore : IWorkStore
 
                 return new WorkNextDue(UntilReached(reader, 0), UntilReached(reader, 1));
             },
+            commitWithoutToken: false,
             cancellationToken);
     }
 
-    // Runs operation on a connection and in a transaction of the store's own, then commits that transaction. Each such
+    // Runs operation on a connection and in a transaction of the store's own, then commits that transaction, without the
+    // token when commitWithoutToken, so that an operation whose statement ran completes with its result. Each such
     // transaction runs at READ COMMITTED, which SKIP LOCKED and the reads of the latest committed rows rely on. A failure
     // of operation propagates, and the dispose of the transaction rolls it back.
     private async Task<T> InOwnTransactionAsync<T>(
         Func<NpgsqlConnection, NpgsqlTransaction, Task<T>> operation,
+        bool commitWithoutToken,
         CancellationToken cancellationToken)
     {
         await using var connection = (NpgsqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
@@ -620,7 +854,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
 
         T result = await operation(connection, transaction).ConfigureAwait(false);
 
-        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        await transaction.CommitAsync(commitWithoutToken ? CancellationToken.None : cancellationToken).ConfigureAwait(false);
 
         return result;
     }
@@ -713,6 +947,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
 
                 return version;
             },
+            commitWithoutToken: false,
             cancellationToken);
     }
 
@@ -764,6 +999,15 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     private static long ToMicroseconds(TimeSpan duration)
     {
         return duration.Ticks / TimeSpan.TicksPerMicrosecond;
+    }
+
+    // The refusal of a fenced write of an item with a scope, whose scope row is written from S11 on.
+    private static void RefuseScope(WorkClaim claim, string operation)
+    {
+        if (claim.Item.Scope is not null)
+        {
+            throw new NotSupportedException($"{operation} an item with a scope on PostgreSQL is not implemented yet.");
+        }
     }
 
     // The refusal of an operation until the sprint that implements it: a token that is already cancelled gives a

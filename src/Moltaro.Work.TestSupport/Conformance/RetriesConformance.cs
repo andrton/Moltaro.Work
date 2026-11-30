@@ -1,13 +1,27 @@
+using System.Data.Common;
+using Moltaro.Signals;
 using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.TestSupport.Conformance;
 
-// Retries, dead items and requeue (rules 7 and 8 of concept section 3): a retried item is due again after its delay, which
-// an enqueue of its key does not shorten (PQ8), a given-up item is dead until a requeue, and that state lives in the
-// item, not in a store; the worker reports a retry, a give-up and a release of each attempt, a failure after an
-// attempt's timeout is recorded as the timeout, and a handler that outlives its lease loses the item.
+// Retries, dead items, releases and requeue (rules 6, 7 and 8 of concept section 3, W8, W9, W16, PQ1, PQ7, PQ8): a
+// retried item is due again after its delay by the database's clock, which an enqueue of its key does not shorten, and
+// the worker takes it then without a signal or hands it on while its lanes are busy; after the attempt limit, or a
+// give-up, an item is dead with its reason until a requeue; a lease lost on the last attempt makes the item dead without
+// its handler; a stop releases what runs and wakes another worker; that state lives in the item, not in a store or a
+// worker; every write is fenced, and with the current fence it waits for a lock and keeps or applies a mark; a dead
+// coalescing item is revived by an enqueue; and the longest durations end at their whole length. The worker reports a
+// retry, a give-up and a release of each attempt, a failure after an attempt's timeout is recorded as the timeout, and
+// a handler that outlives its lease loses the item.
 public abstract class RetriesConformance
 {
+    // The longest a case waits for what a right worker or store does at once, so that a wrong one fails the case instead
+    // of holding the run.
+    private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(30);
+
+    // How far before the end of a long duration the database's clock is moved first, where the duration has not ended.
+    private static readonly TimeSpan BeforeTheEnd = TimeSpan.FromMinutes(1);
+
     private readonly ConformanceDatabase _database;
 
     protected RetriesConformance(ConformanceDatabase database)
@@ -15,9 +29,10 @@ public abstract class RetriesConformance
         _database = database;
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_retry_that_the_handler_asked_for_is_reported_as_Retried_with_its_reason()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -32,9 +47,10 @@ public abstract class RetriesConformance
         Assert.Null(ended.Exception);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_failure_at_the_attempt_limit_is_reported_as_Dead_with_the_exception_and_its_text()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { AttemptLimit = 1 });
         IWorkStore store = _database.CreateStore();
@@ -50,9 +66,10 @@ public abstract class RetriesConformance
         Assert.Contains("The invoice is locked.", ended.Reason, StringComparison.Ordinal);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_handler_that_gives_up_makes_its_item_dead_at_once_with_its_reason()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -73,9 +90,10 @@ public abstract class RetriesConformance
         Assert.Equal(WorkRequeueStatusEnum.Requeued, await store.RequeueAsync(queue, enqueued.ItemId, cancellationToken));
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_attempt_that_a_stop_ended_is_reported_as_Released_and_gives_its_attempt_back()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -103,9 +121,10 @@ public abstract class RetriesConformance
     }
 
     // The handler ends with a throw when its token is cancelled at the timeout.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_handler_that_throws_after_its_attempt_timeout_is_retried_as_a_timeout()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -128,9 +147,10 @@ public abstract class RetriesConformance
     }
 
     // The attempt timeout is far shorter than the lease, and the handler goes on after its token was cancelled.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_handler_that_ignores_its_token_after_the_attempt_timeout_loses_the_item_to_the_next_claim()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -174,9 +194,10 @@ public abstract class RetriesConformance
         Assert.Equal(WorkAttemptOutcomeEnum.Refused, ended.Outcome);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_retried_item_is_due_again_after_its_delay_as_its_next_attempt()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -195,9 +216,10 @@ public abstract class RetriesConformance
 
     // The backoff protects an item that failed: an enqueue while the item waits for its retry coalesces and keeps the
     // retry's due time, where it would make an item that waits with no attempt due at once (PQ8).
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_enqueue_while_the_item_waits_for_a_retry_keeps_its_due_time()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -217,9 +239,10 @@ public abstract class RetriesConformance
         Assert.Equal(2, second.Item.Attempt);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_given_up_item_is_dead_until_a_requeue_makes_it_waiting_with_its_attempts_from_zero()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -241,9 +264,10 @@ public abstract class RetriesConformance
     }
 
     // A new store stands for a process that started after the first one stopped.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_new_store_continues_the_attempts_and_the_delay_of_an_item()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore before = _database.CreateStore();
@@ -259,5 +283,760 @@ public abstract class RetriesConformance
 
         Assert.Equal(first.Item.Id, second.Item.Id);
         Assert.Equal(2, second.Item.Attempt);
+    }
+
+    // W16: the worker learns the retry's due time from the database and waits for it on its own clock; nothing sets the
+    // queue's key.
+    [Fact]
+    public async Task A_failed_item_starts_again_after_its_backoff_by_the_database_clock_without_a_signal()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        using CancellationTokenSource deadline = StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        using var sets = new SignalSetCount(signals);
+        var client = new WorkClient(store, signals, clock);
+        var handler = new DelegateHandler((item, _) =>
+        {
+            if (item.Attempt == 1)
+            {
+                throw new InvalidOperationException("The invoice is locked.");
+            }
+
+            return Task.FromResult(WorkHandlerResult.Completed);
+        });
+
+        await using var worker = ConformanceWorker.Start(client, queue, handler);
+        Assert.Equal(WorkAttemptOutcomeEnum.Retried, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
+
+        // The deadline is the queue's first retry delay that the database counted, less the moments since, rounded up
+        // to a millisecond: it lies within the last second before the delay, and no timer is armed earlier.
+        DateTimeOffset dueAt = start + queue.RetryDelay;
+        await clock.WaitForTimerAsync(dueAt, cancellationToken);
+        Assert.False(clock.IsTimerDueBy(dueAt - TimeSpan.FromSeconds(1)));
+
+        await _database.MoveClockAsync(queue, queue.RetryDelay, cancellationToken);
+        clock.Advance(queue.RetryDelay);
+
+        WorkAttemptEndedEventArgs completed = await worker.NextAttemptEndedAsync(cancellationToken);
+        Assert.Equal(WorkAttemptOutcomeEnum.Completed, completed.Outcome);
+        Assert.Equal(2, completed.Item.Attempt);
+        Assert.Equal(0, sets.Value);
+    }
+
+    // W16: both items are due when the worker's first claim takes the failing one; that claim fills the one lane and
+    // finds the busy item claimable, so the worker hands the signal on, and the lane that the retry frees claims the busy
+    // item without a look. The worker knows the retry's due time only from its own retry, and its lane is busy when that
+    // time comes. The second member stands for another worker that has not looked since the retry: after the first
+    // hand-on it is woken only when the busy worker sets the queue's key, once for that time.
+    [Fact]
+    public async Task A_retried_item_whose_workers_one_lane_another_item_keeps_busy_wakes_another_member_at_its_due_time_once()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        using CancellationTokenSource deadline = StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        var options = new WorkWorkerOptions();
+        WorkQueue queue = ConformanceDatabase.CreateQueue(
+            WorkShapeEnum.Coalescing,
+            new WorkQueueOptions { RetryDelay = options.HeartbeatInterval * 3 });
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-failing", null, cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-busy", null, cancellationToken);
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        using var sets = new SignalSetCount(signals);
+        var client = new WorkClient(store, signals, clock);
+        var busyStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<WorkHandlerResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new DelegateHandler((item, _) =>
+        {
+            if (item.Key == "invoice-busy")
+            {
+                busyStarted.TrySetResult();
+
+                return release.Task;
+            }
+
+            throw new InvalidOperationException("The invoice is locked.");
+        });
+        using ISignalSubscription other = signals.Subscribe("moltaro.work." + queue.Name, "moltaro.work");
+        Assert.Equal(SignalWaitResultEnum.Joined, await other.WaitAsync(null, cancellationToken));
+        Task<SignalWaitResultEnum> handedOn = other.WaitAsync(null, cancellationToken).AsTask();
+
+        await using var worker = ConformanceWorker.Start(client, queue, handler, options);
+
+        try
+        {
+            Assert.Equal(SignalWaitResultEnum.Signaled, await handedOn.WaitAsync(cancellationToken));
+            Assert.Equal(WorkAttemptOutcomeEnum.Retried, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
+            await busyStarted.Task.WaitAsync(cancellationToken);
+
+            Task<SignalWaitResultEnum> woken = other.WaitAsync(null, cancellationToken).AsTask();
+            long wakes = sets.Value;
+
+            // Both clocks move one heartbeat at a time: the heartbeats before the retry's due time hand nothing on.
+            for (int beat = 1; beat <= 3; beat++)
+            {
+                await clock.WaitForTimersAsync(1, start + (options.HeartbeatInterval * beat), cancellationToken);
+                Assert.False(woken.IsCompleted);
+                Assert.Equal(wakes, sets.Value);
+
+                await _database.MoveClockAsync(queue, options.HeartbeatInterval, cancellationToken);
+                clock.Advance(options.HeartbeatInterval);
+            }
+
+            Assert.Equal(SignalWaitResultEnum.Signaled, await woken.WaitAsync(cancellationToken));
+            Assert.Equal(wakes + 1, sets.Value);
+
+            // Once for that time: the next heartbeat of the busy worker sets the key no more.
+            DateTimeOffset heartbeat = start + queue.RetryDelay + options.HeartbeatInterval;
+            await clock.WaitForTimersAsync(1, heartbeat, cancellationToken);
+            clock.Advance(options.HeartbeatInterval);
+            await clock.WaitForTimersAsync(1, heartbeat + options.HeartbeatInterval, cancellationToken);
+
+            Assert.Equal(wakes + 1, sets.Value);
+        }
+        finally
+        {
+            release.TrySetResult(WorkHandlerResult.Completed);
+        }
+    }
+
+    // Rule 7: the backoff doubles after each failed attempt, by the database's clock, and the last attempt gives up.
+    [Fact]
+    public async Task An_item_that_keeps_failing_is_retried_after_a_doubling_backoff_and_is_dead_after_its_attempt_limit_with_its_text()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        using CancellationTokenSource deadline = StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        var queueOptions = new WorkQueueOptions
+        {
+            AttemptLimit = 3,
+            RetryDelay = TimeSpan.FromSeconds(10),
+            MaxRetryDelay = TimeSpan.FromMinutes(1),
+        };
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, queueOptions);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        var client = new WorkClient(store, signals, clock);
+        var failure = new InvalidOperationException("The invoice is locked.");
+        var handler = new DelegateHandler((_, _) => throw failure);
+
+        await using var worker = ConformanceWorker.Start(client, queue, handler);
+        WorkAttemptEndedEventArgs first = await worker.NextAttemptEndedAsync(cancellationToken);
+        Assert.Equal(WorkAttemptOutcomeEnum.Retried, first.Outcome);
+        Assert.Equal(1, first.Item.Attempt);
+
+        // 10 seconds after the first attempt.
+        await clock.WaitForTimerAsync(start + TimeSpan.FromSeconds(10), cancellationToken);
+        Assert.False(clock.IsTimerDueBy(start + TimeSpan.FromSeconds(9)));
+        await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(10), cancellationToken);
+        clock.Advance(TimeSpan.FromSeconds(10));
+
+        WorkAttemptEndedEventArgs second = await worker.NextAttemptEndedAsync(cancellationToken);
+        Assert.Equal(WorkAttemptOutcomeEnum.Retried, second.Outcome);
+        Assert.Equal(2, second.Item.Attempt);
+
+        // 20 seconds after the second attempt, which ran at 10.
+        await clock.WaitForTimerAsync(start + TimeSpan.FromSeconds(30), cancellationToken);
+        Assert.False(clock.IsTimerDueBy(start + TimeSpan.FromSeconds(29)));
+        await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(20), cancellationToken);
+        clock.Advance(TimeSpan.FromSeconds(20));
+
+        WorkAttemptEndedEventArgs last = await worker.NextAttemptEndedAsync(cancellationToken);
+        Assert.Equal(WorkAttemptOutcomeEnum.Dead, last.Outcome);
+        Assert.Equal(3, last.Item.Attempt);
+        Assert.Same(failure, last.Exception);
+        Assert.Contains("The invoice is locked.", last.Reason, StringComparison.Ordinal);
+    }
+
+    // Rule 6: the holder of the last attempt died, so its lease ended without an outcome, and that attempt counted. The
+    // next claim is beyond the limit: the worker gives the item up without its handler, and no exception is reported.
+    [Fact]
+    public async Task A_lease_lost_on_the_last_attempt_makes_the_item_dead_at_the_next_claim_without_running_the_handler()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { AttemptLimit = 1 });
+        IWorkStore store = _database.CreateStore();
+        WorkEnqueueResult enqueued = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        Assert.Single((await _database.CreateStore().ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
+        int handled = 0;
+        var handler = new DelegateHandler((_, _) =>
+        {
+            Interlocked.Increment(ref handled);
+
+            return Task.FromResult(WorkHandlerResult.Completed);
+        });
+
+        await using (var worker = ConformanceWorker.Start(store, queue, handler))
+        {
+            WorkAttemptEndedEventArgs ended = await worker.NextAttemptEndedAsync(cancellationToken);
+
+            Assert.Equal(WorkAttemptOutcomeEnum.Dead, ended.Outcome);
+            Assert.Equal(2, ended.Item.Attempt);
+            Assert.Equal(
+                "Attempt 2 is beyond the attempt limit of 1: the lease of the attempt before it ended without an outcome.",
+                ended.Reason);
+            Assert.Null(ended.Exception);
+        }
+
+        Assert.Equal(0, Volatile.Read(ref handled));
+        Assert.Equal(WorkRequeueStatusEnum.Requeued, await store.RequeueAsync(queue, enqueued.ItemId, cancellationToken));
+    }
+
+    // W16: the stopping worker has left its queue's signal, so the other member, which stands for another worker, is the
+    // one that a set of the key reaches. The released item is waiting for it, with the attempt given back (PQ7).
+    [Fact]
+    public async Task A_stop_that_releases_a_running_item_wakes_another_member()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        using CancellationTokenSource deadline = StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        await using SignalHost signals = LoopbackSignalHost.Create();
+        var client = new WorkClient(store, signals);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new DelegateHandler(async (_, token) =>
+        {
+            started.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+
+            return WorkHandlerResult.Completed;
+        });
+        using ISignalSubscription other = signals.Subscribe("moltaro.work." + queue.Name, "moltaro.work");
+        Assert.Equal(SignalWaitResultEnum.Joined, await other.WaitAsync(null, cancellationToken));
+
+        await using var worker = ConformanceWorker.Start(client, queue, handler);
+        await started.Task.WaitAsync(cancellationToken);
+        Task<SignalWaitResultEnum> woken = other.WaitAsync(null, cancellationToken).AsTask();
+        await worker.StopAsync();
+
+        Assert.Equal(WorkAttemptOutcomeEnum.Released, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
+        Assert.Equal(SignalWaitResultEnum.Signaled, await woken.WaitAsync(cancellationToken));
+        WorkClaim next = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Assert.Equal(1, next.Item.Attempt);
+    }
+
+    // Rule 8: a worker of a process that starts later, over a store of its own, continues from the item's attempts; the
+    // first process stopped once its attempt was retried.
+    [Fact]
+    public async Task A_new_worker_continues_the_attempts_of_an_item_and_gives_it_up_at_its_limit()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { AttemptLimit = 2 });
+        await _database.EnqueueCommittedAsync(_database.CreateStore(), queue, "invoice-7", null, cancellationToken);
+        var failure = new InvalidOperationException("The invoice is locked.");
+        var handler = new DelegateHandler((_, _) => throw failure);
+
+        await using (var before = ConformanceWorker.Start(_database.CreateStore(), queue, handler))
+        {
+            WorkAttemptEndedEventArgs first = await before.NextAttemptEndedAsync(cancellationToken);
+
+            Assert.Equal(WorkAttemptOutcomeEnum.Retried, first.Outcome);
+            Assert.Equal(1, first.Item.Attempt);
+        }
+
+        await _database.MoveClockAsync(queue, queue.RetryDelay, cancellationToken);
+
+        await using var after = ConformanceWorker.Start(_database.CreateStore(), queue, handler);
+        WorkAttemptEndedEventArgs last = await after.NextAttemptEndedAsync(cancellationToken);
+
+        Assert.Equal(WorkAttemptOutcomeEnum.Dead, last.Outcome);
+        Assert.Equal(2, last.Item.Attempt);
+    }
+
+    // W8: once the requeue committed, the client sets the queue's signal, and the waiting worker takes the item at once,
+    // as its first attempt again.
+    [Fact]
+    public async Task A_requeue_through_the_client_wakes_a_worker_that_handles_the_item_again_from_its_first_attempt()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        using CancellationTokenSource deadline = StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { AttemptLimit = 1 });
+        IWorkStore store = _database.CreateStore();
+        WorkEnqueueResult enqueued = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        using var sets = new SignalSetCount(signals);
+        var client = new WorkClient(store, signals, clock);
+        int attempts = 0;
+        var handler = new DelegateHandler((_, _) =>
+        {
+            if (Interlocked.Increment(ref attempts) == 1)
+            {
+                throw new InvalidOperationException("The receiver is down.");
+            }
+
+            return Task.FromResult(WorkHandlerResult.Completed);
+        });
+        var options = new WorkWorkerOptions();
+
+        await using var worker = ConformanceWorker.Start(client, queue, handler, options);
+        Assert.Equal(WorkAttemptOutcomeEnum.Dead, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
+        await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
+
+        Assert.Equal(WorkRequeueStatusEnum.Requeued, await client.RequeueAsync(queue, enqueued.ItemId, cancellationToken));
+
+        WorkAttemptEndedEventArgs again = await worker.NextAttemptEndedAsync(cancellationToken);
+        Assert.Equal(WorkAttemptOutcomeEnum.Completed, again.Outcome);
+        Assert.Equal(1, again.Item.Attempt);
+        Assert.Equal(1, sets.Value);
+        Assert.Equal(start, clock.GetUtcNow());
+    }
+
+    // A waiting item, a held one, a dead item of another queue, and an id that no item has. Each requeue writes nothing:
+    // the waiting item is claimed as its first attempt, the held one keeps its holder, and the other queue's dead item is
+    // requeued in its own queue.
+    [Fact]
+    public async Task A_requeue_of_an_item_that_is_not_a_dead_item_of_its_queue_reports_NotDead_and_writes_nothing()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        WorkQueue otherQueue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-held", null, cancellationToken);
+        WorkClaim held = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        WorkEnqueueResult waiting = await _database.EnqueueCommittedAsync(store, queue, "invoice-waiting", null, cancellationToken);
+        await _database.EnqueueCommittedAsync(store, otherQueue, "invoice-dead", null, cancellationToken);
+        WorkClaim dead = Assert.Single((await store.ClaimAsync(otherQueue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Assert.True(await store.GiveUpAsync(dead, "The invoice is gone.", cancellationToken));
+
+        Assert.Equal(WorkRequeueStatusEnum.NotDead, await store.RequeueAsync(queue, waiting.ItemId, cancellationToken));
+        Assert.Equal(WorkRequeueStatusEnum.NotDead, await store.RequeueAsync(queue, held.Item.Id, cancellationToken));
+        Assert.Equal(WorkRequeueStatusEnum.NotDead, await store.RequeueAsync(queue, dead.Item.Id, cancellationToken));
+        Assert.Equal(WorkRequeueStatusEnum.NotDead, await store.RequeueAsync(queue, long.MaxValue, cancellationToken));
+
+        Assert.Same(held, Assert.Single((await store.HeartbeatAsync([held], ConformanceDatabase.Lease, cancellationToken)).Renewed));
+        WorkClaim claimed = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Assert.Equal(waiting.ItemId, claimed.Item.Id);
+        Assert.Equal(1, claimed.Item.Attempt);
+        Assert.Equal(WorkRequeueStatusEnum.Requeued, await store.RequeueAsync(otherQueue, dead.Item.Id, cancellationToken));
+    }
+
+    // Rule 5: the item was claimed again after its lease ended; the first claim's writes change nothing, and the item is
+    // still held with the current fence.
+    [Theory]
+    [InlineData("retry")]
+    [InlineData("give-up")]
+    [InlineData("release")]
+    public async Task A_retry_a_give_up_or_a_release_with_a_reclaimed_fence_is_refused_and_writes_nothing(string write)
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        WorkClaim reclaimed = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
+        WorkClaim current = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+
+        Assert.False(await WriteAsync(store, reclaimed, write, cancellationToken));
+
+        WorkHeartbeatResult heartbeat = await store.HeartbeatAsync([current], ConformanceDatabase.Lease, cancellationToken);
+        Assert.Same(current, Assert.Single(heartbeat.Renewed));
+        Assert.Empty(heartbeat.Refused);
+        Assert.Equal(WorkRequeueStatusEnum.NotDead, await store.RequeueAsync(queue, current.Item.Id, cancellationToken));
+        Assert.True(await store.CompleteAsync(current, cancellationToken));
+    }
+
+    // The enqueue of the key, in a transaction still open, marks the held item to run again and locks its row. A retry
+    // waits for that lock and keeps the mark it finds: after the retry's attempt the mark makes the item waiting again,
+    // as a new count of attempts; without a mark the completed item is deleted, and the key adds a new one.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_retry_with_the_current_fence_waits_for_an_uncommitted_enqueue_of_the_key_and_keeps_its_mark(bool commit)
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+
+        WorkClaim claim = await WriteBehindAnOpenEnqueueAsync(
+            store,
+            queue,
+            held => store.RetryAsync(held, TimeSpan.FromSeconds(10), "The invoice was locked.", cancellationToken),
+            commit,
+            cancellationToken);
+
+        Assert.Empty((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(10), cancellationToken);
+        WorkClaim retried = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Assert.Equal(2, retried.Item.Attempt);
+        Assert.True(await store.CompleteAsync(retried, cancellationToken));
+
+        await AssertMarkAppliedAsync(store, queue, claim, commit, cancellationToken);
+    }
+
+    // As for a retry: the release waits for the lock, makes the item waiting at once with the attempt given back, and
+    // keeps the mark it finds.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_release_with_the_current_fence_waits_for_an_uncommitted_enqueue_of_the_key_and_keeps_its_mark(bool commit)
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+
+        WorkClaim claim = await WriteBehindAnOpenEnqueueAsync(
+            store,
+            queue,
+            held => store.ReleaseAsync(held, cancellationToken),
+            commit,
+            cancellationToken);
+
+        WorkClaim released = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Assert.Equal(1, released.Item.Attempt);
+        Assert.True(await store.CompleteAsync(released, cancellationToken));
+
+        await AssertMarkAppliedAsync(store, queue, claim, commit, cancellationToken);
+    }
+
+    // PQ1: a give-up that finds the mark of the committed enqueue revives the item at once, as its first attempt; one
+    // that finds no mark leaves it dead, until a requeue.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_give_up_with_the_current_fence_waits_for_an_uncommitted_enqueue_of_the_key_and_is_revived_by_its_mark(bool commit)
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+
+        WorkClaim claim = await WriteBehindAnOpenEnqueueAsync(
+            store,
+            queue,
+            held => store.GiveUpAsync(held, "The invoice is gone.", cancellationToken),
+            commit,
+            cancellationToken);
+
+        WorkRequeueStatusEnum requeue = await store.RequeueAsync(queue, claim.Item.Id, cancellationToken);
+        Assert.Equal(commit ? WorkRequeueStatusEnum.NotDead : WorkRequeueStatusEnum.Requeued, requeue);
+        WorkClaim next = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Assert.Equal(claim.Item.Id, next.Item.Id);
+        Assert.Equal(1, next.Item.Attempt);
+    }
+
+    // PQ1: the dead item is waiting again, with the same id, as its first attempt.
+    [Fact]
+    public async Task An_enqueue_of_a_dead_coalescing_item_revives_it_with_its_attempts_from_zero()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        WorkEnqueueResult enqueued = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        WorkClaim given = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Assert.True(await store.GiveUpAsync(given, "The invoice is gone.", cancellationToken));
+
+        WorkEnqueueResult revived = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+
+        Assert.Equal(WorkEnqueueStatusEnum.Added, revived.Status);
+        Assert.Equal(enqueued.ItemId, revived.ItemId);
+        WorkClaim next = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Assert.Equal(enqueued.ItemId, next.Item.Id);
+        Assert.Equal(1, next.Item.Attempt);
+    }
+
+    // PQ1: an enqueue while the item was held marked it to run again; the give-up applies the mark as an enqueue of a
+    // dead item would, so the item is waiting, not dead.
+    [Fact]
+    public async Task A_give_up_of_a_coalescing_item_that_an_enqueue_marked_while_held_revives_it_with_its_attempts_from_zero()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        WorkClaim given = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        WorkEnqueueResult marked = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        Assert.Equal(WorkEnqueueStatusEnum.Coalesced, marked.Status);
+
+        Assert.True(await store.GiveUpAsync(given, "The invoice is gone.", cancellationToken));
+
+        Assert.Equal(WorkRequeueStatusEnum.NotDead, await store.RequeueAsync(queue, given.Item.Id, cancellationToken));
+        WorkClaim next = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Assert.Equal(given.Item.Id, next.Item.Id);
+        Assert.Equal(1, next.Item.Attempt);
+    }
+
+    // Question B: the longest delay of an enqueue is counted on the database's clock to its end, not cut short.
+    [Fact]
+    public async Task An_enqueue_delay_of_3650_days_ends_at_its_whole_duration_by_the_database_clock()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        TimeSpan delay = TimeSpan.FromDays(3650);
+
+        await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
+        {
+            await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await store.EnqueueAsync(transaction, queue, "invoice-7", null, null, delay, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        await AssertEndsAtItsWholeDurationAsync(queue, delay, () => ClaimsAnyAsync(store, queue, cancellationToken), cancellationToken);
+    }
+
+    [Fact]
+    public async Task A_retry_delay_of_3650_days_ends_at_its_whole_duration_by_the_database_clock()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        TimeSpan delay = TimeSpan.FromDays(3650);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+
+        Assert.True(await store.RetryAsync(claim, delay, "The invoice is locked.", cancellationToken));
+
+        await AssertEndsAtItsWholeDurationAsync(queue, delay, () => ClaimsAnyAsync(store, queue, cancellationToken), cancellationToken);
+    }
+
+    // The lease ends: the item is claimed again, as its next attempt.
+    [Fact]
+    public async Task A_lease_of_two_days_ends_at_its_whole_duration_by_the_database_clock()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        TimeSpan lease = TimeSpan.FromDays(2);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        Assert.Single((await store.ClaimAsync(queue, 1, lease, cancellationToken)).Claims);
+
+        await AssertEndsAtItsWholeDurationAsync(queue, lease, () => ClaimsAnyAsync(store, queue, cancellationToken), cancellationToken);
+    }
+
+    // The dead item expires: the next expiry is due.
+    [Fact]
+    public async Task A_dead_retention_of_3650_days_ends_at_its_whole_duration_by_the_database_clock()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        TimeSpan retention = TimeSpan.FromDays(3650);
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = retention });
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Assert.True(await store.GiveUpAsync(claim, "The invoice is gone.", cancellationToken));
+
+        TimeSpan? untilExpired = (await store.GetNextDueAsync(queue, cancellationToken)).UntilExpired;
+        Assert.InRange(untilExpired!.Value, retention - BeforeTheEnd, retention);
+
+        await AssertEndsAtItsWholeDurationAsync(
+            queue,
+            retention,
+            async () => (await store.GetNextDueAsync(queue, cancellationToken)).UntilExpired == TimeSpan.Zero,
+            cancellationToken);
+    }
+
+    // A store whose statements are counted retries a batch, releases one, gives one up and requeues the dead items, as
+    // workers and an application do.
+    [Fact]
+    public async Task The_statements_per_item_of_a_retry_a_release_a_give_up_and_a_requeue_are_written_to_the_output()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        const int batch = 10;
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore enqueuing = _database.CreateStore();
+
+        for (int invoice = 1; invoice <= batch; invoice++)
+        {
+            await _database.EnqueueCommittedAsync(enqueuing, queue, $"invoice-{invoice}", null, cancellationToken);
+        }
+
+        var statements = new StatementCount();
+        IWorkStore store = _database.CreateStore(statements);
+
+        double retry = await CountPerItemAsync(
+            statements,
+            await ClaimBatchAsync(store, queue, batch, cancellationToken),
+            claim => store.RetryAsync(claim, TimeSpan.FromSeconds(10), "The invoice was locked.", cancellationToken));
+
+        await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(10), cancellationToken);
+        double release = await CountPerItemAsync(
+            statements,
+            await ClaimBatchAsync(store, queue, batch, cancellationToken),
+            claim => store.ReleaseAsync(claim, cancellationToken));
+
+        IReadOnlyList<WorkClaim> dead = await ClaimBatchAsync(store, queue, batch, cancellationToken);
+        double giveUp = await CountPerItemAsync(
+            statements,
+            dead,
+            claim => store.GiveUpAsync(claim, "The invoice is gone.", cancellationToken));
+
+        int beforeRequeue = statements.Value;
+
+        foreach (WorkClaim claim in dead)
+        {
+            Assert.Equal(WorkRequeueStatusEnum.Requeued, await store.RequeueAsync(queue, claim.Item.Id, cancellationToken));
+        }
+
+        double requeue = (double)(statements.Value - beforeRequeue) / batch;
+
+        TestContext.Current.TestOutputHelper?.WriteLine(FormattableString.Invariant(
+            $"Statements per item in a batch of {batch}: retry {retry}, release {release}, give-up {giveUp}, requeue {requeue}."));
+    }
+
+    // Has an open transaction enqueue the key of a held item, which marks the item to run again and locks its row, starts
+    // write with the claim's current fence, and once write waits for that lock, commits or rolls back the transaction.
+    // Returns the claim, once write accepted it.
+    private async Task<WorkClaim> WriteBehindAnOpenEnqueueAsync(
+        IWorkStore store,
+        WorkQueue queue,
+        Func<WorkClaim, Task<bool>> write,
+        bool commit,
+        CancellationToken cancellationToken)
+    {
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Task<bool> written;
+
+        await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
+        {
+            await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+            WorkEnqueueResult marked = await store.EnqueueAsync(transaction, queue, "invoice-7", null, null, null, cancellationToken);
+            Assert.Equal(WorkEnqueueStatusEnum.Coalesced, marked.Status);
+
+            written = write(claim);
+            await WaitUntilBlockedAsync(connection, cancellationToken);
+            Assert.False(written.IsCompleted);
+
+            if (commit)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+            else
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
+        }
+
+        Assert.True(await written);
+
+        return claim;
+    }
+
+    // After the completion of the item's next attempt: a mark made it waiting again, as a new count of attempts; without
+    // one the item was deleted, and the key adds a new item.
+    private async Task AssertMarkAppliedAsync(
+        IWorkStore store,
+        WorkQueue queue,
+        WorkClaim claim,
+        bool marked,
+        CancellationToken cancellationToken)
+    {
+        if (marked)
+        {
+            WorkClaim again = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+            Assert.Equal(claim.Item.Id, again.Item.Id);
+            Assert.Equal(1, again.Item.Attempt);
+        }
+        else
+        {
+            WorkEnqueueResult next = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+            Assert.Equal(WorkEnqueueStatusEnum.Added, next.Status);
+            Assert.NotEqual(claim.Item.Id, next.ItemId);
+        }
+    }
+
+    // Moves the database's clock of the queue to a minute before the end of duration, where ended is false, and then to
+    // the end, where it is true.
+    private async Task AssertEndsAtItsWholeDurationAsync(
+        WorkQueue queue,
+        TimeSpan duration,
+        Func<Task<bool>> ended,
+        CancellationToken cancellationToken)
+    {
+        await _database.MoveClockAsync(queue, duration - BeforeTheEnd, cancellationToken);
+        Assert.False(await ended());
+
+        await _database.MoveClockAsync(queue, BeforeTheEnd, cancellationToken);
+        Assert.True(await ended());
+    }
+
+    // Waits until a session waits for a lock of blocker's transaction, at most Deadline.
+    private async Task WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(Deadline);
+
+        await _database.WaitUntilBlockedAsync(blocker, deadline.Token);
+    }
+
+    private static async Task<bool> ClaimsAnyAsync(IWorkStore store, WorkQueue queue, CancellationToken cancellationToken)
+    {
+        return (await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims.Count > 0;
+    }
+
+    private static async Task<IReadOnlyList<WorkClaim>> ClaimBatchAsync(
+        IWorkStore store,
+        WorkQueue queue,
+        int batch,
+        CancellationToken cancellationToken)
+    {
+        IReadOnlyList<WorkClaim> claims = (await store.ClaimAsync(queue, batch, ConformanceDatabase.Lease, cancellationToken)).Claims;
+        Assert.Equal(batch, claims.Count);
+
+        return claims;
+    }
+
+    // The statements that write sent per claim, each write accepted.
+    private static async Task<double> CountPerItemAsync(
+        StatementCount statements,
+        IReadOnlyList<WorkClaim> claims,
+        Func<WorkClaim, Task<bool>> write)
+    {
+        int before = statements.Value;
+
+        foreach (WorkClaim claim in claims)
+        {
+            Assert.True(await write(claim));
+        }
+
+        return (double)(statements.Value - before) / claims.Count;
+    }
+
+    private static Task<bool> WriteAsync(IWorkStore store, WorkClaim claim, string write, CancellationToken cancellationToken)
+    {
+        return write switch
+        {
+            "retry" => store.RetryAsync(claim, TimeSpan.FromSeconds(10), "The invoice was locked.", cancellationToken),
+            "give-up" => store.GiveUpAsync(claim, "The invoice is gone.", cancellationToken),
+            _ => store.ReleaseAsync(claim, cancellationToken),
+        };
+    }
+
+    private static CancellationTokenSource StartDeadline()
+    {
+        var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        deadline.CancelAfter(Deadline);
+
+        return deadline;
     }
 }

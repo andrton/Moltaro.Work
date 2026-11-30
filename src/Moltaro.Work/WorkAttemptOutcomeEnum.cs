@@ -18,7 +18,8 @@ public enum WorkAttemptOutcomeEnum
 
     /// <summary>
     /// The item was given up and is dead, with its reason: the attempt failed, or asked for a retry, at the queue's
-    /// attempt limit, or the handler gave the item up.
+    /// attempt limit; the handler gave the item up; or the claim was beyond the attempt limit, because the lease of the
+    /// attempt before it ended without an outcome, and the worker gave the item up without running the handler.
     /// </summary>
     /// <remarks>
     /// A coalescing item that an enqueue marked to run again while it was held is revived at once, as

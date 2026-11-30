@@ -155,12 +155,13 @@ public abstract class EnqueueConformance
         Assert.Equal(2, sets.Value);
     }
 
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(WorkShapeEnum.Log)]
     [InlineData(WorkShapeEnum.Run)]
     public async Task An_enqueue_of_a_log_or_run_key_that_an_active_item_has_reports_KeyActive_and_writes_nothing(
         WorkShapeEnum shape)
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(shape);
         IWorkStore store = _database.CreateStore();

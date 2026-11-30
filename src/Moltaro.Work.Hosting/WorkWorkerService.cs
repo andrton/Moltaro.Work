@@ -67,7 +67,7 @@ internal sealed class WorkWorkerService : BackgroundService
                 break;
 
             case WorkAttemptOutcomeEnum.Refused:
-                RefusedWrite(_logger, item.Attempt, item.Id, item.Queue.Name, null);
+                RefusedWrite(_logger, item.Attempt, item.Id, item.Queue.Name, ended.Exception);
                 break;
         }
     }

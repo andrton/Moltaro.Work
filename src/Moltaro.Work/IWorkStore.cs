@@ -31,7 +31,9 @@ namespace Moltaro.Work;
 /// <see cref="ReleaseAsync"/> and the renewals of <see cref="HeartbeatAsync"/>, succeeds only while the claim's fence
 /// is the item's current one and the item is held. Otherwise it writes nothing and reports the refusal: a holder whose
 /// lease was reclaimed cannot change the item. A heartbeat reports a claim whose item another transaction locks in
-/// neither list. A write that ends a hold also ends the hold of the item's scope.
+/// neither list; every other fenced write waits for such a transaction and decides by the item as it left it, so a
+/// claim with the current fence is never refused for a lock. A write that ends a hold also ends the hold of the item's
+/// scope.
 /// </para>
 /// <para>
 /// A failure of the database is reported by the task, as the driver's <see cref="DbException"/>.

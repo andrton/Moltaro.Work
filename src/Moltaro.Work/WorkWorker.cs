@@ -33,11 +33,12 @@ public sealed class WorkWorker
     // failed, whichever came first (Q5). Once it is set, no event is raised.
     private ExceptionDispatchInfo? _fault;
 
-    // The claimable time that the last look found, by the client's clock. A claim sent at or after it, or the hand-on
-    // for it, spends it.
+    // The claimable time that the last look found, by the client's clock, or the due time of a retry that the worker
+    // wrote since, when that is earlier. A claim sent at or after it, or the hand-on for it, spends it.
     private DateTimeOffset? _claimableAt;
 
-    // Whether the last look returned zero, so that a claim at the Claimable deadline it gave comes at once after it.
+    // Whether the last look returned zero, so that a claim at the Claimable deadline it gave comes at once after it;
+    // false once a retry's due time is the claimable time.
     private bool _lookReturnedZero;
 
     // Whether the last look followed a claim that took nothing at once after a look that returned zero: a reached
@@ -207,8 +208,10 @@ public sealed class WorkWorker
     /// a lane of its own, renews their leases every <see cref="WorkWorkerOptions.HeartbeatInterval"/> for at most
     /// <see cref="WorkWorkerOptions.AttemptTimeout"/>, and writes each outcome with the claim's fence: a completion; a
     /// retry after the queue's backoff, for a failure or a <see cref="WorkHandlerResult.Retry"/>; or giving up, at the
-    /// queue's attempt limit or for a <see cref="WorkHandlerResult.GiveUp"/>. After each write, or its refusal by the
-    /// fence, it raises <see cref="AttemptEnded"/>. It deletes the queue's expired items in batches of
+    /// queue's attempt limit or for a <see cref="WorkHandlerResult.GiveUp"/>. A claim beyond the attempt limit, which
+    /// follows an attempt whose lease ended without an outcome, gives its item up without running the handler, with a
+    /// reason that says so and no exception. After each write, or its refusal by the fence, it raises
+    /// <see cref="AttemptEnded"/>. It deletes the queue's expired items in batches of
     /// <see cref="WorkWorkerOptions.RetentionBatchSize"/>.
     /// </para>
     /// <para>
@@ -228,12 +231,13 @@ public sealed class WorkWorker
     /// heartbeat of the attempt, and once <see cref="WorkWorkerOptions.LeaseDuration"/> has passed, by the client's
     /// clock, since the last renewal of the attempt's lease was sent. Each attempt watches its lease with a timer of its
     /// own, so a worker that a slow subscriber, a slow statement or a failing database holds up still cancels the token
-    /// at the lease's end, when another worker may claim the item. A system timer can fire a few milliseconds late, so
-    /// another worker may already hold the item when the token is cancelled, and the fence then refuses this holder's
-    /// write. Each heartbeat ends at the earliest end of a lease it renews; that end is no failure, and the next
-    /// heartbeat goes at once, without the lease that ended. Otherwise the next one is due a heartbeat interval after the
-    /// earliest renewal of the running attempts, or after the last heartbeat when that came later, and one that failed
-    /// is tried again after <see cref="WorkWorkerOptions.FailureDelay"/> or
+    /// at the lease's end, when another worker may claim the item. The token is cancelled at the lease's end by the
+    /// worker's clock, as a system timer fires: up to one tick of it early, or a few milliseconds late, when another
+    /// worker may already hold the item. The fence, not the token, decides who may write: it refuses this holder's
+    /// write once another claim took the item. Each heartbeat ends at the earliest end of a lease it renews; that end is
+    /// no failure, and the next heartbeat goes at once, without the lease that ended. Otherwise the next one is due a
+    /// heartbeat interval after the earliest renewal of the running attempts, or after the last heartbeat when that came
+    /// later, and one that failed is tried again after <see cref="WorkWorkerOptions.FailureDelay"/> or
     /// <see cref="WorkWorkerOptions.HeartbeatInterval"/>, whichever is shorter.
     /// </para>
     /// <para>
@@ -256,9 +260,9 @@ public sealed class WorkWorker
     /// stop. After any other write of its own that ends an attempt, it takes what that write made claimable on the lane
     /// the write freed: it claims again when its last claim found more, and otherwise looks, which finds an item that
     /// the write made waiting at once, such as a completion of an item that an enqueue marked to run again. After a
-    /// retry, its next deadline is at most the retry's delay. While no lane is free it does not wait for its signal,
-    /// which a set then hands to another member or leaves pending for its next wait. A worker woken for nothing costs a
-    /// claim and a look.
+    /// retry, its next deadline is at most the retry's delay, unless a due row that another transaction locks makes the
+    /// look return zero, when W7's rule applies. While no lane is free it does not wait for its signal, which a set then
+    /// hands to another member or leaves pending for its next wait. A worker woken for nothing costs a claim and a look.
     /// </para>
     /// <para>
     /// When <paramref name="stoppingToken"/> is cancelled, the worker cancels the token of every running handler and
@@ -277,9 +281,7 @@ public sealed class WorkWorker
     /// <see cref="Failed"/> name.
     /// </para>
     /// <para>
-    /// Not implemented yet: the write of an attempt that ends with anything but
-    /// <see cref="WorkHandlerResult.Completed"/>, which until then writes nothing, raises no <see cref="AttemptEnded"/>
-    /// and leaves its item to its lease; and the deletes of expired items, with the wait for the next expiry.
+    /// Not implemented yet: the deletes of expired items, with the wait for the next expiry.
     /// </para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">
@@ -441,7 +443,7 @@ public sealed class WorkWorker
 
             if (ended is { IsCompletedSuccessfully: true })
             {
-                if (!ReportEnd(lanes.TakeEnded()))
+                if (!await EndAttemptAsync(lanes).ConfigureAwait(false))
                 {
                     _passNotBefore = Client.TimeProvider.GetUtcNow() + FailureDelay;
                 }
@@ -570,13 +572,13 @@ public sealed class WorkWorker
 
     // Sets the queue's key, so that another member of the group takes claimable work this worker does not (W16). A
     // failure is reported, and nothing more: a lost hand-on is covered by the idle bound.
-    private async Task HandOnAsync(CancellationToken stopToken)
+    private async Task HandOnAsync(CancellationToken cancellationToken)
     {
         try
         {
-            await Client.Signals.SetAsync(Queue.SignalKey, stopToken).ConfigureAwait(false);
+            await Client.Signals.SetAsync(Queue.SignalKey, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (stopToken.IsCancellationRequested)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
         }
         catch (Exception exception)
@@ -614,7 +616,7 @@ public sealed class WorkWorker
 
             if (ended.IsCompletedSuccessfully)
             {
-                ReportEnd(lanes.TakeEnded());
+                await EndAttemptAsync(lanes).ConfigureAwait(false);
             }
 
             if (heartbeat is { IsCompletedSuccessfully: true } && lanes.Free < Lanes)
@@ -624,11 +626,15 @@ public sealed class WorkWorker
         }
     }
 
-    // Reports how an attempt ended, from the run that TakeEnded took out: AttemptEnded after its write, Failed when the
-    // write failed, which leaves the item to its lease, and nothing when the run was cancelled or wrote nothing. False
-    // when the write failed.
-    private bool ReportEnd(Task<WorkAttemptEndedEventArgs?> ended)
+    // Takes the attempt that ended out of the lanes and reports how it ended: AttemptEnded after its write, Failed when
+    // the write failed, which leaves the item to its lease, and nothing when the run was cancelled. After a retry the
+    // claimable time it knows is at most the retry's delay away, also when the freed lane claims without a look; after a
+    // release it hands the signal on with no token, because the stop has cancelled its own (W16). False when the write
+    // failed.
+    private async Task<bool> EndAttemptAsync(WorkLanes lanes)
     {
+        Task<WorkAttemptEndedEventArgs> ended = lanes.TakeEnded();
+
         if (ended.IsFaulted)
         {
             RaiseFailed(ended.Exception.InnerException!);
@@ -636,9 +642,32 @@ public sealed class WorkWorker
             return false;
         }
 
-        if (ended is { IsCompletedSuccessfully: true, Result: { } attempt })
+        if (!ended.IsCompletedSuccessfully)
         {
-            Raise(AttemptEnded, attempt);
+            return true;
+        }
+
+        WorkAttemptEndedEventArgs attempt = ended.Result;
+
+        // The now of the retry's write, read before the raise, so that a slow subscriber does not move its deadline.
+        DateTimeOffset endedAt = Client.TimeProvider.GetUtcNow();
+        Raise(AttemptEnded, attempt);
+
+        if (attempt.Outcome == WorkAttemptOutcomeEnum.Retried)
+        {
+            TimeSpan delay = AttemptPolicy.GetRetryDelay(attempt.Item.Attempt, Queue.RetryDelay, Queue.MaxRetryDelay);
+            DateTimeOffset retryAt = endedAt + delay;
+
+            // The retry's due time comes from no look, so a claim at it does not follow a look that returned zero (W7).
+            if (!(_claimableAt <= retryAt))
+            {
+                _claimableAt = retryAt;
+                _lookReturnedZero = false;
+            }
+        }
+        else if (attempt.Outcome == WorkAttemptOutcomeEnum.Released)
+        {
+            await HandOnAsync(CancellationToken.None).ConfigureAwait(false);
         }
 
         return true;

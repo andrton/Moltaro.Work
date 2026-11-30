@@ -9,6 +9,8 @@ internal static class WorkChecks
 
     private const int MaxKeyLength = 200;
 
+    private const int MaxReasonLength = 4000;
+
     // The longest TimeSpan of a queue's options, and the longest delay of an enqueue.
     internal static readonly TimeSpan LongestQueueTime = TimeSpan.FromDays(3650);
 
@@ -58,6 +60,41 @@ internal static class WorkChecks
         {
             throw new ArgumentException("A reason is not empty and contains no U+0000 and no unpaired surrogate.", paramName);
         }
+    }
+
+    // The reason the worker writes with a retry or a give-up: U+0000 and each unpaired surrogate replaced with U+FFFD,
+    // so that every provider stores it, and at most 4000 characters, the length of SQL Server's column, 3999 when the
+    // 4000th is a high surrogate. Once replaced, every surrogate left is paired, so only that cut could split a pair.
+    internal static string CutReason(string reason)
+    {
+        char[]? replaced = null;
+
+        for (int index = 0; index < reason.Length; index++)
+        {
+            char character = reason[index];
+
+            if (char.IsHighSurrogate(character) && index + 1 < reason.Length && char.IsLowSurrogate(reason[index + 1]))
+            {
+                // A pair: its low half is skipped.
+                index++;
+            }
+            else if (character == '\0' || char.IsSurrogate(character))
+            {
+                replaced ??= reason.ToCharArray();
+                replaced[index] = '\uFFFD';
+            }
+        }
+
+        string storable = replaced is null ? reason : new string(replaced);
+
+        if (storable.Length <= MaxReasonLength)
+        {
+            return storable;
+        }
+
+        int length = char.IsHighSurrogate(storable[MaxReasonLength - 1]) ? MaxReasonLength - 1 : MaxReasonLength;
+
+        return storable[..length];
     }
 
     internal static void CheckTimeSpan(TimeSpan value, TimeSpan longest, string paramName)

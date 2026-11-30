@@ -15,29 +15,31 @@ factories of `WorkHandlerResult` check their reason and return their result,
 `WorkWorker.RunAsync` runs a worker: it checks the database, waits for its queue's signal, the
 next due time the database tells it or its idle bound, claims for its free lanes, runs the
 handler of each item on a lane of its own, renews the leases until the attempt's timeout, hands
-the signal on to the other workers of its queue, completes each item with the claim's fence and
-reports it through `AttemptEnded`, reports its own failures through `Failed`, and stops once its
-handlers have ended. An attempt that ends with anything but a completion writes nothing yet and
-leaves its item to its lease, the worker deletes no expired items yet, and
-`WorkClient.RequeueAsync` throws `NotSupportedException`. The providers
-`Moltaro.Work.PostgreSql`, `Moltaro.Work.SqlServer` and `Moltaro.Work.MySql` exist as their
-contracts and their schema scripts of version 1, which [storage](docs/storage.md) describes.
+the signal on to the other workers of its queue, and writes each outcome with the claim's fence: a
+completion, a retry after the queue's backoff, a give-up that makes the item dead with its reason,
+or, at its stop, a release that gives the attempt back. It reports each outcome through
+`AttemptEnded` and its own failures through `Failed`, and stops once its handlers have ended; it
+deletes no expired items yet. `WorkClient.RequeueAsync` puts a dead item back and wakes the
+workers of its queue. The providers `Moltaro.Work.PostgreSql`, `Moltaro.Work.SqlServer` and
+`Moltaro.Work.MySql` exist as their contracts and their schema scripts of version 1, which
+[storage](docs/storage.md) describes.
 Each script creates the tables on its database: PostgreSQL 15, SQL Server 2019 or MySQL 8.4, or
 later. Each store checks its data source and refuses the transaction of an enqueue on another
 database. The PostgreSQL store applies its schema where it is missing, checks the database,
-enqueues a coalescing item without a scope in the application's transaction, claims the items of
-a queue that is not scoped in batches under a lease, renews the leases, says when such a queue
-next has an item due, and completes a coalescing item without a scope, each write of a holder
-fenced; its other operations, and every operation of the SQL Server and MySQL stores, throw
+enqueues an item of every shape without a scope in the application's transaction, claims the
+items of a queue that is not scoped in batches under a lease, renews the leases, says when such a
+queue next has an item due, completes, retries, gives up and releases an item without a scope,
+each write of a holder fenced, and requeues a dead item; its operations on scopes and its delete
+of expired items, and every operation of the SQL Server and MySQL stores, throw
 `NotSupportedException`. The hosting package `Moltaro.Work.Hosting` registers the store, the
 client and a worker per queue in a .NET generic host, with a scope per item and its log lines.
-So an application on PostgreSQL can apply the schema, enqueue a coalescing item with its
-business write, wake the workers after its commit and have a worker handle the item, without a
-host or in one, as samples 02 to 04 and 08 to 10 show; retries, dead items, logs, runs, scopes
-and retention are planned. The first epic, the library up to its first release, is planned in
-[current work](docs/work/README.md); its second stage, the thinnest path on PostgreSQL, is done,
-and its third, which adds retries, dead items, logs, runs, scopes, retention and metrics on
-PostgreSQL, is next.
+So an application on PostgreSQL can apply the schema, enqueue coalescing, log and run items with
+its business write, wake the workers after its commit, have a worker handle, retry and give up
+the items and keep its runs, and requeue a dead item, without a host or in one, as samples 02 to
+06 and 08 to 10 show; scopes and retention are planned. The first epic, the library up to its
+first release, is planned in [current work](docs/work/README.md); its second stage, the thinnest
+path on PostgreSQL, is done, and its third, which adds retries, dead items, logs, runs, scopes,
+retention and metrics on PostgreSQL, is under way: retries, dead items, logs and runs work.
 
 ## What it is, and what it is not
 

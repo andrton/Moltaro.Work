@@ -51,7 +51,7 @@ namespace Moltaro.Work.Hosting;
 /// <term><c>Moltaro.Work.WorkWorker</c>, Warning</term>
 /// <description>
 /// The fence refused a write of the worker, because the lease of the attempt was lost and the item has a new holder;
-/// <c>Queue</c>, <c>ItemId</c>, <c>Attempt</c>.
+/// <c>Queue</c>, <c>ItemId</c>, <c>Attempt</c>, and the exception when it is set.
 /// </description>
 /// </item>
 /// <item>
