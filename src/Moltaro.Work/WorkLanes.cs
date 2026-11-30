@@ -119,7 +119,7 @@ internal sealed class WorkLanes
         DateTimeOffset endedBy = _heartbeatCutAt > sentAt ? _heartbeatCutAt.Value : sentAt;
         _heartbeatCutAt = null;
         Dictionary<WorkClaim, WorkAttempt> renewing = _running.Values
-            .Where(attempt => attempt.Renewing && !LeasePolicy.IsLost(endedBy, attempt.RenewalSentAt, _worker.LeaseDuration))
+            .Where(attempt => attempt.Renewing && LeasePolicy.GetLeaseEnd(attempt.RenewalSentAt, _worker.LeaseDuration) > endedBy)
             .ToDictionary(attempt => attempt.Claim);
 
         if (renewing.Count == 0)
@@ -127,7 +127,7 @@ internal sealed class WorkLanes
             return;
         }
 
-        DateTimeOffset leaseEnd = renewing.Values.Min(attempt => attempt.RenewalSentAt) + _worker.LeaseDuration;
+        DateTimeOffset leaseEnd = renewing.Values.Min(attempt => LeasePolicy.GetLeaseEnd(attempt.RenewalSentAt, _worker.LeaseDuration));
         using var expiry = new CancellationTokenSource(TimerDelay.Until(leaseEnd, sentAt), clock);
         using var heartbeatToken = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, expiry.Token);
 

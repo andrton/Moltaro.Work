@@ -19,8 +19,7 @@ internal sealed class WorkAttempt
     // The token of the handler: the stop and the timeout are linked into it, and a lost lease cancels it.
     private readonly CancellationTokenSource _handlerToken;
 
-    // Fires at the end of the lease, RenewalSentAt plus the lease duration, and asks LeasePolicy whether the lease is
-    // lost; a renewal moves it.
+    // Fires at the end of the lease, as LeasePolicy gives it, and checks that the end is reached; a renewal moves it.
     private readonly ITimer _leaseTimer;
 
     // Guards the fields below, which the loop, the lease timer and the end of RunAsync reach. The token is cancelled and
@@ -175,7 +174,7 @@ internal sealed class WorkAttempt
                 return;
             }
 
-            if (LeasePolicy.IsLost(now, _renewalSentAt, _worker.LeaseDuration))
+            if (now >= LeasePolicy.GetLeaseEnd(_renewalSentAt, _worker.LeaseDuration))
             {
                 _leaseLost = true;
                 _ = _handlerToken.CancelAsync();
@@ -190,6 +189,6 @@ internal sealed class WorkAttempt
 
     private TimeSpan LeaseTimerDelay(DateTimeOffset renewalSentAt, DateTimeOffset now)
     {
-        return TimerDelay.Until(renewalSentAt + _worker.LeaseDuration, now);
+        return TimerDelay.Until(LeasePolicy.GetLeaseEnd(renewalSentAt, _worker.LeaseDuration), now);
     }
 }

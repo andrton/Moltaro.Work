@@ -60,6 +60,14 @@ internal static class WorkChecks
         }
     }
 
+    // The reason the worker writes with a retry or a give-up: U+0000 and each unpaired surrogate replaced with U+FFFD,
+    // so that every provider stores it, and at most 4000 characters, the length of SQL Server's column, 3999 when the
+    // 4000th is a high surrogate.
+    internal static string CutReason(string reason)
+    {
+        throw new NotSupportedException("Cutting a reason is not implemented yet.");
+    }
+
     internal static void CheckTimeSpan(TimeSpan value, TimeSpan longest, string paramName)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(value, TimeSpan.Zero, paramName);
