@@ -776,6 +776,10 @@ public abstract class WorkerConformance
             await signals.SetAsync("moltaro.work." + queue.Name, cancellationToken);
             await secondStarted.Task.WaitAsync(cancellationToken);
             Assert.False(token.IsCancellationRequested);
+
+            // With both lanes busy the worker waits for the heartbeat of both attempts, a heartbeat interval after their
+            // claims; the time moves once that timer is armed.
+            await clock.WaitForTimersAsync(1, start + options.HeartbeatInterval, cancellationToken);
             clock.Advance(options.HeartbeatInterval);
 
             WorkAttemptEndedEventArgs refused = await worker.NextAttemptEndedAsync(cancellationToken);
