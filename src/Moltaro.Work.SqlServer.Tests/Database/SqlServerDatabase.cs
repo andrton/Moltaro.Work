@@ -86,6 +86,12 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         throw new NotSupportedException("Counting the statements of the SQL Server store is not implemented yet.");
     }
 
+    // S14 makes a store over a data source of a port where no server listens, as the PostgreSQL project does.
+    public override IWorkStore CreateUnreachableStore()
+    {
+        throw new NotSupportedException("A SQL Server store of a server that cannot be reached is not implemented yet.");
+    }
+
     public override async Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken)
     {
         return await DataSource.OpenConnectionAsync(cancellationToken);

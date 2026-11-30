@@ -4,8 +4,7 @@ using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Tests.Workers;
 
-// The checks of the constructor of WorkWorker and of RunAsync. Running a worker is not implemented yet, so a run that
-// passes the checks throws NotSupportedException.
+// The checks of the constructor of WorkWorker and of RunAsync.
 public sealed class WorkWorkerTests : IAsyncDisposable
 {
     private static readonly WorkQueue Balances = new("balances", WorkShapeEnum.Coalescing);
@@ -48,14 +47,6 @@ public sealed class WorkWorkerTests : IAsyncDisposable
         var worker = new WorkWorker(_client, Balances, new CompletingHandler());
 
         Assert.Same(Balances, worker.Queue);
-    }
-
-    [Fact]
-    public void A_run_that_passes_its_checks_is_not_supported_yet()
-    {
-        var worker = new WorkWorker(_client, Balances, new CompletingHandler());
-
-        Assert.Throws<NotSupportedException>(() => { _ = worker.RunAsync(TestContext.Current.CancellationToken); });
     }
 
     [Fact]

@@ -22,7 +22,7 @@ public sealed class AddWorkWorkerTests
     private static readonly WorkQueue BalancesOnce =
         new("balances", WorkShapeEnum.Coalescing, new WorkQueueOptions { AttemptLimit = 1 });
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_worker_uses_a_client_that_the_application_registered_without_AddWork()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -43,7 +43,7 @@ public sealed class AddWorkWorkerTests
         Assert.Equal(7, item.Item.Id);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_handler_runs_in_a_scope_of_its_own_for_every_item()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -64,7 +64,7 @@ public sealed class AddWorkWorkerTests
         Assert.NotSame(first.Services, second.Services);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_worker_stops_with_the_application_after_its_handlers_ended()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -83,7 +83,7 @@ public sealed class AddWorkWorkerTests
         Assert.True(handled.HasEnded(7));
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void A_second_worker_of_one_queue_is_refused()
     {
         var services = new ServiceCollection();
@@ -165,7 +165,7 @@ public sealed class AddWorkWorkerTests
         Assert.Same(ThrowingHandler.Failure, entry.Exception);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_write_that_the_fence_refused_is_logged_as_a_warning_with_its_queue_item_and_attempt()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -187,7 +187,7 @@ public sealed class AddWorkWorkerTests
         Assert.Null(entry.Exception);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_failure_of_the_worker_is_logged_as_an_error_with_its_queue()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

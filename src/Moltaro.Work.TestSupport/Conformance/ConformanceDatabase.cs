@@ -23,6 +23,10 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     // statements. The run disposes the data source.
     public abstract IWorkStore CreateStore(StatementCount statements);
 
+    // A new store of the provider over a data source of a server that cannot be reached: every operation fails with the
+    // driver's DbException, as when the database is down. The run disposes the data source.
+    public abstract IWorkStore CreateUnreachableStore();
+
     // A database of its own on the run's server, created empty, without the schema, for a case of the area Schema. The
     // case disposes it, which drops it.
     public abstract Task<ConformanceDatabase> CreateEmptyDatabaseAsync(CancellationToken cancellationToken);

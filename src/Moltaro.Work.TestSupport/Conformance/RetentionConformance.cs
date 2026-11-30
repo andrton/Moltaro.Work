@@ -1,7 +1,8 @@
 namespace Moltaro.Work.TestSupport.Conformance;
 
 // Retention (rule 11 of concept section 3): expired items are deleted in bounded batches, a finished run after the
-// finished retention and a dead item after the dead one, and never an item that is not finished or dead.
+// finished retention and a dead item after the dead one, and never an item that is not finished or dead; the next
+// expiry says when the next one is due.
 public abstract class RetentionConformance
 {
     private static readonly TimeSpan Retention = TimeSpan.FromHours(1);
@@ -65,6 +66,33 @@ public abstract class RetentionConformance
 
         await _database.MoveClockAsync(queue, Retention, cancellationToken);
         Assert.Equal(1, await store.DeleteExpiredAsync(queue, 10, cancellationToken));
+    }
+
+    // W6: the next expiry is a duration from the database's now. The dead run ends half an hour before the finished one,
+    // under a dead retention twice the finished one: the finished run expires first, an hour from now, which a next
+    // expiry that applied one retention to both states, or swapped them, would put elsewhere.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task The_next_expiry_is_the_end_of_the_retention_of_the_earliest_finished_run_or_dead_item_by_its_state()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        var options = new WorkQueueOptions { FinishedRetention = Retention, DeadRetention = Retention * 2 };
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run, options);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "import-1", null, cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "import-2", null, cancellationToken);
+        IReadOnlyList<WorkClaim> claims = (await store.ClaimAsync(queue, 2, ConformanceDatabase.Lease, cancellationToken)).Claims;
+        Assert.Equal(2, claims.Count);
+        Assert.Null((await store.GetNextDueAsync(queue, cancellationToken)).UntilExpired);
+
+        Assert.True(await store.GiveUpAsync(claims[0], "The file is gone.", cancellationToken));
+        await _database.MoveClockAsync(queue, Retention / 2, cancellationToken);
+        Assert.True(await store.CompleteAsync(claims[1], cancellationToken));
+
+        TimeSpan? untilExpired = (await store.GetNextDueAsync(queue, cancellationToken)).UntilExpired;
+        Assert.InRange(untilExpired!.Value, Retention - TimeSpan.FromMinutes(1), Retention);
+
+        await _database.MoveClockAsync(queue, Retention, cancellationToken);
+        Assert.Equal(TimeSpan.Zero, (await store.GetNextDueAsync(queue, cancellationToken)).UntilExpired);
     }
 
     [Fact(Skip = SkipReason.NotImplemented)]

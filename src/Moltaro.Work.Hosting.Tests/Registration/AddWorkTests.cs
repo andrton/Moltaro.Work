@@ -12,7 +12,7 @@ public sealed class AddWorkTests
 {
     private static readonly WorkQueue Balances = new("balances", WorkShapeEnum.Coalescing);
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_client_resolves_over_the_registered_store_and_signals()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

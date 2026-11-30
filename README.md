@@ -10,23 +10,31 @@ dead items, clean up by retention, wake at once with
 In development. The [concept](docs/concept.md) is agreed. The core package `Moltaro.Work`
 exists as its public contract, documented: its types check their arguments and options, the
 factories of `WorkHandlerResult` check their reason and return their result,
-`WorkClient.Join` and `WorkTransaction.EnqueueAsync` hand a checked enqueue to the provider,
-`WorkTransaction.WakeAsync` sets the signal of each queue that the transaction enqueued into, and
-every other entry point throws `NotSupportedException`. The providers
+`WorkClient.Join` and `WorkTransaction.EnqueueAsync` hand a checked enqueue to the provider, and
+`WorkTransaction.WakeAsync` sets the signal of each queue that the transaction enqueued into.
+`WorkWorker.RunAsync` runs a worker: it checks the database, waits for its queue's signal, the
+next due time the database tells it or its idle bound, claims for its free lanes, runs the
+handler of each item on a lane of its own, renews the leases until the attempt's timeout, hands
+the signal on to the other workers of its queue, completes each item with the claim's fence and
+reports it through `AttemptEnded`, reports its own failures through `Failed`, and stops once its
+handlers have ended. An attempt that ends with anything but a completion writes nothing yet and
+leaves its item to its lease, the worker deletes no expired items yet, and
+`WorkClient.RequeueAsync` throws `NotSupportedException`. The providers
 `Moltaro.Work.PostgreSql`, `Moltaro.Work.SqlServer` and `Moltaro.Work.MySql` exist as their
 contracts and their schema scripts of version 1, which [storage](docs/storage.md) describes.
 Each script creates the tables on its database: PostgreSQL 15, SQL Server 2019 or MySQL 8.4, or
 later. Each store checks its data source and refuses the transaction of an enqueue on another
 database. The PostgreSQL store applies its schema where it is missing, checks the database,
 enqueues a coalescing item without a scope in the application's transaction, claims the items of
-a queue that is not scoped in batches under a lease, renews the leases and completes a coalescing
-item without a scope, each write of a holder fenced; its other operations, and every operation of
-the SQL Server and MySQL stores, throw `NotSupportedException`. The hosting package
-`Moltaro.Work.Hosting` exists as its contract: `AddWork` and `AddWorkWorker` check their
-arguments and throw `NotSupportedException`. So an
-application on PostgreSQL can apply the schema, enqueue a coalescing item with its business write
-and wake the workers after its commit, as samples 02 and 09 show; no worker runs yet, so nothing
-below handles an item today. The first epic, the library up to its first release, is planned in
+a queue that is not scoped in batches under a lease, renews the leases, says when such a queue
+next has an item due, and completes a coalescing item without a scope, each write of a holder
+fenced; its other operations, and every operation of the SQL Server and MySQL stores, throw
+`NotSupportedException`. The hosting package `Moltaro.Work.Hosting` registers the store, the
+client and a worker per queue in a .NET generic host, with a scope per item and its log lines.
+So an application on PostgreSQL can apply the schema, enqueue a coalescing item with its
+business write, wake the workers after its commit and have a worker handle the item, without a
+host or in one, as samples 02 to 04 and 08 to 10 show; retries, dead items, logs, runs, scopes
+and retention are planned. The first epic, the library up to its first release, is planned in
 [current work](docs/work/README.md); its second stage, the thinnest path on PostgreSQL, is under
 way.
 
@@ -149,8 +157,7 @@ of file X: enqueued 10:00, 2 attempts, finished 10:03".
 ## Quick start
 
 The code below is taken from sample 04 of `src/Moltaro.Work.Samples`, shortened: an
-application in a .NET generic host, here on PostgreSQL. It compiles against the contract
-and runs once the library is implemented, as "Status" says.
+application in a .NET generic host, here on PostgreSQL. It runs today, as "Status" says.
 
 Declare each queue once, as a static field that the code that enqueues and the worker share:
 

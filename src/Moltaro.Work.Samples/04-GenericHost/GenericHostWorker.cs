@@ -21,58 +21,55 @@ internal static class GenericHostWorker
         // Keeps the output of the sample to its own lines and to the log lines of the libraries.
         builder.Services.Configure<ConsoleLifetimeOptions>(options => options.SuppressStatusMessages = true);
 
-        try
+        // The signal host first, so that its port is bound before the worker starts.
+        builder.Services.AddSignalHost(options =>
         {
-            // The signal host first, so that its port is bound before the worker starts.
-            builder.Services.AddSignalHost(options =>
-            {
-                options.ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0);
-                options.Token = RandomNumberGenerator.GetHexString(32);
-            });
+            options.ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0);
+            options.Token = RandomNumberGenerator.GetHexString(32);
+        });
 
-            // The application's data source, which the container creates and disposes, and the store over it.
-            builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
-            builder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
+        // The application's data source, which the container creates and disposes, and the store over it.
+        builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
+        builder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
 
-            // One worker of the queue, with two handlers at once; each item gets a scope and a handler of its own.
-            builder.Services.AddWorkWorker<PriceListHandler>(Queues.PriceLists, options => options.Lanes = 2);
+        // One worker of the queue, with two handlers at once; each item gets a scope and a handler of its own.
+        builder.Services.AddWorkWorker<PriceListHandler>(Queues.PriceLists, options => options.Lanes = 2);
 
-            using IHost app = builder.Build();
+        using IHost app = builder.Build();
 
-            // The schema of Moltaro.Work, applied where it is missing through the container's store, before the start
-            // runs the worker.
-            await app.Services.GetRequiredService<IWorkStore>().ApplySchemaAsync(cancellationToken);
+        // The schema of Moltaro.Work, applied where it is missing through the container's store, before the start
+        // runs the worker.
+        await app.Services.GetRequiredService<IWorkStore>().ApplySchemaAsync(cancellationToken);
 
-            await app.StartAsync(cancellationToken);
+        await app.StartAsync(cancellationToken);
 
-            Console.WriteLine("The application started, and its worker of price-lists with it.");
+        Console.WriteLine("The application started, and its worker of price-lists with it.");
 
-            // Code of the application after the start, such as an API endpoint that changed the prices of list 3.
-            WorkClient client = app.Services.GetRequiredService<WorkClient>();
-            NpgsqlDataSource dataSource = app.Services.GetRequiredService<NpgsqlDataSource>();
+        // Code of the application after the start, such as an API endpoint that changed the prices of list 3.
+        WorkClient client = app.Services.GetRequiredService<WorkClient>();
+        NpgsqlDataSource dataSource = app.Services.GetRequiredService<NpgsqlDataSource>();
 
-            await using (NpgsqlConnection connection = await dataSource.OpenConnectionAsync(cancellationToken))
-            await using (NpgsqlTransaction transaction = await connection.BeginTransactionAsync(cancellationToken))
-            {
-                WorkTransaction work = client.Join(transaction);
-                WorkEnqueueResult enqueued = await work.EnqueueAsync(
-                    Queues.PriceLists,
-                    key: "price-list-3",
-                    cancellationToken: cancellationToken);
-                await transaction.CommitAsync(cancellationToken);
-                await work.WakeAsync(cancellationToken);
-
-                Console.WriteLine($"Committed price list 3: {enqueued.Status}, item {enqueued.ItemId}.");
-            }
-
-            // The handler stops the application once it has handled the item.
-            await app.WaitForShutdownAsync(cancellationToken);
-
-            Console.WriteLine("The application stopped, and its worker with it.");
-        }
-        catch (NotSupportedException exception)
+        await using (NpgsqlConnection connection = await dataSource.OpenConnectionAsync(cancellationToken))
+        await using (NpgsqlTransaction transaction = await connection.BeginTransactionAsync(cancellationToken))
         {
-            Console.WriteLine($"Stops here: {exception.Message}");
+            WorkTransaction work = client.Join(transaction);
+            WorkEnqueueResult enqueued = await work.EnqueueAsync(
+                Queues.PriceLists,
+                key: "price-list-3",
+                cancellationToken: cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+            await work.WakeAsync(cancellationToken);
+
+            Console.WriteLine($"Committed price list 3: {enqueued.Status}, item {enqueued.ItemId}.");
         }
+
+        // The handler stops the application once it has handled the item. The sample waits at most 30 seconds for it,
+        // far more than it needs, so that it never hangs.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(TimeSpan.FromSeconds(30));
+
+        await app.WaitForShutdownAsync(deadline.Token);
+
+        Console.WriteLine("The application stopped, and its worker with it.");
     }
 }

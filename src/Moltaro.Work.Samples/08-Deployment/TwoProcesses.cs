@@ -24,75 +24,68 @@ internal static class TwoProcesses
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(TimeSpan.FromSeconds(30));
 
-        try
+        // The worker service: the reachable signal host, the store and the client, and the worker of the queue.
+        HostApplicationBuilder workerBuilder = Host.CreateApplicationBuilder();
+        workerBuilder.Services.Configure<ConsoleLifetimeOptions>(options => options.SuppressStatusMessages = true);
+        workerBuilder.Services.AddSignalHost(options =>
         {
-            // The worker service: the reachable signal host, the store and the client, and the worker of the queue.
-            HostApplicationBuilder workerBuilder = Host.CreateApplicationBuilder();
-            workerBuilder.Services.Configure<ConsoleLifetimeOptions>(options => options.SuppressStatusMessages = true);
-            workerBuilder.Services.AddSignalHost(options =>
-            {
-                // In production a fixed address and port that the other processes are configured with; here the
-                // loopback address and a port the system chooses.
-                options.ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0);
-                options.Token = token;
-            });
-            workerBuilder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
-            workerBuilder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
-            workerBuilder.Services.AddWorkWorker<ShippingLabelHandler>(Queues.ShippingLabels);
+            // In production a fixed address and port that the other processes are configured with; here the
+            // loopback address and a port the system chooses.
+            options.ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0);
+            options.Token = token;
+        });
+        workerBuilder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
+        workerBuilder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
+        workerBuilder.Services.AddWorkWorker<ShippingLabelHandler>(Queues.ShippingLabels);
 
-            using IHost workerService = workerBuilder.Build();
+        using IHost workerService = workerBuilder.Build();
 
-            await workerService.StartAsync(deadline.Token);
+        await workerService.StartAsync(deadline.Token);
 
-            EndPoint hostEndPoint = workerService.Services.GetRequiredService<SignalHost>().LocalEndPoint!;
+        EndPoint hostEndPoint = workerService.Services.GetRequiredService<SignalHost>().LocalEndPoint!;
 
-            Console.WriteLine($"The worker service started, with the signal host of the deployment on {hostEndPoint}.");
+        Console.WriteLine($"The worker service started, with the signal host of the deployment on {hostEndPoint}.");
 
-            // The web application: a signal client of that host, and the store and client to enqueue with. Without a
-            // reachable signal host its wakes reach no worker, and the workers still find its items, but only at their
-            // idle bound.
-            HostApplicationBuilder webBuilder = Host.CreateApplicationBuilder();
-            webBuilder.Services.Configure<ConsoleLifetimeOptions>(options => options.SuppressStatusMessages = true);
-            webBuilder.Services.AddSignalClient(options =>
-            {
-                options.HostEndPoint = hostEndPoint;
-                options.Token = token;
-            });
-            webBuilder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
-            webBuilder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
-
-            using IHost webApplication = webBuilder.Build();
-
-            // The sample waits for the client to connect, so that the wake of its first commit reaches the host. An
-            // application does not wait: a wake that finds no connection is covered by the idle bound.
-            var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            SignalClient signalClient = webApplication.Services.GetRequiredService<SignalClient>();
-            signalClient.StateChanged += (_, changed) =>
-            {
-                if (changed.State == SignalConnectionStateEnum.Connected)
-                {
-                    connected.TrySetResult();
-                }
-            };
-
-            await webApplication.StartAsync(deadline.Token);
-            await connected.Task.WaitAsync(deadline.Token);
-
-            Console.WriteLine("The web application started, and its signal client is connected to the host.");
-
-            // Code of the web application, such as an endpoint that placed order 21.
-            await PlaceOrderAsync(webApplication.Services, deadline.Token);
-
-            // The handler stops the worker service once it has handled the item.
-            await workerService.WaitForShutdownAsync(deadline.Token);
-            await webApplication.StopAsync(deadline.Token);
-
-            Console.WriteLine("Both processes stopped.");
-        }
-        catch (NotSupportedException exception)
+        // The web application: a signal client of that host, and the store and client to enqueue with. Without a
+        // reachable signal host its wakes reach no worker, and the workers still find its items, but only at their
+        // idle bound.
+        HostApplicationBuilder webBuilder = Host.CreateApplicationBuilder();
+        webBuilder.Services.Configure<ConsoleLifetimeOptions>(options => options.SuppressStatusMessages = true);
+        webBuilder.Services.AddSignalClient(options =>
         {
-            Console.WriteLine($"Stops here: {exception.Message}");
-        }
+            options.HostEndPoint = hostEndPoint;
+            options.Token = token;
+        });
+        webBuilder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
+        webBuilder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
+
+        using IHost webApplication = webBuilder.Build();
+
+        // The sample waits for the client to connect, so that the wake of its first commit reaches the host. An
+        // application does not wait: a wake that finds no connection is covered by the idle bound.
+        var connected = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        SignalClient signalClient = webApplication.Services.GetRequiredService<SignalClient>();
+        signalClient.StateChanged += (_, changed) =>
+        {
+            if (changed.State == SignalConnectionStateEnum.Connected)
+            {
+                connected.TrySetResult();
+            }
+        };
+
+        await webApplication.StartAsync(deadline.Token);
+        await connected.Task.WaitAsync(deadline.Token);
+
+        Console.WriteLine("The web application started, and its signal client is connected to the host.");
+
+        // Code of the web application, such as an endpoint that placed order 21.
+        await PlaceOrderAsync(webApplication.Services, deadline.Token);
+
+        // The handler stops the worker service once it has handled the item.
+        await workerService.WaitForShutdownAsync(deadline.Token);
+        await webApplication.StopAsync(deadline.Token);
+
+        Console.WriteLine("Both processes stopped.");
     }
 
     private static async Task PlaceOrderAsync(IServiceProvider services, CancellationToken cancellationToken)

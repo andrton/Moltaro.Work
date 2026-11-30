@@ -42,18 +42,6 @@ An entry is a table:
 | **Since** | Epic 1, S2 |
 | **Until** | Permanent |
 
-### X2. A suppressed warning on the events of `WorkWorker` until S7
-
-| | |
-| --- | --- |
-| **Rule** | "C# on .NET 10, nullable enabled, warnings are errors." |
-| **Departure** | `#pragma warning disable CS0067` and its `restore` around the events `Failed` and `AttemptEnded` in `src/Moltaro.Work/WorkWorker.cs` |
-| **Why** | The events are part of the contract, `Failed` of S1 and `AttemptEnded` of S4B, but nothing raises them before S7 implements `RunAsync`. Until then the compiler reports CS0067, "the event is never used", and the build fails |
-| **Kept small by** | One warning, on the two events, with a comment that names S7 |
-| **Approved** | By the owner, 27 November 2026; for `AttemptEnded` with the API review, 29 November 2026 |
-| **Since** | Epic 1, S1; for `AttemptEnded`, S4B |
-| **Until** | Epic 1, S7, which raises both events and removes the pragma |
-
 ### X3. Shared conformance cases skipped by provider until S15
 
 | | |
@@ -72,4 +60,14 @@ None.
 
 ## Ended
 
-None.
+### X2. A suppressed warning on the events of `WorkWorker` until S7
+
+| | |
+| --- | --- |
+| **Rule** | "C# on .NET 10, nullable enabled, warnings are errors." |
+| **Departure** | `#pragma warning disable CS0067` and its `restore` around the events `Failed` and `AttemptEnded` in `src/Moltaro.Work/WorkWorker.cs` |
+| **Why** | The events are part of the contract, `Failed` of S1 and `AttemptEnded` of S4B, but nothing raises them before S7 implements `RunAsync`. Until then the compiler reports CS0067, "the event is never used", and the build fails |
+| **Kept small by** | One warning, on the two events, with a comment that names S7 |
+| **Approved** | By the owner, 27 November 2026; for `AttemptEnded` with the API review, 29 November 2026 |
+| **Since** | Epic 1, S1; for `AttemptEnded`, S4B |
+| **Until** | Epic 1, S7, which raised both events and removed the pragma |

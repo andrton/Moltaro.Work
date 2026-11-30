@@ -33,10 +33,11 @@ namespace Moltaro.Work.PostgreSql;
 /// <para>
 /// Every member may be called from any thread at any time. Implemented so far: <see cref="ApplySchemaAsync"/>,
 /// <see cref="CheckDatabaseAsync"/>, <see cref="EnqueueAsync"/> and <see cref="CompleteAsync"/> of a coalescing item
-/// without a scope, <see cref="ClaimAsync"/> of a queue that is not scoped, and <see cref="HeartbeatAsync"/>. Not
-/// implemented yet: an enqueue or a completion of a log or run item or of an item with a scope, a claim in a scoped
-/// queue, and every other operation of <see cref="IWorkStore"/>; each throws <see cref="NotSupportedException"/> after
-/// its checks, and a token that is already cancelled gives a cancelled task before that.
+/// without a scope, <see cref="ClaimAsync"/> and <see cref="GetNextDueAsync"/> of a queue that is not scoped, and
+/// <see cref="HeartbeatAsync"/>. Not implemented yet: an enqueue or a completion of a log or run item or of an item
+/// with a scope, a claim and the next due times of a scoped queue, and every other operation of
+/// <see cref="IWorkStore"/>; each throws <see cref="NotSupportedException"/> after its checks, and a token that is
+/// already cancelled gives a cancelled task before that.
 /// </para>
 /// </remarks>
 public sealed class PostgreSqlWorkStore : IWorkStore
@@ -238,7 +239,17 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     /// <inheritdoc/>
     public Task<WorkNextDue> GetNextDueAsync(WorkQueue queue, CancellationToken cancellationToken)
     {
-        return NotImplementedYet<WorkNextDue>("Reading the next due times", cancellationToken);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<WorkNextDue>(cancellationToken);
+        }
+
+        if (queue.Scoped)
+        {
+            throw new NotSupportedException("Reading the next due times of a scoped queue on PostgreSQL is not implemented yet.");
+        }
+
+        return ReadNextDueAsync(queue, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -456,6 +467,32 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         SELECT (SELECT count(*) FROM deleted) + (SELECT count(*) FROM waiting) = 1
         """;
 
+    // The next due times of an unscoped queue, in one statement, as durations in microseconds from
+    // statement_timestamp(), the database's now; negative once the time has passed, and NULL where there is none. An
+    // item is claimable at once while a held item's lease has ended, and otherwise when its earliest waiting item is
+    // due: a lease that has not ended is never a due time (W7). The next expiry is the earlier of the ends of the
+    // retentions of the earliest finished item and of the earliest dead one, each by the retention of its state. Each
+    // minimum is read from the first entry of its partial index.
+    private const string NextDueSql =
+        """
+        SELECT
+            CASE
+                WHEN EXISTS (
+                    SELECT FROM moltaro_work_item
+                    WHERE queue = @queue AND state = 2 AND lease_until <= statement_timestamp()
+                ) THEN 0
+                ELSE ceil(extract(epoch FROM (
+                    SELECT min(due_at) FROM moltaro_work_item WHERE queue = @queue AND state = 1
+                ) - statement_timestamp()) * 1000000)::bigint
+            END AS until_claimable,
+            ceil(extract(epoch FROM least(
+                (SELECT min(finished_at) FROM moltaro_work_item WHERE queue = @queue AND state = 3)
+                    + @finished_retention * interval '1 microsecond',
+                (SELECT min(finished_at) FROM moltaro_work_item WHERE queue = @queue AND state = 4)
+                    + @dead_retention * interval '1 microsecond'
+            ) - statement_timestamp()) * 1000000)::bigint AS until_expired
+        """;
+
     // Claims, on a connection and in a READ COMMITTED transaction of the store's own, as ClaimSql says.
     private async Task<WorkClaimResult> ClaimUnscopedAsync(
         WorkQueue queue,
@@ -564,6 +601,46 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
         return completed;
+    }
+
+    // Reads the next due times, on a connection and in a READ COMMITTED transaction of the store's own, as NextDueSql
+    // says.
+    private async Task<WorkNextDue> ReadNextDueAsync(WorkQueue queue, CancellationToken cancellationToken)
+    {
+        await using var connection = (NpgsqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        await using NpgsqlTransaction transaction = await connection
+            .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            .ConfigureAwait(false);
+        WorkNextDue next;
+
+        await using (var read = new NpgsqlCommand(NextDueSql, connection, transaction))
+        {
+            read.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
+            read.Parameters.Add(new NpgsqlParameter<long>("finished_retention", ToMicroseconds(queue.FinishedRetention)));
+            read.Parameters.Add(new NpgsqlParameter<long>("dead_retention", ToMicroseconds(queue.DeadRetention)));
+
+            await using NpgsqlDataReader reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+
+            next = new WorkNextDue(UntilReached(reader, 0), UntilReached(reader, 1));
+        }
+
+        await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+        return next;
+    }
+
+    // A duration of NextDueSql: zero once the time has passed, null where there is none.
+    private static TimeSpan? UntilReached(NpgsqlDataReader reader, int ordinal)
+    {
+        if (reader.IsDBNull(ordinal))
+        {
+            return null;
+        }
+
+        long microseconds = reader.GetInt64(ordinal);
+
+        return microseconds <= 0 ? TimeSpan.Zero : TimeSpan.FromTicks(microseconds * TimeSpan.TicksPerMicrosecond);
     }
 
     // Reads the schema's version and applies the script where the schema is missing, in one transaction, all or

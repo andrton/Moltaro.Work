@@ -9,35 +9,38 @@ namespace Moltaro.Work.Samples.Retries;
 // reason, and the requeue that puts the dead item back once the cause is fixed.
 internal static class RetriesAndRequeue
 {
-    public static async Task RunAsync(string connectionString, CancellationToken cancellationToken)
+    // The worker leaves an attempt that does not complete to its lease, and reports no outcome of it, until it writes
+    // retries and give-ups; the workers below would wait for outcomes that do not come, so the sample stops before them.
+    public static Task RunAsync(string connectionString, CancellationToken cancellationToken)
+    {
+        Console.WriteLine("Stops here: the worker's write of a retry and of a give-up is not implemented yet.");
+
+        return Task.CompletedTask;
+    }
+
+    // The sample itself, which RunAsync runs once the worker writes retries and give-ups.
+    private static async Task RunWorkersAsync(string connectionString, CancellationToken cancellationToken)
     {
         await using NpgsqlDataSource dataSource = NpgsqlDataSource.Create(connectionString);
 
         var exportHandler = new InvoiceExportHandler();
         var webhookHandler = new WebhookHandler();
 
-        try
-        {
-            await WorkerWithoutHost.RunWorkerAsync(
-                dataSource,
-                Queues.InvoiceExports,
-                _ => exportHandler,
-                options: null,
-                ExportAsync,
-                cancellationToken);
+        await WorkerWithoutHost.RunWorkerAsync(
+            dataSource,
+            Queues.InvoiceExports,
+            _ => exportHandler,
+            options: null,
+            ExportAsync,
+            cancellationToken);
 
-            await WorkerWithoutHost.RunWorkerAsync(
-                dataSource,
-                Queues.WebhookDeliveries,
-                _ => webhookHandler,
-                options: null,
-                DeliverAsync,
-                cancellationToken);
-        }
-        catch (NotSupportedException exception)
-        {
-            Console.WriteLine($"Stops here: {exception.Message}");
-        }
+        await WorkerWithoutHost.RunWorkerAsync(
+            dataSource,
+            Queues.WebhookDeliveries,
+            _ => webhookHandler,
+            options: null,
+            DeliverAsync,
+            cancellationToken);
 
         // Invoice 42 is exported at its second attempt; invoice 43 is given up at its first.
         async Task ExportAsync(WorkClient client, WorkWorker worker, CancellationToken token)
