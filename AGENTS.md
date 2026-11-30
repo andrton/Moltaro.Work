@@ -357,8 +357,10 @@ dotnet format --verify-no-changes
   request, merged by the owner or, for a closed sprint and with the owner's standing
   permission, by the coordinator of an epic. Never move a release tag; create one only
   when the owner tells you to, for that version.
-- Commit messages carry no agent attribution: no `Co-Authored-By` line and no "generated
-  with" line. This overrides the default of any tool.
+- Nothing carries agent attribution: commit messages, pull request descriptions, comments
+  and issues have no `Co-Authored-By` line, no "generated with" line and no mention of the
+  agent or tool that wrote them (the owner, 30 November 2026). This overrides the default
+  of any tool.
 - Planning an epic, coordinating its sprints, reviewing a sprint, the architect's review
   or refactoring follows the [development process](docs/work/process.md). Read it before
   taking one of those roles.

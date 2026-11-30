@@ -31,10 +31,8 @@ namespace Moltaro.Work.PostgreSql;
 /// <c>insufficient_privilege</c> (42501).
 /// </para>
 /// <para>
-/// Every member may be called from any thread at any time. Implemented so far: every member but
-/// <see cref="DeleteExpiredAsync"/>, for items of every shape, with a scope or without one. Not implemented yet:
-/// <see cref="DeleteExpiredAsync"/>, which throws <see cref="NotSupportedException"/> after its checks, and a token
-/// that is already cancelled gives a cancelled task before that.
+/// Every member may be called from any thread at any time. Every member is implemented, for items of every shape, with
+/// a scope or without one.
 /// </para>
 /// </remarks>
 public sealed class PostgreSqlWorkStore : IWorkStore
@@ -267,7 +265,12 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     /// <inheritdoc/>
     public Task<int> DeleteExpiredAsync(WorkQueue queue, int count, CancellationToken cancellationToken)
     {
-        return NotImplementedYet<int>("Deleting expired items", cancellationToken);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<int>(cancellationToken);
+        }
+
+        return DeleteExpiredItemsAsync(queue, count, cancellationToken);
     }
 
     // Adds a waiting item of the key, or coalesces into the item of the key while it waits or is held: one row per key
@@ -733,6 +736,48 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // The index whose unique violation a requeue reports as KeyActive.
     private const string ActiveKeyIndex = "moltaro_work_item_active_key";
 
+    // The delete of expired items, in one statement (rule 11). Each state is read in the order of finished_at through the
+    // index on queue, state and finished_at, from its own range, under its own retention, at most the count of each,
+    // skipping the rows that another transaction locks, such as a requeue or an enqueue that revives a dead item, so that
+    // the delete waits for no transaction and deletes nothing that one may change. A row that a transaction changed and
+    // committed after the statement's snapshot is locked in its latest version and judged by its state and finished_at
+    // there, and left when it no longer passes. The oldest of both states together are deleted, at most the count; the
+    // other rows it locked stay locked until its transaction ends, a moment later.
+    private const string DeleteExpiredSql =
+        """
+        WITH finished AS (
+            SELECT id, finished_at
+            FROM moltaro_work_item
+            WHERE queue = @queue AND state = 3
+                AND finished_at <= statement_timestamp() - @finished_retention * interval '1 microsecond'
+            ORDER BY finished_at
+            LIMIT @count
+            FOR UPDATE SKIP LOCKED
+        ),
+        dead AS (
+            SELECT id, finished_at
+            FROM moltaro_work_item
+            WHERE queue = @queue AND state = 4
+                AND finished_at <= statement_timestamp() - @dead_retention * interval '1 microsecond'
+            ORDER BY finished_at
+            LIMIT @count
+            FOR UPDATE SKIP LOCKED
+        ),
+        expired AS (
+            SELECT id
+            FROM (
+                SELECT id, finished_at FROM finished
+                UNION ALL
+                SELECT id, finished_at FROM dead
+            ) AS candidate
+            ORDER BY finished_at
+            LIMIT @count
+        )
+        DELETE FROM moltaro_work_item AS item
+        USING expired
+        WHERE item.id = expired.id
+        """;
+
     // The next due times of a queue, in one statement, as durations in microseconds from statement_timestamp(), the
     // database's now; negative once the time has passed, and NULL where there is none. An item is claimable at once
     // while a held item's lease has ended, and otherwise when the earliest of its waiting items without a scope, and of
@@ -745,7 +790,11 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // earliest waiting item without a scope, or of any scope in a queue that is not scoped, is read in the order of
     // due_at from the partial index, from its first entry that passes, so that no statistics make it read every entry.
     // The next expiry is the earlier of the ends of the retentions of the earliest finished item and of the earliest dead
-    // one, each by the retention of its state, each read from the first entry of its partial index.
+    // one, each by the retention of its state, each read in the order of finished_at from the first entry of its range of
+    // the ended index, as the earliest waiting item is, so that no statistics taken before a backlog make it read the
+    // whole range: the look after every batch of a delete pass reads it while the range is largest. For the gauges, the
+    // statement counts the queue's waiting items through the waiting index, whose time grows with them, and reads the
+    // earliest due one from its first entry; the age is NULL when no waiting item is due.
     private const string NextDueSql =
         """
         SELECT
@@ -782,11 +831,29 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 ) - statement_timestamp()) * 1000000)::bigint
             END AS until_claimable,
             ceil(extract(epoch FROM least(
-                (SELECT min(finished_at) FROM moltaro_work_item WHERE queue = @queue AND state = 3)
-                    + @finished_retention * interval '1 microsecond',
-                (SELECT min(finished_at) FROM moltaro_work_item WHERE queue = @queue AND state = 4)
-                    + @dead_retention * interval '1 microsecond'
-            ) - statement_timestamp()) * 1000000)::bigint AS until_expired
+                (
+                    SELECT finished_at
+                    FROM moltaro_work_item
+                    WHERE queue = @queue AND state = 3
+                    ORDER BY finished_at
+                    LIMIT 1
+                ) + @finished_retention * interval '1 microsecond',
+                (
+                    SELECT finished_at
+                    FROM moltaro_work_item
+                    WHERE queue = @queue AND state = 4
+                    ORDER BY finished_at
+                    LIMIT 1
+                ) + @dead_retention * interval '1 microsecond'
+            ) - statement_timestamp()) * 1000000)::bigint AS until_expired,
+            (SELECT count(*) FROM moltaro_work_item WHERE queue = @queue AND state = 1) AS depth,
+            (
+                SELECT floor(extract(epoch FROM statement_timestamp() - due_at) * 1000000)::bigint
+                FROM moltaro_work_item
+                WHERE queue = @queue AND state = 1 AND due_at <= statement_timestamp()
+                ORDER BY due_at
+                LIMIT 1
+            ) AS oldest_due_age
         """;
 
     // Claims, in a transaction of the store's own, with ClaimSql or, in a scoped queue, ClaimScopedSql.
@@ -954,7 +1021,29 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 await using NpgsqlDataReader reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                 await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
 
-                return new WorkNextDue(UntilReached(reader, 0), UntilReached(reader, 1));
+                return new WorkNextDue(
+                    UntilClaimable: DurationOf(reader, 0),
+                    UntilExpired: DurationOf(reader, 1),
+                    Depth: reader.GetInt64(2),
+                    OldestDueAge: DurationOf(reader, 3));
+            },
+            commitWithoutToken: false,
+            cancellationToken);
+    }
+
+    // Deletes expired items, in a transaction of the store's own, as DeleteExpiredSql says.
+    private Task<int> DeleteExpiredItemsAsync(WorkQueue queue, int count, CancellationToken cancellationToken)
+    {
+        return InOwnTransactionAsync(
+            async (connection, transaction) =>
+            {
+                await using var delete = new NpgsqlCommand(DeleteExpiredSql, connection, transaction);
+                delete.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
+                delete.Parameters.Add(new NpgsqlParameter<int>("count", count));
+                delete.Parameters.Add(new NpgsqlParameter<long>("finished_retention", ToMicroseconds(queue.FinishedRetention)));
+                delete.Parameters.Add(new NpgsqlParameter<long>("dead_retention", ToMicroseconds(queue.DeadRetention)));
+
+                return await delete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             },
             commitWithoutToken: false,
             cancellationToken);
@@ -981,8 +1070,9 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         return result;
     }
 
-    // A duration of NextDueSql: zero once the time has passed, null where there is none.
-    private static TimeSpan? UntilReached(NpgsqlDataReader reader, int ordinal)
+    // A duration of NextDueSql, in microseconds: null where there is none, and zero where it is negative, a time that
+    // has passed.
+    private static TimeSpan? DurationOf(NpgsqlDataReader reader, int ordinal)
     {
         if (reader.IsDBNull(ordinal))
         {
@@ -1142,18 +1232,6 @@ public sealed class PostgreSqlWorkStore : IWorkStore
             )
             SELECT count(*) = 1 FROM written
             """;
-    }
-
-    // The refusal of an operation until the sprint that implements it: a token that is already cancelled gives a
-    // cancelled task first, as for every operation of the store.
-    private static Task<T> NotImplementedYet<T>(string operation, CancellationToken cancellationToken)
-    {
-        if (cancellationToken.IsCancellationRequested)
-        {
-            return Task.FromCanceled<T>(cancellationToken);
-        }
-
-        throw new NotSupportedException($"{operation} on PostgreSQL is not implemented yet.");
     }
 
     private static string ReadSchemaScript()

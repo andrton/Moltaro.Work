@@ -5,7 +5,7 @@ S1 to S4B, done and approved by the owner with its samples on 29 November 2026; 
 of Stage 2, written with the owner's decisions of that day, reviewed and approved by the
 owner on 29 November 2026; S5 to S7 done, which closes Stage 2; the architect's review of Stage 2
 done on 30 November 2026, and S7R, its refactoring sprint, done; the contract of Stage 3
-written, reviewed and approved by the owner on 30 November 2026; S9 and S11 done; S12 next.
+written, reviewed and approved by the owner on 30 November 2026; S9, S11 and S12 done, which closes Stage 3; the architect's review of Stage 3 next.
 
 ## Standing permission
 
@@ -270,6 +270,12 @@ here for the owner, with the sprint and the reason.
   fills its free lanes is followed by a look once the last look is an idle bound old, so that a
   worker whose claims keep finding more still deletes expired items and reports its gauges." S12
   makes it.
+- **S12, the timing of deletes.** `RunAsync`'s remarks and `docs/storage.md` say that a worker
+  deletes at an item's expiry, or at most an idle bound later after a delete that took fewer than
+  its batch, as W7 now says. The coordinator decided it on 30 November 2026, after review round 1
+  of S12: under W7's former rule every look after a delete that took nothing, behind a lock, armed
+  the reached expiry again and cost an empty delete and a look, and every expiry of a single run
+  woke every worker of the queue to deletes that took nothing. S12 makes it.
 
 ## Open questions
 
@@ -440,15 +446,19 @@ owner with this plan. Briefs point to these entries; the contract of Stage 1 car
   look. When that claim came at once after a look that returned zero and the new look returns
   zero again, the item is locked by a transaction whose end wakes a worker — a commit and its
   `WakeAsync`, or another worker's write (W16) — so the worker waits for the signal or the
-  idle bound, not for that time, and the idle bound covers a rollback. A delete that takes
-  nothing is followed by a look, after which a reached expiry counts as none, with or without a
-  free lane: the rows are locked by a requeue or a reviving enqueue, whose end wakes a worker, or
-  by another worker's delete, in another process, whose end wakes no one, but which deletes the
-  rows or, failing, tries again itself. With a free lane the idle bound covers a rollback;
-  without one the next look comes at an attempt's end or at the look of Q10 (W16). The planner,
-  30 November 2026. The owner's answer to Q2 of 29 November 2026 added the held scope and the
-  look after a claim that took nothing; the second look after a zero one is the coordinator's,
-  which the owner decides with Stage 2.
+  idle bound, not for that time, and the idle bound covers a rollback. The planner, 30 November
+  2026. The owner's answer to Q2 of 29 November 2026 added the held scope and the look after a
+  claim that took nothing; the second look after a zero one is the coordinator's, which the owner
+  decides with Stage 2. After a delete that took fewer than its batch, none included, the worker
+  deletes again no sooner than an idle bound after the look that followed it, with or without a
+  free lane: the expired rows left expire one at a time, or are locked, by a requeue or a reviving
+  enqueue, whose end wakes a worker, or by another worker's delete, which deletes them or, failing,
+  tries again itself. Retention is a lower bound, so a delete up to an idle bound later costs no
+  guarantee. A full batch is followed by the next at its look's expiry, so a backlog drains batch
+  after batch. A locked expired row costs one delete and one look per idle bound, and a later
+  expiry of another item waits until then. The coordinator's decision of 30 November 2026, after
+  review round 1 of S12, in place of the planner's rule of that day that a reached expiry counts as
+  none at the look after a delete that took nothing: each look after it armed the expiry again.
 - **W8. Requeue.** A requeue makes a dead item waiting at once, with attempts counted from
   zero; its last reason stays until the next failure. It runs on the store's own connection
   in a transaction of its own, then sets the queue's signal. It is refused with a status of
@@ -590,6 +600,7 @@ tested in `Moltaro.Work.Tests`; "conformance" is the suite on each real database
   | `08-Deployment` | `TwoProcesses` | Two generic hosts as two processes: a worker service with the one reachable `AddSignalHost`, `AddWork` and `AddWorkWorker`, and a web application with `AddSignalClient` and `AddWork` that enqueues | S4B; runs in S7 |
   | `09-EfCore` | `EnqueueWithEfCore` | An EF Core `DbContext` with an execution strategy: a unit of work that begins its transaction, joins it once, passes the `WorkTransaction` along, saves, enqueues, commits and wakes | S4B; runs in S5 |
   | `10-Recurring` | `RecurringWork` | A coalescing queue whose handler enqueues its own key with a delay, so that the mark to run again brings the next run | S4B; runs in S7 |
+  | `11-Metrics` | `CollectingMetrics` | The counters and gauges of `WorkMetrics`, collected by OpenTelemetry's in-memory exporter with `AddMeter(WorkMetrics.MeterName)` and printed | S12 |
 - **Documents.** In the documents step the coordinator brings `README.md`, the concept,
   `docs/storage.md` and the explanations up to what exists, as `AGENTS.md` and the process
   say. The concept is edited only as an answer of the owner says; S1 makes the edits that
@@ -634,7 +645,7 @@ sprint.
 | S9 | Retries, dead items, release and requeue; logs and runs | Full | Done, in one review round, with a breaker |
 | S10 | Merged into S9 | — | — |
 | S11 | Scopes | Full | Done, in three review rounds, with a breaker |
-| S12 | Retention and metrics | Full | Not started |
+| S12 | Retention and metrics | Full | Done, in three review rounds and a check of one change after them, with a breaker |
 | S13 | Merged into S12 | — | — |
 | S14 | The SQL Server provider | Full | Not started |
 | S15 | The MySQL provider | Full | Not started |
@@ -1808,14 +1819,15 @@ other type and member is internal.
 
   internal static class WaitPolicy
   {
-      // As S7's, with expiredAt, lookedAt plus the look's UntilExpired. With a free lane: the earlier of Claimable at
-      // claimableAt and Expired at expiredAt, Claimable at a tie, when it is at most idleBound after lookedAt, else
-      // IdleBound at lookedAt plus idleBound. Without one: the earlier of HandOn at claimableAt and Expired at
-      // expiredAt, HandOn at a tie, or null. A reached claimableAt counts as none when afterEmptyClaim, and a reached
-      // expiredAt, in both branches, when afterEmptyDelete, the look after a delete that took nothing (W7).
+      // As S7's, with expiredAt, lookedAt plus the look's UntilExpired; a delete is due at expiredAt, or at
+      // deleteNotBefore when that is later, an idle bound after the look that followed a delete that took fewer than its
+      // batch (W7). With a free lane: the earlier of Claimable at claimableAt and Expired, Claimable at a tie, when
+      // the Claimable is at most idleBound after lookedAt and the Expired less, else IdleBound at lookedAt plus
+      // idleBound. Without one: the earlier of HandOn at claimableAt and Expired, HandOn at a tie, or null. A reached
+      // claimableAt counts as none with a free lane when afterEmptyClaim.
       public static WaitDeadline? GetDeadline(
           DateTimeOffset lookedAt, DateTimeOffset? claimableAt, DateTimeOffset? expiredAt, TimeSpan idleBound,
-          bool laneFree, bool afterEmptyClaim, bool afterEmptyDelete);
+          bool laneFree, bool afterEmptyClaim, DateTimeOffset? deleteNotBefore);
   }
   ```
 
@@ -1824,11 +1836,14 @@ other type and member is internal.
     exactly while a lane is free (W16), and otherwise for a timer to the deadline, whatever its
     kind. S7 tells the two apart by `HandOn`, which `Expired` without a free lane breaks.
   - **The delete pass.** At an `Expired` deadline the worker deletes up to
-    `RetentionBatchSize`, then looks; the next batch comes at that look's `Expired` deadline,
-    after a due claim at a tie, so attempt ends, heartbeats and signals come between batches.
-    It needs no free lane and costs one look per batch; a failed delete is a failed pass (W12).
-    During a pass, a due row that a transaction keeps locked costs a claim and a look per batch,
-    or a hand-on per batch while no lane is free (W7, W16).
+    `RetentionBatchSize`, then looks. After a full batch the next comes at that look's `Expired`
+    deadline, after a due claim at a tie, so attempt ends, heartbeats and the claims of what each
+    look finds come between batches; a signal set during a pass stays pending until it has ended.
+    After a batch that took fewer, the next delete comes no sooner than an idle bound after that
+    look (W7, the coordinator's decision after review round 1). It needs no free lane and costs one
+    look per batch; a failed delete is a failed pass (W12). During a pass, a due row that a
+    transaction keeps locked costs a claim and a look per batch, or a hand-on per batch while no
+    lane is free (W7, W16).
   - **A look at a backlog,** as W16 says (Q10).
   - **How a wait ended** is recorded where the `IdleBound` deadline is reached and read by the
     claim that follows its look, with `idle_claims` and its test, in the fewest places that hold
@@ -1837,15 +1852,15 @@ other type and member is internal.
   after their retention by the database's clock, and not before; a delete removes at most
   its batch, oldest first; a waiting or held item is never deleted, and a delete neither
   waits for nor removes an item that a requeue or a reviving enqueue holds locked, which
-  costs no statement until that transaction's wake or the idle bound, and without a free lane
-  until an attempt's end (W7); a worker deletes at the expiry without a signal, also while
+  costs one delete and one look per idle bound and no statement between them, with or without a
+  free lane (W7); a worker deletes at the expiry without a signal, also while
   every lane is busy, and one whose claims keep its lanes full at most an idle bound late; an
   item that falls due during a delete of many batches starts at its due time, and heartbeats go
   on during the pass; S4B's case: a finished run and a dead item are each deleted after their
   own retention. Area `Claims`: `Depth` and `OldestDueAge` over waiting items due and not due,
   and the time of a look over 100 000 waiting items written to the output, as S6 writes its
   statements. Policy: the wait with an expiry, with and without a free lane, at a tie, and
-  after a delete that took nothing. A `MeterListener` in area `Worker` sees each
+  after a delete that took fewer than its batch. A `MeterListener` in area `Worker` sees each
   instrument with its tag after the event it counts, `moltaro.work.idle_claims` after a claim
   at the idle bound and not after one at a signal, and the gauges after a look; the idle
   statement count of S7 is unchanged. "Deployment" of `README.md` says that `idle_claims`
@@ -1863,9 +1878,9 @@ other type and member is internal.
      give-up's revival, and never waits for a locked row.
   2. Bounded batches with a look between them, oldest first, each state under its retention.
   3. No statement while nothing is due, outside a delete pass: deletes at expiry without a
-     signal, the idle statement count, a delete behind a lock that costs nothing until the lock
-     ends or the idle bound (W7); deletes under a backlog at most an idle bound late; the hand-on
-     once per due time while every lane is busy, unchanged.
+     signal, the idle statement count, a delete behind a lock that costs one delete and one look per
+     idle bound (W7); deletes under a backlog at most an idle bound late; the hand-on once per due
+     time while every lane is busy, unchanged.
   4. The metrics: each event counted once, with its tag, and `idle_claims` only at the idle
      bound.
 - **Out of scope.** A retention of waiting or held items, which are never deleted; tracing;

@@ -149,6 +149,38 @@ public sealed class StaleStatisticsTests
         Assert.InRange(next.UntilClaimable!.Value, TimeSpan.FromMinutes(59), TimeSpan.FromMinutes(61));
     }
 
+    // 100,000 finished and 50,000 dead items of a queue, ended in the last minutes, which the statistics do not know: the
+    // look, which every batch of a delete pass sends, reads the earliest ended item of each state from the first entry of
+    // its range, and ends within a second, a plain bound that a look reading every entry of both ranges meets as well.
+    // The next expiry is the finished one, under the default retention of 7 days.
+    [Fact]
+    public async Task A_look_at_a_queue_after_a_burst_of_finished_and_dead_items_that_the_statistics_predate_ends_within_a_second()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        await using PostgreSqlDatabase database = await _database.CreateEmptyDatabaseAsync("UTF8", cancellationToken);
+        IWorkStore store = database.CreateStore();
+        await store.ApplySchemaAsync(cancellationToken);
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run);
+        await TakeStatisticsAsync(database, cancellationToken);
+
+        await ExecuteAsync(
+            database,
+            """
+            INSERT INTO moltaro_work_item (queue, state, payload, due_at, enqueued_at, attempts, claimed_at, finished_at)
+            SELECT @queue, CASE WHEN g % 3 = 0 THEN 4 ELSE 3 END, '{}', now(), now(), 1, now(),
+                now() - g * interval '1 millisecond'
+            FROM generate_series(1, 150000) AS g
+            """,
+            queue,
+            cancellationToken);
+
+        var watch = Stopwatch.StartNew();
+        WorkNextDue next = await store.GetNextDueAsync(queue, cancellationToken).WaitAsync(Bound, cancellationToken);
+        TestContext.Current.TestOutputHelper?.WriteLine($"The look took {watch.Elapsed.TotalMilliseconds} ms.");
+
+        Assert.InRange(next.UntilExpired!.Value, queue.FinishedRetention - TimeSpan.FromMinutes(10), queue.FinishedRetention);
+    }
+
     // Turns autovacuum off for both tables, so that their statistics stay as they are now, and takes them.
     private static async Task TakeStatisticsAsync(PostgreSqlDatabase database, CancellationToken cancellationToken)
     {
