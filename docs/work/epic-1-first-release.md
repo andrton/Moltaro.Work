@@ -5,7 +5,7 @@ S1 to S4B, done and approved by the owner with its samples on 29 November 2026; 
 of Stage 2, written with the owner's decisions of that day, reviewed and approved by the
 owner on 29 November 2026; S5 to S7 done, which closes Stage 2; the architect's review of Stage 2
 done on 30 November 2026, and S7R, its refactoring sprint, done; the contract of Stage 3
-written, reviewed and approved by the owner on 30 November 2026; S9, S11 and S12 done, which closes Stage 3; the architect's review of Stage 3 done on 30 November 2026, and S12R, its refactoring sprint, in progress; the contract of Stage 4 written, for its review and the owner's approval.
+written, reviewed and approved by the owner on 30 November 2026; S9, S11 and S12 done, which closes Stage 3; the architect's review of Stage 3 done on 30 November 2026, and S12R, its refactoring sprint, in progress; the contract of Stage 4 written, reviewed and approved by the owner on 30 November 2026.
 
 ## Standing permission
 
