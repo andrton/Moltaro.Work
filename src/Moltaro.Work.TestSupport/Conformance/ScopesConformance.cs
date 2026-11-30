@@ -7,14 +7,16 @@ using Moltaro.Work.TestSupport.Doubles;
 namespace Moltaro.Work.TestSupport.Conformance;
 
 // Scopes (rule 10 of concept section 3, D9, W3, W7, W16, Q2): in a scoped queue no item is claimed while another item of
-// its scope is held, also under concurrent claimers, which never fail with a deadlock; a claim takes at most one item per
+// its scope is held, also under concurrent claimers, which never fail with a deadlock, and a claim that races another
+// transaction for a free scope leaves its item out only if that transaction committed; a claim takes at most one item per
 // scope, leaves out the waiting items of a held scope and the repeated items of a free one before it counts, and reports
 // more claimable work only of a free scope; items without a scope are not serialized; an item keeps the scope of the
 // enqueue that added it; a scope row exists exactly while an item of its scope is held and names that item; and the next
 // claimable time leaves out a waiting item whose scope is held, so that a worker starts an item of another scope at its
 // due time, sends no statement for an item behind a held scope, and starts the next item of a scope once its hold ended.
 //
-// The scope rows are read with the same SQL in every provider, as an application reads the tables (PQ4).
+// The scope rows are read with the same SQL in every provider, as an application reads the tables (PQ4); the race
+// inserts its row with the same SQL as well.
 public abstract class ScopesConformance
 {
     // The longest a case waits for what a right worker does at once, so that a wrong one fails the case instead of
@@ -315,6 +317,49 @@ public abstract class ScopesConformance
 
         Assert.Equal("invoice-1", Assert.Single(claimed.Claims).Item.Key);
         Assert.True(claimed.MoreClaimable);
+    }
+
+    // Two claims that race for one free scope. The open transaction inserts the scope's row, as a claim does that found
+    // the scope free first and has not committed yet. The claim under test found the scope free as well, because its
+    // statement does not see that row: its insert of the row waits for that transaction, then leaves its item of the
+    // scope out if the transaction committed, with no unique violation, and takes it if the transaction rolled back. The
+    // item of the other scope is taken either way.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_claim_whose_scope_row_another_transaction_inserts_first_waits_for_it_and_leaves_its_item_out_only_if_it_committed(bool commit)
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+
+        WorkClaimResult claimed = await ClaimBehindAnOpenScopeRowAsync(10, commit, TestContext.Current.CancellationToken);
+
+        string[] expected = commit ? ["invoice-2"] : ["invoice-1", "invoice-2"];
+        Assert.Equal(expected, claimed.Claims.Select(claim => claim.Item.Key).Order());
+        Assert.False(claimed.MoreClaimable);
+    }
+
+    // A claim of one takes the contested item and reads the other scope's item beyond it. Lost to the other transaction,
+    // the contested item is left out, and the claim, which took fewer than it asked for, reports no more claimable work,
+    // although it read an item beyond its count.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_claim_of_one_that_loses_the_race_for_its_scope_takes_nothing_and_reports_no_more_claimable(bool commit)
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+
+        WorkClaimResult claimed = await ClaimBehindAnOpenScopeRowAsync(1, commit, TestContext.Current.CancellationToken);
+
+        if (commit)
+        {
+            Assert.Empty(claimed.Claims);
+            Assert.False(claimed.MoreClaimable);
+        }
+        else
+        {
+            Assert.Equal("invoice-1", Assert.Single(claimed.Claims).Item.Key);
+            Assert.True(claimed.MoreClaimable);
+        }
     }
 
     // The claim inserts the scope row, which names the item it took. The write ends the hold and deletes the row, so the
@@ -739,6 +784,57 @@ public abstract class ScopesConformance
         await _database.EnqueueCommittedAsync(store, queue, "invoice-held", scope, cancellationToken);
         WorkClaim held = Assert.Single((await _database.CreateStore().ClaimAsync(queue, 1, LongLease, cancellationToken)).Claims);
         Assert.Equal("invoice-held", held.Item.Key);
+    }
+
+    // invoice-1 of customer-7 is due first and invoice-2 of customer-8 after it. An open transaction inserts the row of
+    // customer-7; the claim of count starts, and once it waits for that row the transaction commits or rolls back.
+    private async Task<WorkClaimResult> ClaimBehindAnOpenScopeRowAsync(int count, bool commit, CancellationToken cancellationToken)
+    {
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
+        IWorkStore store = _database.CreateStore();
+        WorkEnqueueResult contested = await _database.EnqueueCommittedAsync(store, queue, "invoice-1", "customer-7", cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-2", "customer-8", cancellationToken);
+        Task<WorkClaimResult> claiming;
+
+        await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
+        {
+            await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+            await using (DbCommand insert = connection.CreateCommand())
+            {
+                insert.Transaction = transaction;
+                insert.CommandText = "INSERT INTO moltaro_work_scope (queue, scope, item_id) VALUES (@queue, 'customer-7', @item)";
+                DbParameter name = insert.CreateParameter();
+                name.ParameterName = "@queue";
+                name.Value = queue.Name;
+                insert.Parameters.Add(name);
+                DbParameter item = insert.CreateParameter();
+                item.ParameterName = "@item";
+                item.Value = contested.ItemId;
+                insert.Parameters.Add(item);
+                await insert.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            claiming = store.ClaimAsync(queue, count, ConformanceDatabase.Lease, cancellationToken);
+
+            using (CancellationTokenSource deadline = StartDeadline())
+            {
+                await _database.WaitUntilBlockedAsync(connection, deadline.Token);
+            }
+
+            Assert.False(claiming.IsCompleted);
+
+            if (commit)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
+            else
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
+        }
+
+        return await claiming;
     }
 
     // The scope rows of the queue, by scope: the scope and the id of the item each names.
