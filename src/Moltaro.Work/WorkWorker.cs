@@ -48,9 +48,11 @@ public sealed class WorkWorker
     // Whether the last claim reported more claimable work, so that a lane that an attempt freed claims (W16).
     private bool _moreClaimable;
 
-    // Whether a completion, a retry or a give-up of this worker ended an attempt since its last claim or look. What such
-    // a write made claimable, such as the next item of a scope whose hold it ended, is taken by the pass that the freed
-    // lane brings; a stopping worker brings none, so it hands that on at its stop (W16).
+    // Whether a completion, a retry or a give-up of this worker ended an attempt since its last claim. What such a write
+    // made claimable, such as the next item of a scope whose hold it ended, is taken by the claim that the freed lane
+    // brings, at once or after a look; a stopping worker sends none, so it hands that on at its stop (W16). A look leaves
+    // the flag, so that a stop during the look after a write still hands on; a hand-on for nothing costs another member
+    // a claim and a look.
     private bool _endedSincePass;
 
     // No claim and no look before this time, after a claim, a look or a write failed (W12).
@@ -263,8 +265,8 @@ public sealed class WorkWorker
     /// Because a set of a signal wakes one member of the group, a worker that knows of claimable work it does not take
     /// sets the queue's key itself: after a claim that filled its free lanes and found more claimable work, when a due
     /// time it knows of is reached while no lane is free, once for that time, after it released an item at its stop,
-    /// and once at its stop when a completion, a retry or a give-up of its own ended an attempt since its last claim or
-    /// look, because a stopping worker claims nothing. After any other write of its own that ends an attempt, it takes
+    /// and once at its stop when a completion, a retry or a give-up of its own ended an attempt since its last claim,
+    /// because a stopping worker claims nothing. After any other write of its own that ends an attempt, it takes
     /// what that write made claimable on the lane the write freed: it claims again when its last claim found more, and
     /// otherwise looks, which finds an item that the write made waiting at once, such as a completion of an item that an
     /// enqueue marked to run again, or the next item of a scope whose hold the write ended. After a retry, its next
@@ -576,7 +578,6 @@ public sealed class WorkWorker
     private async Task LookAsync(bool afterEmptyClaim, CancellationToken stopToken)
     {
         WorkNextDue next = await Client.Store.GetNextDueAsync(Queue, stopToken).ConfigureAwait(false);
-        _endedSincePass = false;
 
         // The now after the look: the database computed the duration from its own now before it, so the deadline is not
         // earlier than the database's due time (W6).
@@ -648,8 +649,7 @@ public sealed class WorkWorker
     // the write failed, which leaves the item to its lease, and nothing when the run was cancelled. After a retry the
     // claimable time it knows is at most the retry's delay away, also when the freed lane claims without a look; after a
     // release it hands the signal on with no token, because the stop has cancelled its own (W16); a completion, a retry
-    // or a give-up is remembered until the next claim or look, for the hand-on of the stop. False when the write
-    // failed.
+    // or a give-up is remembered until the next claim, for the hand-on of the stop. False when the write failed.
     private async Task<bool> EndAttemptAsync(WorkLanes lanes)
     {
         Task<WorkAttemptEndedEventArgs> ended = lanes.TakeEnded();

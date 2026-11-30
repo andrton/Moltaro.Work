@@ -255,7 +255,7 @@ here for the owner, with the sprint and the reason.
   due item behind a held scope does not hide the later due times of the other scopes. S11
   makes it.
 - **S11, `RunAsync` on scopes.** Its remarks say that a worker hands on once at its stop when a
-  completion, a retry or a give-up of its own ended an attempt since its last claim or look (W16);
+  completion, a retry or a give-up of its own ended an attempt since its last claim (W16);
   that a due item a transaction locks holds back the other items of its scope until that
   transaction ends; and that a due time learned before another item of its scope was claimed costs
   a claim and a look, or a hand-on. The coordinator decided them after review round 1 of S11, from
@@ -487,8 +487,8 @@ owner with this plan. Briefs point to these entries; the contract of Stage 1 car
   claimable work it does not take sets the queue's key itself: after a claim that filled its
   free lanes and reported more claimable work, when a due time it knows is reached while no
   lane is free, once for that time, after it released an item at its stop, and once at its stop
-  when a completion, a retry or a give-up of its own ended an attempt since its last claim or
-  look, because a stopping worker claims nothing (the coordinator, after review round 1 of S11).
+  when a completion, a retry or a give-up of its own ended an attempt since its last claim,
+  because a stopping worker claims nothing (the coordinator, after review rounds 1 and 2 of S11).
   After any other write of its own that ends an attempt, it takes what that write made claimable on
   the lane the write freed: it claims again when its last claim reported more, and otherwise
   looks, which finds an item that the write made waiting at once — a completion that applies

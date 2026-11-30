@@ -740,10 +740,12 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // (W7), and a waiting item of a held scope is claimable only once that hold ended (Q2). The first items of the
     // scopes come from one sort of the waiting items with a scope together with the scope rows, as in ClaimScopedSql,
     // so that no plan scans the scope rows once per item, whatever the statistics say; its cost grows linearly with the
-    // queue's waiting items. A queue that is not scoped has no item with a scope, so @scoped leaves that part out, and
-    // its earliest waiting item is read from the first entry of the partial index. The next expiry is the earlier of the
-    // ends of the retentions of the earliest finished item and of the earliest dead one, each by the retention of its
-    // state, each read from the first entry of its partial index.
+    // queue's waiting items. A queue that is not scoped leaves that sort out (@scoped) and counts every waiting item, one
+    // with a scope as well, which a process that declared the queue scoped may have left and which ClaimSql claims. The
+    // earliest waiting item without a scope, or of any scope in a queue that is not scoped, is read in the order of
+    // due_at from the partial index, from its first entry that passes, so that no statistics make it read every entry.
+    // The next expiry is the earlier of the ends of the retentions of the earliest finished item and of the earliest dead
+    // one, each by the retention of its state, each read from the first entry of its partial index.
     private const string NextDueSql =
         """
         SELECT
@@ -754,9 +756,11 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 ) THEN 0
                 ELSE ceil(extract(epoch FROM least(
                     (
-                        SELECT min(due_at)
+                        SELECT due_at
                         FROM moltaro_work_item
-                        WHERE queue = @queue AND state = 1 AND scope IS NULL
+                        WHERE queue = @queue AND state = 1 AND (scope IS NULL OR NOT @scoped)
+                        ORDER BY due_at
+                        LIMIT 1
                     ),
                     CASE WHEN @scoped THEN (
                         SELECT min(due_at)

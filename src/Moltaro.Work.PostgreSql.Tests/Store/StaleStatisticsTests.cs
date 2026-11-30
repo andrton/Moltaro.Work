@@ -6,12 +6,13 @@ using Npgsql;
 
 namespace Moltaro.Work.PostgreSql.Tests.Store;
 
-// The claim and the look of a scoped queue after a burst that the table's statistics predate. Statistics taken while a
-// queue was small make PostgreSQL choose nested loops, so a statement that may scan its other side once per row it scans
-// costs the product of the two; the store's statements are written so that no plan does, and each case bounds its
-// statement by a second. Each case has a database of its own, whose tables autovacuum leaves alone, so that the
-// statistics it takes before the burst are still those of the small queue when the statement runs. The burst is written
-// with SQL of the case, which is faster than as many enqueues and leaves the same rows.
+// The claim and the look of a scoped queue, and the look of a queue that is not scoped, after a burst that the table's
+// statistics predate. Statistics taken while a queue was small make PostgreSQL choose nested loops, where a statement
+// that may scan its other side once per row it scans costs the product of the two, and an aggregate that reads every
+// entry of an index instead of its first; the store's statements are written so that no plan does either, and each case
+// bounds its statement by a second. Each case has a database of its own, whose tables autovacuum leaves alone, so that
+// the statistics it takes before the burst are still those of the small queue when the statement runs. The burst is
+// written with SQL of the case, which is faster than as many enqueues and leaves the same rows.
 public sealed class StaleStatisticsTests
 {
     // Far more than a bounded statement needs on these rows, and far less than one that scans per row.
@@ -117,6 +118,35 @@ public sealed class StaleStatisticsTests
         TestContext.Current.TestOutputHelper?.WriteLine($"The look took {watch.Elapsed.TotalMilliseconds} ms.");
 
         Assert.Null(next.UntilClaimable);
+    }
+
+    // 100,000 waiting items of a queue that is not scoped, due from an hour on, which the statistics do not know: the
+    // look reads its earliest waiting item from the first entries of the index, not from every one.
+    [Fact]
+    public async Task A_look_at_a_queue_that_is_not_scoped_after_a_burst_that_the_statistics_predate_ends_within_a_second()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        await using PostgreSqlDatabase database = await _database.CreateEmptyDatabaseAsync("UTF8", cancellationToken);
+        IWorkStore store = database.CreateStore();
+        await store.ApplySchemaAsync(cancellationToken);
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        await TakeStatisticsAsync(database, cancellationToken);
+
+        await ExecuteAsync(
+            database,
+            """
+            INSERT INTO moltaro_work_item (queue, state, item_key, active_key, due_at, enqueued_at)
+            SELECT @queue, 1, 'invoice-' || g, 'invoice-' || g, now() + interval '1 hour' + g * interval '1 millisecond', now()
+            FROM generate_series(1, 100000) AS g
+            """,
+            queue,
+            cancellationToken);
+
+        var watch = Stopwatch.StartNew();
+        WorkNextDue next = await store.GetNextDueAsync(queue, cancellationToken).WaitAsync(Bound, cancellationToken);
+        TestContext.Current.TestOutputHelper?.WriteLine($"The look took {watch.Elapsed.TotalMilliseconds} ms.");
+
+        Assert.InRange(next.UntilClaimable!.Value, TimeSpan.FromMinutes(59), TimeSpan.FromMinutes(61));
     }
 
     // Turns autovacuum off for both tables, so that their statistics stay as they are now, and takes them.

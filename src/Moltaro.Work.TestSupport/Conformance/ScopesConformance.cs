@@ -439,6 +439,27 @@ public abstract class ScopesConformance
         Assert.Equal(TimeSpan.Zero, (await store.GetNextDueAsync(queue, cancellationToken)).UntilClaimable);
     }
 
+    // One name declared twice, as two processes may declare it: a process that declared the queue scoped enqueued an
+    // item with a scope, due in 30 seconds, and a process that declares it without scopes looks and claims. Its look
+    // counts that item, as its claim, which serializes nothing, takes it once it is due.
+    [Fact]
+    public async Task The_next_claimable_time_of_a_queue_declared_without_scopes_counts_a_waiting_item_that_carries_a_scope()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue scoped = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
+        var unscoped = new WorkQueue(scoped.Name, WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await EnqueueCommittedAsync(store, scoped, "invoice-7", "customer-7", TimeSpan.FromSeconds(30), cancellationToken);
+
+        TimeSpan? untilClaimable = (await store.GetNextDueAsync(unscoped, cancellationToken)).UntilClaimable;
+        Assert.InRange(untilClaimable!.Value, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(30));
+
+        await _database.MoveClockAsync(unscoped, TimeSpan.FromSeconds(30), cancellationToken);
+        WorkClaim claim = Assert.Single((await store.ClaimAsync(unscoped, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Assert.Equal("customer-7", claim.Item.Scope);
+    }
+
     [Theory]
     [InlineData(WorkShapeEnum.Coalescing)]
     [InlineData(WorkShapeEnum.Log)]
