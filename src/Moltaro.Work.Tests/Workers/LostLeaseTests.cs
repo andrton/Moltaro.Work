@@ -37,7 +37,8 @@ public sealed class LostLeaseTests
     [Fact]
     public async Task A_handler_whose_heartbeats_neither_renew_nor_refuse_its_claim_has_its_token_cancelled_once_its_lease_counts_as_lost()
     {
-        var store = new HandOutWorkStore { HeartbeatSkipsLocked = true };
+        var store = new HandOutWorkStore();
+        store.Lock(7);
 
         await AssertCancelledOnceTheLeaseCountsAsLostAsync(store);
     }
@@ -188,8 +189,9 @@ public sealed class LostLeaseTests
     {
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
-        var store = new HandOutWorkStore { HeartbeatHangs = true };
+        var store = new HandOutWorkStore();
         store.HandOut(Balances, itemId: 7);
+        store.HangNextHeartbeat();
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -329,28 +331,12 @@ public sealed class LostLeaseTests
         var clock = new FakeClock();
         DateTimeOffset leaseEnd = clock.GetUtcNow() + Options.LeaseDuration;
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
-        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var cancelled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var handler = new DelegateHandler(async (_, token) =>
-        {
-            started.TrySetResult(token);
-            token.Register(() => cancelled.TrySetResult());
-
-            try
-            {
-                await Task.Delay(Timeout.InfiniteTimeSpan, token);
-            }
-            catch (OperationCanceledException)
-            {
-            }
-
-            return WorkHandlerResult.Completed;
-        });
+        var handler = new CancellableHandler();
         var worker = new WorkWorker(new WorkClient(store, signals, clock), Balances, handler, Options);
         using var stop = new CancellationTokenSource();
 
         Task run = worker.RunAsync(stop.Token);
-        CancellationToken token = await started.Task.WaitAsync(cancellationToken);
+        CancellationToken token = await handler.StartedAsync(7, cancellationToken);
 
         while (clock.GetUtcNow() < leaseEnd)
         {
@@ -359,7 +345,7 @@ public sealed class LostLeaseTests
             clock.Advance(TimeSpan.FromSeconds(5));
         }
 
-        await cancelled.Task.WaitAsync(cancellationToken);
+        await handler.CancelledAsync(7, cancellationToken);
         await stop.CancelAsync();
         await run.WaitAsync(cancellationToken);
     }
