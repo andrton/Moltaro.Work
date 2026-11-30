@@ -35,8 +35,9 @@ So an application on PostgreSQL can apply the schema, enqueue a coalescing item 
 business write, wake the workers after its commit and have a worker handle the item, without a
 host or in one, as samples 02 to 04 and 08 to 10 show; retries, dead items, logs, runs, scopes
 and retention are planned. The first epic, the library up to its first release, is planned in
-[current work](docs/work/README.md); its second stage, the thinnest path on PostgreSQL, is under
-way.
+[current work](docs/work/README.md); its second stage, the thinnest path on PostgreSQL, is done,
+and its third, which adds retries, dead items, logs, runs, scopes, retention and metrics on
+PostgreSQL, is next.
 
 ## What it is, and what it is not
 
