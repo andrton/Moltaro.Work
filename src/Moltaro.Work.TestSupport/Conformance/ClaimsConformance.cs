@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Diagnostics;
 
 namespace Moltaro.Work.TestSupport.Conformance;
 
@@ -7,7 +8,8 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // moves a waiting item's due time earlier and marks a held one to run once more, a heartbeat keeps a lease, an ended
 // lease makes the item claimable again as another attempt and is taken first, only the current holder writes, a
 // transaction that locks an item delays its completion but no heartbeat, and the next claimable time is the earliest
-// due time or an ended lease, never a lease end to come.
+// due time or an ended lease, never a lease end to come; a look also counts the waiting items and says since when the
+// oldest due one is due.
 public abstract class ClaimsConformance
 {
     // How long a case waits for an event that a right store brings at once: an operation that must not wait for a lock
@@ -498,6 +500,86 @@ public abstract class ClaimsConformance
 
         await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
         Assert.Equal(TimeSpan.Zero, (await store.GetNextDueAsync(queue, cancellationToken)).UntilClaimable);
+    }
+
+    // The depth counts the waiting items, due or not, and no held, finished or dead one; the age of the oldest due item
+    // is the time since the due time of the earliest waiting item that is due, by the database's clock, and none while
+    // no waiting item is due.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task The_depth_counts_the_waiting_items_and_the_oldest_due_age_is_the_time_since_the_earliest_due_one_is_due()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+
+        WorkNextDue empty = await store.GetNextDueAsync(queue, cancellationToken);
+        Assert.Equal(0, empty.Depth);
+        Assert.Null(empty.OldestDueAge);
+
+        await EnqueueCommittedAsync(store, queue, "invoice-later", TimeSpan.FromSeconds(60), cancellationToken);
+        WorkNextDue notDue = await store.GetNextDueAsync(queue, cancellationToken);
+        Assert.Equal(1, notDue.Depth);
+        Assert.Null(notDue.OldestDueAge);
+
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-now", null, cancellationToken);
+        await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(30), cancellationToken);
+        WorkNextDue due = await store.GetNextDueAsync(queue, cancellationToken);
+        Assert.Equal(2, due.Depth);
+        Assert.InRange(due.OldestDueAge!.Value, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(40));
+
+        // The due item is held: the other one waits, due in half a minute.
+        WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        Assert.Equal("invoice-now", claim.Item.Key);
+        WorkNextDue held = await store.GetNextDueAsync(queue, cancellationToken);
+        Assert.Equal(1, held.Depth);
+        Assert.Null(held.OldestDueAge);
+
+        // It is dead, and the other one is due 10 seconds ago.
+        Assert.True(await store.GiveUpAsync(claim, "The invoice is gone.", cancellationToken));
+        await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(40), cancellationToken);
+        WorkNextDue dead = await store.GetNextDueAsync(queue, cancellationToken);
+        Assert.Equal(1, dead.Depth);
+        Assert.InRange(dead.OldestDueAge!.Value, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20));
+    }
+
+    // Every look counts the waiting items for the depth, so its time grows with them. The items are enqueued by
+    // several transactions at once into a database of the case's own, which the case drops; the time of a look is the
+    // mean of ten, after one that warms the connection.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task The_time_of_a_look_over_100000_waiting_items_is_written_to_the_output()
+    {
+        const int items = 100_000;
+        const int transactions = 20;
+        const int looks = 10;
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        await using ConformanceDatabase database = await _database.CreateEmptyDatabaseAsync(cancellationToken);
+        IWorkStore store = database.CreateStore();
+        await store.ApplySchemaAsync(cancellationToken);
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+
+        await Task.WhenAll(Enumerable.Range(0, transactions).Select(async transaction =>
+        {
+            await using DbConnection connection = await database.OpenConnectionAsync(cancellationToken);
+            await using DbTransaction enqueuing = await connection.BeginTransactionAsync(cancellationToken);
+
+            for (int invoice = transaction; invoice < items; invoice += transactions)
+            {
+                await store.EnqueueAsync(enqueuing, queue, $"invoice-{invoice}", null, null, null, cancellationToken);
+            }
+
+            await enqueuing.CommitAsync(cancellationToken);
+        }));
+
+        Assert.Equal(items, (await store.GetNextDueAsync(queue, cancellationToken)).Depth);
+        var watch = Stopwatch.StartNew();
+
+        for (int look = 0; look < looks; look++)
+        {
+            await store.GetNextDueAsync(queue, cancellationToken);
+        }
+
+        TestContext.Current.TestOutputHelper?.WriteLine(FormattableString.Invariant(
+            $"The time of a look over {items} waiting items: {watch.Elapsed.TotalMilliseconds / looks:F1} ms."));
     }
 
     // A store whose statements are counted claims a batch, renews it and completes each item, as one worker does.

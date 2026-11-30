@@ -4,6 +4,7 @@ using Moltaro.Work.Samples.EfCore;
 using Moltaro.Work.Samples.Enqueue;
 using Moltaro.Work.Samples.GenericHost;
 using Moltaro.Work.Samples.LogsAndRuns;
+using Moltaro.Work.Samples.Metrics;
 using Moltaro.Work.Samples.Recurring;
 using Moltaro.Work.Samples.Retries;
 using Moltaro.Work.Samples.Scopes;
@@ -65,3 +66,7 @@ await EnqueueWithEfCore.RunAsync(connectionString, CancellationToken.None);
 Console.WriteLine();
 Console.WriteLine("== 10 Recurring work");
 await RecurringWork.RunAsync(connectionString, CancellationToken.None);
+
+Console.WriteLine();
+Console.WriteLine("== 11 Metrics");
+await CollectingMetrics.RunAsync(connectionString, CancellationToken.None);

@@ -68,4 +68,10 @@ internal static class Queues
 
     // 10: one item per report, which its handler schedules again after every run.
     public static readonly WorkQueue DailyReports = new("daily-reports", WorkShapeEnum.Coalescing);
+
+    // 11: one item per product whose search entry is rebuilt; a retry waits 200 milliseconds.
+    public static readonly WorkQueue ProductSearch = new(
+        "product-search",
+        WorkShapeEnum.Coalescing,
+        new WorkQueueOptions { RetryDelay = TimeSpan.FromMilliseconds(200) });
 }

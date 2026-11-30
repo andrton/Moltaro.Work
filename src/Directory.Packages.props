@@ -15,6 +15,8 @@
     <PackageVersion Include="Npgsql" Version="11.0.0" />
     <!-- Samples only: the latest provider for net10.0, whose dependency admits Npgsql 11. -->
     <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
+    <!-- Samples only: the in-memory exporter of OpenTelemetry, with which sample 11 collects the metrics. -->
+    <PackageVersion Include="OpenTelemetry.Exporter.InMemory" Version="1.21.0" />
     <PackageVersion Include="xunit.v3" Version="4.0.3" />
     <PackageVersion Include="xunit.v3.assert" Version="4.0.3" />
     <PackageVersion Include="xunit.v3.extensibility.core" Version="4.0.3" />

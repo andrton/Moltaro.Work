@@ -10,7 +10,7 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // bound and none for a locked due item, workers hand the signal on, its lanes bound the handlers that run at once,
 // heartbeats keep a lease until the attempt's timeout, a handler whose item was claimed again is cancelled and refused,
 // a stop waits for the handlers, and the run ends only by the refusal of its database, a subscriber that threw or a
-// failed wait for its signal.
+// failed wait for its signal. It measures each claim, each reported outcome and each look through WorkMetrics.
 //
 // A case of waiting gives the signal host and the client one FakeClock (W6) and moves it, and the database's clock,
 // only once the worker has armed the timer of its wait. A worker's own deadlines are the now of that clock plus a
@@ -1001,6 +1001,138 @@ public abstract class WorkerConformance
         await signals.DisposeAsync();
 
         await Assert.ThrowsAsync<ObjectDisposedException>(() => run.WaitAsync(cancellationToken));
+    }
+
+    // Each counter is measured, with the queue's tag, before the worker reports the event it counts, so the case sees it
+    // once that report has come: one item completes, one asks for a retry and completes at its second attempt, and one
+    // is given up, from four claims.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task Each_counter_counts_its_event_with_the_queue_as_its_tag()
+    {
+        using CancellationTokenSource deadline = StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(
+            WorkShapeEnum.Coalescing,
+            new WorkQueueOptions { RetryDelay = TimeSpan.FromMilliseconds(1) });
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-completed", null, cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-retried", null, cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-dead", null, cancellationToken);
+        using var measurements = new WorkMeasurements(queue);
+        var handler = new DelegateHandler((item, _) => Task.FromResult(item.Key switch
+        {
+            "invoice-retried" when item.Attempt == 1 => WorkHandlerResult.Retry("The invoice is locked."),
+            "invoice-dead" => WorkHandlerResult.GiveUp("The invoice is gone."),
+            _ => WorkHandlerResult.Completed,
+        }));
+        var counters = new Dictionary<WorkAttemptOutcomeEnum, string>
+        {
+            [WorkAttemptOutcomeEnum.Completed] = "moltaro.work.completions",
+            [WorkAttemptOutcomeEnum.Retried] = "moltaro.work.retries",
+            [WorkAttemptOutcomeEnum.Dead] = "moltaro.work.dead",
+        };
+        var reported = new Dictionary<WorkAttemptOutcomeEnum, int>();
+
+        await using var worker = ConformanceWorker.Start(store, queue, handler);
+
+        for (int attempt = 1; attempt <= 4; attempt++)
+        {
+            WorkAttemptOutcomeEnum outcome = (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome;
+            reported[outcome] = reported.GetValueOrDefault(outcome) + 1;
+
+            Assert.Equal(reported[outcome], measurements.Sum(counters[outcome]));
+        }
+
+        Assert.Equal(2, reported[WorkAttemptOutcomeEnum.Completed]);
+        Assert.Equal(1, reported[WorkAttemptOutcomeEnum.Retried]);
+        Assert.Equal(1, reported[WorkAttemptOutcomeEnum.Dead]);
+        Assert.Equal(4, measurements.Sum("moltaro.work.claims"));
+    }
+
+    // Rule 3: the item committed without a wake is found by the look at the idle bound and taken by the claim at once
+    // after it, an idle claim; the item committed with a wake is taken by the claim at the signal, which is not.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task Idle_claims_counts_the_items_of_a_claim_at_the_idle_bound_and_not_those_of_a_claim_at_a_signal()
+    {
+        using CancellationTokenSource deadline = StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        var client = new WorkClient(store, signals, clock);
+        var handler = new DelegateHandler((_, _) => Task.FromResult(WorkHandlerResult.Completed));
+        var options = new WorkWorkerOptions();
+        using var measurements = new WorkMeasurements(queue);
+
+        await using var worker = ConformanceWorker.Start(client, queue, handler, options);
+        await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
+
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-unwoken", null, cancellationToken);
+        clock.Advance(options.IdleBound);
+
+        Assert.Equal("invoice-unwoken", (await worker.NextAttemptEndedAsync(cancellationToken)).Item.Key);
+        Assert.Equal(1, measurements.Sum("moltaro.work.idle_claims"));
+        Assert.Equal(1, measurements.Sum("moltaro.work.claims"));
+
+        await CommitAndWakeAsync(client, queue, "invoice-woken", null, cancellationToken);
+
+        Assert.Equal("invoice-woken", (await worker.NextAttemptEndedAsync(cancellationToken)).Item.Key);
+        Assert.Equal(1, measurements.Sum("moltaro.work.idle_claims"));
+        Assert.Equal(2, measurements.Sum("moltaro.work.claims"));
+    }
+
+    // The first look finds one waiting item that is not due; the look at the idle bound finds it and another one that
+    // has been due for half a minute by the database's clock. The handler keeps the claimed item, so that no look
+    // follows until the case has read the gauges.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task The_gauges_report_the_depth_and_the_oldest_due_age_at_each_look()
+    {
+        using CancellationTokenSource deadline = StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await EnqueueCommittedAsync(store, queue, "invoice-later", TimeSpan.FromHours(1), cancellationToken);
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        var client = new WorkClient(store, signals, clock);
+        var started = new TaskCompletionSource<WorkItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<WorkHandlerResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new DelegateHandler((item, _) =>
+        {
+            started.TrySetResult(item);
+
+            return release.Task;
+        });
+        var options = new WorkWorkerOptions();
+        using var measurements = new WorkMeasurements(queue);
+
+        await using var worker = ConformanceWorker.Start(client, queue, handler, options);
+
+        try
+        {
+            await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
+            Assert.Equal(1, measurements.Count("moltaro.work.depth"));
+            Assert.Equal(1, measurements.Last("moltaro.work.depth"));
+            Assert.Equal(1, measurements.Count("moltaro.work.oldest_due_age"));
+            Assert.Equal(0, measurements.Last("moltaro.work.oldest_due_age"));
+
+            await _database.EnqueueCommittedAsync(store, queue, "invoice-due", null, cancellationToken);
+            await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(30), cancellationToken);
+            clock.Advance(options.IdleBound);
+
+            Assert.Equal("invoice-due", (await started.Task.WaitAsync(cancellationToken)).Key);
+            Assert.Equal(2, measurements.Count("moltaro.work.depth"));
+            Assert.Equal(2, measurements.Last("moltaro.work.depth"));
+            Assert.Equal(2, measurements.Count("moltaro.work.oldest_due_age"));
+            Assert.InRange(measurements.Last("moltaro.work.oldest_due_age")!.Value, 30, 40);
+        }
+        finally
+        {
+            release.TrySetResult(WorkHandlerResult.Completed);
+        }
     }
 
     // Q3: a burst of items committed in one transaction and woken once, from a worker that waits idle to one that waits
