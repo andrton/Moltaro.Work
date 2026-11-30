@@ -615,6 +615,8 @@ public abstract class ScopesConformance
     // stopping worker held since it joined; the other worker claims and looks for nothing, because the hold has not
     // ended, and waits again. Only then does the handler complete, after its token was cancelled, and the stopping worker,
     // which claims nothing, hands on after that write: the other worker starts the second item without a clock moved.
+    // The handler completes once that look has returned, as the depth it measured shows; completed while the look runs,
+    // its write could be found by the look, and the other worker would start the second item without the hand-on.
     [Fact]
     public async Task A_completion_during_a_stop_hands_the_next_item_of_its_scope_on_to_another_worker()
     {
@@ -625,7 +627,6 @@ public abstract class ScopesConformance
         IWorkStore store = _database.CreateStore();
         await _database.EnqueueCommittedAsync(store, queue, "invoice-1", "customer-7", cancellationToken);
         await _database.EnqueueCommittedAsync(store, queue, "invoice-2", "customer-7", cancellationToken);
-        var statements = new StatementCount();
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -655,19 +656,19 @@ public abstract class ScopesConformance
 
             return Task.FromResult(WorkHandlerResult.Completed);
         });
+        using var measurements = new WorkMeasurements(queue);
 
         await using var stopping = ConformanceWorker.Start(new WorkClient(store, signals, clock), queue, holdingHandler, options);
         await holding.Task.WaitAsync(cancellationToken);
-        var otherClient = new WorkClient(_database.CreateStore(statements), signals, clock);
+        var otherClient = new WorkClient(_database.CreateStore(), signals, clock);
         await using var other = ConformanceWorker.Start(otherClient, queue, otherHandler, options);
         await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
-        int waiting = statements.Value;
+        int looks = measurements.Count("moltaro.work.depth");
         Task stop = stopping.StopAsync();
 
         try
         {
-            await statements.WaitForAsync(waiting + 2, cancellationToken);
-            await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
+            await measurements.WaitForCountAsync("moltaro.work.depth", looks + 1, cancellationToken);
             Assert.False(started.Task.IsCompleted);
         }
         finally
