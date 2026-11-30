@@ -23,7 +23,7 @@ public sealed class ScopeRaceTests
         _database = database;
     }
 
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(true)]
     [InlineData(false)]
     public async Task A_claim_whose_scope_row_another_transaction_inserts_first_waits_for_it_and_leaves_its_item_out_only_if_it_committed(bool commit)

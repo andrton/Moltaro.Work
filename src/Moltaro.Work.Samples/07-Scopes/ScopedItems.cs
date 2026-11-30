@@ -15,20 +15,13 @@ internal static class ScopedItems
 
         var handler = new CustomerImportHandler(importCount: 3);
 
-        try
-        {
-            await WorkerWithoutHost.RunWorkerAsync(
-                dataSource,
-                Queues.CustomerImports,
-                _ => handler,
-                new WorkWorkerOptions { Lanes = 2 },
-                ImportAsync,
-                cancellationToken);
-        }
-        catch (NotSupportedException exception)
-        {
-            Console.WriteLine($"Stops here: {exception.Message}");
-        }
+        await WorkerWithoutHost.RunWorkerAsync(
+            dataSource,
+            Queues.CustomerImports,
+            _ => handler,
+            new WorkWorkerOptions { Lanes = 2 },
+            ImportAsync,
+            cancellationToken);
 
         async Task ImportAsync(WorkClient client, WorkWorker worker, CancellationToken token)
         {

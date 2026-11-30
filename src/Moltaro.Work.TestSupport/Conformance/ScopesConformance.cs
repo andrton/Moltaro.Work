@@ -32,9 +32,10 @@ public abstract class ScopesConformance
         _database = database;
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task No_item_is_claimed_while_another_item_of_its_scope_is_held()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -52,9 +53,10 @@ public abstract class ScopesConformance
     }
 
     // Nothing is completed and no lease ends, so every claim returned is held at the same time.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Concurrent_claimers_never_hold_two_items_of_one_scope_at_once()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -86,9 +88,10 @@ public abstract class ScopesConformance
     // claimer marks a scope free in the case's own record before it completes the item, so that a claim of the scope's
     // next item, which can come only after that completion committed, never finds it marked: a scope found marked was
     // held twice at once. A claim that failed, a deadlock among them, fails the case.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Claimers_that_claim_and_complete_at_once_over_many_scopes_never_hold_two_items_of_one_scope_and_never_deadlock()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -148,9 +151,10 @@ public abstract class ScopesConformance
     }
 
     // The first item of each scope, by its due time, is taken; the second of each waits for the end of that hold.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_batch_takes_at_most_one_item_per_scope_and_items_of_several_scopes_together()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -177,9 +181,10 @@ public abstract class ScopesConformance
 
     // The held scope's five waiting items are due before the item of the other scope, and the batch holds two: they are
     // left out before the claim counts, so they do not fill it.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_held_scope_keeps_no_item_of_another_scope_from_being_claimed_even_when_more_of_its_items_than_a_batch_holds_are_due_earlier()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -200,9 +205,10 @@ public abstract class ScopesConformance
     }
 
     // Three items without a scope are held at once, beside one item of a scope.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Items_without_a_scope_are_not_serialized()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -224,9 +230,10 @@ public abstract class ScopesConformance
 
     // The item whose lease ended is taken again with the scope row that names it; the other item of its scope, due
     // since, stays waiting.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task When_a_held_items_lease_ends_that_item_and_no_other_of_its_scope_is_claimed()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -247,9 +254,10 @@ public abstract class ScopesConformance
 
     // Rule 10: a scope serializes, it does not order. The retry ends the hold, and the item waits for its backoff while
     // the next item of its scope runs.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_item_waiting_for_a_retry_lets_the_next_item_of_its_scope_be_claimed_first()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -274,9 +282,10 @@ public abstract class ScopesConformance
 
     // The claim takes the first item of the free scope; what it leaves is an item of the held scope and one of the
     // scope it took, neither of which a larger count would have taken.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_claim_that_leaves_only_items_of_a_held_scope_or_of_a_scope_it_took_reports_no_more_claimable()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -292,9 +301,10 @@ public abstract class ScopesConformance
         Assert.False(claimed.MoreClaimable);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_claim_that_leaves_an_item_of_a_free_scope_reports_more_claimable()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -310,13 +320,14 @@ public abstract class ScopesConformance
     // The claim inserts the scope row, which names the item it took. The write ends the hold and deletes the row, so the
     // next claim takes the scope's other item, which was due before a retried or released item is again, and inserts its
     // row.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData("complete")]
     [InlineData("retry")]
     [InlineData("give-up")]
     [InlineData("release")]
     public async Task A_write_that_ends_a_hold_deletes_its_scope_row_and_the_next_item_of_the_scope_is_claimed(string write)
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -335,9 +346,10 @@ public abstract class ScopesConformance
 
     // W3: an enqueue while the item is held marks it to run again; the completion makes it waiting again and ends the
     // hold, and the next claim takes it again as a new count of attempts.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_completion_that_applies_a_mark_deletes_its_scope_row()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -356,9 +368,10 @@ public abstract class ScopesConformance
     }
 
     // PQ1: a give-up that finds a mark revives the item at once instead of leaving it dead, and ends the hold.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_give_up_that_revives_its_item_deletes_its_scope_row()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -377,13 +390,14 @@ public abstract class ScopesConformance
 
     // Rule 5: the item was claimed again after its lease ended; the first claim's write changes nothing, its scope row
     // still names the item, which the current holder holds, and the scope's other item stays waiting.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData("complete")]
     [InlineData("retry")]
     [InlineData("give-up")]
     [InlineData("release")]
     public async Task A_write_with_a_reclaimed_fence_leaves_the_scope_row_of_the_current_holder(string write)
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -402,9 +416,10 @@ public abstract class ScopesConformance
 
     // Q2: the waiting item of the held scope is due at once, the item of the other scope in 30 seconds. The next claimable
     // time leaves the first out: none while only it waits, then the other's due time, and zero once the hold ended.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_next_claimable_time_leaves_out_a_waiting_item_whose_scope_is_held()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -422,12 +437,13 @@ public abstract class ScopesConformance
         Assert.Equal(TimeSpan.Zero, (await store.GetNextDueAsync(queue, cancellationToken)).UntilClaimable);
     }
 
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(WorkShapeEnum.Coalescing)]
     [InlineData(WorkShapeEnum.Log)]
     [InlineData(WorkShapeEnum.Run)]
     public async Task An_enqueue_stores_its_scope_with_the_item_it_adds(WorkShapeEnum shape)
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(shape, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -442,9 +458,10 @@ public abstract class ScopesConformance
 
     // W3: a later enqueue of the key, with another scope, coalesces into the waiting item and revives the dead one, and
     // changes the scope of neither.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_coalescing_item_keeps_the_scope_of_the_enqueue_that_added_it()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
@@ -467,9 +484,10 @@ public abstract class ScopesConformance
     // Q2: another store holds the scope's first item, with a lease that the case's move of the database's clock does not
     // end, and the scope's second item is due behind it. The worker's look leaves the second out and waits for the item of
     // the other scope, due in 30 seconds, which starts once both clocks reached its due time.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_item_of_another_scope_that_falls_due_while_a_held_scopes_item_waits_starts_at_its_due_time()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
@@ -506,9 +524,10 @@ public abstract class ScopesConformance
     // W16: the worker's one lane takes the scope's first item, and its claim reports no more claimable work, because the
     // second item is of the scope it took, so it hands nothing on. The completion ends the hold, and the worker's own look
     // after it finds the second item claimable: it starts without a signal and without moving a clock.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task After_a_completion_the_next_item_of_the_scope_starts_without_waiting_for_an_idle_bound()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
@@ -537,9 +556,10 @@ public abstract class ScopesConformance
     // W7, Q2: another store holds the scope's first item, and its second is due behind it. The worker's look leaves the
     // second out, so the worker waits for its signal or its idle bound with no timer that would wake it sooner and sends
     // no statement until then; at the idle bound it looks once and waits again.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_item_waiting_behind_a_held_scope_costs_no_statement()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
@@ -570,9 +590,10 @@ public abstract class ScopesConformance
     // A store whose statements are counted claims batches of one item of each of ten scopes and ends each hold with one
     // of the four writes, as one worker does: the first batch is completed, the second retried, the third released and
     // the fourth given up. Each batch finds one claimable item of each scope, so each claim takes ten.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_statements_per_item_of_a_scoped_claim_and_of_the_writes_that_end_its_holds_are_written_to_the_output()
     {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         const int batch = 10;
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
