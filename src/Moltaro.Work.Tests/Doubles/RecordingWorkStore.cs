@@ -2,8 +2,9 @@ using System.Data.Common;
 
 namespace Moltaro.Work.Tests.Doubles;
 
-// The provider of every area of these tests: it records its enqueues and answers each with EnqueueResult, or throws
-// EnqueueException by the call. Every other operation throws, because no behavior that reaches one is implemented yet.
+// The provider of the tests that reach no operation of the store but the enqueue: it records its enqueues and answers
+// each with EnqueueResult, or throws EnqueueException by the call. Every other operation throws, because none of those
+// tests reaches one; the tests of a running worker use HandOutWorkStore.
 internal sealed class RecordingWorkStore : IWorkStore
 {
     public List<EnqueueCall> EnqueueCalls { get; } = [];

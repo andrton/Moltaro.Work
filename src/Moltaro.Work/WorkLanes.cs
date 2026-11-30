@@ -2,17 +2,15 @@ using Moltaro.Work.Policy;
 
 namespace Moltaro.Work;
 
-// The attempts on a worker's lanes and their leases. Its members are called on the worker's loop only, and none while a
-// task of WaitForEndAsync or HeartbeatAsync is pending: their continuations change _running, _firstEnd,
-// _heartbeatRetryAt and _heartbeatCutAt off the loop.
+// The attempts on a worker's lanes and their leases. Every member runs on the worker's loop, or is awaited by it, so the
+// loop alone reads and changes the lanes.
 internal sealed class WorkLanes
 {
     private readonly WorkWorker _worker;
 
     private readonly CancellationToken _stoppingToken;
 
-    // The run of each attempt on a lane, with its attempt. Start adds a run on the worker's loop; the continuation of
-    // WaitForEndAsync takes an ended one out off the loop, while the loop calls no member, as the header says.
+    // The run of each attempt on a lane, with its attempt. Start adds a run, and TakeEnded takes an ended one out.
     private readonly Dictionary<Task<WorkAttemptEndedEventArgs?>, WorkAttempt> _running = [];
 
     // The first end among the runs of _running, made again only when an attempt starts or an end is taken out, so that
@@ -80,12 +78,16 @@ internal sealed class WorkLanes
         _firstEnd = Task.WhenAny(_running.Keys);
     }
 
-    // Completes when an attempt has ended, its lane free again, as its RunAsync completed. An attempt whose run ended
-    // cancelled, as when the store's write threw OperationCanceledException without a cancellation of its own, ended
-    // with nothing written to report.
-    public async Task<WorkAttemptEndedEventArgs?> WaitForEndAsync(CancellationToken cancellationToken)
+    // Completes when an attempt has ended, as its RunAsync completed; TakeEnded then takes it out. Null while no attempt
+    // runs. It changes nothing of the lanes.
+    public Task? Ended => _firstEnd;
+
+    // Once Ended completed, takes the attempt whose run ended out of the lanes, its lane free again, and returns that run
+    // for the loop to report. A run that ended cancelled, as when the store's write threw OperationCanceledException
+    // without a cancellation of its own, has nothing written to report.
+    public Task<WorkAttemptEndedEventArgs?> TakeEnded()
     {
-        Task<WorkAttemptEndedEventArgs?> ended = await _firstEnd!.WaitAsync(cancellationToken).ConfigureAwait(false);
+        Task<WorkAttemptEndedEventArgs?> ended = _firstEnd!.Result;
 
         _running.Remove(ended);
         _firstEnd = _running.Count > 0 ? Task.WhenAny(_running.Keys) : null;
@@ -96,12 +98,7 @@ internal sealed class WorkLanes
             _heartbeatCutAt = null;
         }
 
-        if (ended.IsCanceled)
-        {
-            return null;
-        }
-
-        return await ended.ConfigureAwait(false);
+        return ended;
     }
 
     // One HeartbeatAsync for the attempts still renewed; cancels the handler of each that the fence refused; one neither
