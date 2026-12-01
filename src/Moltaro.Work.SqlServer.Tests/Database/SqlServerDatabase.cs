@@ -1,6 +1,7 @@
 using System.Data;
 using System.Data.Common;
 using Microsoft.Data.SqlClient;
+using Microsoft.Data.SqlClient.Diagnostics;
 using Moltaro.Work.SqlServer.Tests.Database;
 using Moltaro.Work.TestSupport.Conformance;
 
@@ -21,18 +22,40 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
     // The connection string of the server, to create and drop the database; null until the run has created it.
     private string? _serverConnectionString;
 
+    // The connection string of the database, password included, which the data source no longer shows; null until the
+    // run has created it.
+    private string? _connectionString;
+
     private DbDataSource? _dataSource;
+
+    // Guards _storeDataSources, _statements and _commands, which the cases of the run reach at once.
+    private readonly Lock _storeLock = new();
+
+    // The data sources of the stores made for one case, which count their statements or reach no server, disposed with
+    // the run.
+    private readonly List<DbDataSource> _storeDataSources = [];
+
+    // The count of each counting store, by the Application Name of its data source's connections.
+    private readonly Dictionary<string, StatementCount> _statements = new(StringComparer.Ordinal);
+
+    // The one subscription to the diagnostics of Microsoft.Data.SqlClient, made with the first counting store and
+    // disposed with the run.
+    private SqlClientCommandObserver? _commands;
 
     private DbDataSource DataSource =>
         _dataSource ?? throw new InvalidOperationException("The database of the run has not been created.");
 
-    // The SQL Server store refuses every operation after its checks until S14.
-    public override bool StoreImplemented => false;
+    // The SQL Server store is implemented, since S14.
+    public override bool StoreImplemented => true;
+
+    // The connection string of the database, for a test that needs a data source or a connection of its own.
+    public string ConnectionString =>
+        _connectionString ?? throw new InvalidOperationException("The database of the run has not been created.");
 
     public async ValueTask InitializeAsync()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-        await CreateAsync(cancellationToken);
+        await CreateAsync(readCommittedSnapshot: true, cancellationToken);
 
         // The script runs in one transaction, so that a failure leaves no half of the schema behind.
         await using DbConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
@@ -46,6 +69,13 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
 
     public override async ValueTask DisposeAsync()
     {
+        _commands?.Dispose();
+
+        foreach (DbDataSource storeDataSource in _storeDataSources)
+        {
+            await storeDataSource.DisposeAsync();
+        }
+
         if (_dataSource is not null)
         {
             await _dataSource.DisposeAsync();
@@ -68,8 +98,15 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
 
     public override async Task<ConformanceDatabase> CreateEmptyDatabaseAsync(CancellationToken cancellationToken)
     {
+        return await CreateEmptyDatabaseAsync(readCommittedSnapshot: true, cancellationToken);
+    }
+
+    // An empty database of its own, with READ_COMMITTED_SNAPSHOT as given, for a case of a database without it. The
+    // test disposes it, which drops it.
+    public async Task<SqlServerDatabase> CreateEmptyDatabaseAsync(bool readCommittedSnapshot, CancellationToken cancellationToken)
+    {
         var empty = new SqlServerDatabase();
-        await empty.CreateAsync(cancellationToken);
+        await empty.CreateAsync(readCommittedSnapshot, cancellationToken);
 
         return empty;
     }
@@ -79,45 +116,135 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         return new SqlServerWorkStore(DataSource);
     }
 
-    // S14 counts the store's statements through the DiagnosticListener of Microsoft.Data.SqlClient, with the store's commands told apart by a name of its
-    // data source.
+    // The store's data source names its connections with an Application Name of their own, which also gives them a pool
+    // of their own. SqlClientCommandObserver hands this project every command that Microsoft.Data.SqlClient sends, and
+    // the count of the store whose connection sent it adds one.
     public override IWorkStore CreateStore(StatementCount statements)
     {
-        throw new NotSupportedException("Counting the statements of the SQL Server store is not implemented yet.");
+        string applicationName = "moltaro-work-statements-" + Guid.NewGuid().ToString("N");
+        var builder = new SqlConnectionStringBuilder(ConnectionString) { ApplicationName = applicationName };
+        DbDataSource dataSource = SqlClientFactory.Instance.CreateDataSource(builder.ConnectionString);
+
+        lock (_storeLock)
+        {
+            _storeDataSources.Add(dataSource);
+            _statements.Add(applicationName, statements);
+            _commands ??= new SqlClientCommandObserver(Count);
+        }
+
+        return new SqlServerWorkStore(dataSource);
     }
 
-    // S14 makes a store over a data source of a port where no server listens, as the PostgreSQL project does.
+    // The run's server, but on port 1 of the loopback address, where no server listens: every connection is refused,
+    // within the second of its connect timeout.
     public override IWorkStore CreateUnreachableStore()
     {
-        throw new NotSupportedException("A SQL Server store of a server that cannot be reached is not implemented yet.");
+        var builder = new SqlConnectionStringBuilder(ConnectionString) { DataSource = "127.0.0.1,1", ConnectTimeout = 1 };
+        DbDataSource dataSource = SqlClientFactory.Instance.CreateDataSource(builder.ConnectionString);
+
+        lock (_storeLock)
+        {
+            _storeDataSources.Add(dataSource);
+        }
+
+        return new SqlServerWorkStore(dataSource);
     }
 
+    // A pooled connection keeps the isolation level of its last transaction, which Microsoft.Data.SqlClient does not
+    // reset, so a connection that a case gets is set to READ COMMITTED: a transaction that names no isolation runs at it,
+    // as it would on a new connection.
     public override async Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken)
     {
-        return await DataSource.OpenConnectionAsync(cancellationToken);
+        DbConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
+
+        await using (DbCommand readCommitted = connection.CreateCommand())
+        {
+            readCommitted.CommandText = "SET TRANSACTION ISOLATION LEVEL READ COMMITTED";
+            await readCommitted.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        return connection;
     }
 
-    // S14 reads the sessions that wait for a lock of blocker's session from the server's own views.
+    // Completes once count requests of the server, other than those of the session of except, wait for a lock that the
+    // session of one of blockers holds, at most Deadline after its call: a case of this project that orders several
+    // sessions waits for each of them so.
+    public async Task WaitUntilBlockedAsync(
+        int count,
+        IReadOnlyList<DbConnection> blockers,
+        DbConnection? except,
+        CancellationToken cancellationToken)
+    {
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(Deadline);
+
+        await WaitForBlockedRequestsAsync(count, blockers, except, deadline.Token);
+    }
+
     protected override Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken cancellationToken)
     {
-        throw new NotSupportedException("Waiting until a session of SQL Server is blocked is not implemented yet.");
+        return WaitForBlockedRequestsAsync(1, [blocker], except: null, cancellationToken);
     }
 
-    // The one statement of this project that moves the database's clock: every time of the queue's items, NULL
-    // staying NULL, is shifted back. DATEADD takes an int, which holds the microseconds of about 35 minutes only, so the
-    // shift is given as whole seconds and the microseconds left over.
+    // Asks at once, again and again, how many requests of the server wait for a lock of one of the blockers' sessions,
+    // leaving out those of except's session, until count do: blocking_session_id names the session that holds the lock a
+    // request waits for. The batch reads at READ COMMITTED, whatever the pooled connection last ran at.
+    private async Task WaitForBlockedRequestsAsync(
+        int count,
+        IReadOnlyList<DbConnection> blockers,
+        DbConnection? except,
+        CancellationToken cancellationToken)
+    {
+        await using DbConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
+        await using var blocked = new SqlCommand(
+            $"""
+            SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+
+            SELECT COUNT(*)
+            FROM sys.dm_exec_requests
+            WHERE blocking_session_id IN ({string.Join(", ", blockers.Select((_, index) => $"@blocker{index}"))})
+                AND session_id <> @except;
+            """,
+            (SqlConnection)connection);
+
+        for (int index = 0; index < blockers.Count; index++)
+        {
+            blocked.Parameters.Add(new SqlParameter($"@blocker{index}", SqlDbType.Int) { Value = ((SqlConnection)blockers[index]).ServerProcessId });
+        }
+
+        blocked.Parameters.Add(new SqlParameter("@except", SqlDbType.Int) { Value = (except as SqlConnection)?.ServerProcessId ?? 0 });
+
+        while ((int)(await blocked.ExecuteScalarAsync(cancellationToken))! < count)
+        {
+        }
+    }
+
+    // The one batch of this project that moves the database's clock: every time of the queue's items, NULL staying
+    // NULL, is shifted back. DATEADD takes an int, which holds the microseconds of about 35 minutes only, so the shift is
+    // given as whole seconds and the microseconds left over. The items of the queue are found on the statement's
+    // snapshot and updated through the primary key: no index begins with the queue alone, and an update that scanned the
+    // table would lock, and wait for, the rows of the other cases' queues, which their open transactions keep locked.
+    // The batch runs at READ COMMITTED, whatever the pooled connection last ran at, for a snapshot to read.
     public override async Task MoveClockAsync(WorkQueue queue, TimeSpan by, CancellationToken cancellationToken)
     {
         await using DbCommand command = DataSource.CreateCommand(
             """
-            UPDATE moltaro_work_item
+            SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+
+            DECLARE @moved TABLE (id bigint PRIMARY KEY);
+
+            INSERT INTO @moved (id)
+            SELECT id FROM moltaro_work_item WHERE queue = @queue;
+
+            UPDATE item
             SET due_at = DATEADD(microsecond, -@microseconds, DATEADD(second, -@seconds, due_at)),
                 again_due_at = DATEADD(microsecond, -@microseconds, DATEADD(second, -@seconds, again_due_at)),
                 lease_until = DATEADD(microsecond, -@microseconds, DATEADD(second, -@seconds, lease_until)),
                 enqueued_at = DATEADD(microsecond, -@microseconds, DATEADD(second, -@seconds, enqueued_at)),
                 claimed_at = DATEADD(microsecond, -@microseconds, DATEADD(second, -@seconds, claimed_at)),
                 finished_at = DATEADD(microsecond, -@microseconds, DATEADD(second, -@seconds, finished_at))
-            WHERE queue = @queue
+            FROM @moved AS moved
+            JOIN moltaro_work_item AS item WITH (FORCESEEK) ON item.id = moved.id;
             """);
         command.Parameters.Add(new SqlParameter("@seconds", SqlDbType.Int) { Value = checked((int)(by.Ticks / TimeSpan.TicksPerSecond)) });
         command.Parameters.Add(new SqlParameter("@microseconds", SqlDbType.Int) { Value = (int)(by.Ticks % TimeSpan.TicksPerSecond / TimeSpan.TicksPerMicrosecond) });
@@ -126,8 +253,29 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
-    // Creates the database empty, with READ_COMMITTED_SNAPSHOT ON and without the schema, and the data source over it.
-    private async Task CreateAsync(CancellationToken cancellationToken)
+    // Adds one to the count of the store whose connection sent the command, and to none for a command of another
+    // connection. Called on the thread that sends the command, by every connection of the process.
+    private void Count(SqlClientCommandBefore before)
+    {
+        if (before.Command?.Connection is not SqlConnection connection)
+        {
+            return;
+        }
+
+        string applicationName = new SqlConnectionStringBuilder(connection.ConnectionString).ApplicationName;
+        StatementCount? statements;
+
+        lock (_storeLock)
+        {
+            _statements.TryGetValue(applicationName, out statements);
+        }
+
+        statements?.Add();
+    }
+
+    // Creates the database empty, with READ_COMMITTED_SNAPSHOT as given and without the schema, and the data source over
+    // it.
+    private async Task CreateAsync(bool readCommittedSnapshot, CancellationToken cancellationToken)
     {
         string? serverConnectionString = Environment.GetEnvironmentVariable(VariableName);
 
@@ -142,7 +290,7 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
             await server.OpenAsync(cancellationToken);
 
             await using var create = new SqlCommand(
-                $"CREATE DATABASE [{_name}]; ALTER DATABASE [{_name}] SET READ_COMMITTED_SNAPSHOT ON;",
+                $"CREATE DATABASE [{_name}]; ALTER DATABASE [{_name}] SET READ_COMMITTED_SNAPSHOT {(readCommittedSnapshot ? "ON" : "OFF")};",
                 server);
             await create.ExecuteNonQueryAsync(cancellationToken);
         }
@@ -150,6 +298,7 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         _serverConnectionString = serverConnectionString;
 
         var builder = new SqlConnectionStringBuilder(serverConnectionString) { InitialCatalog = _name };
+        _connectionString = builder.ConnectionString;
         _dataSource = SqlClientFactory.Instance.CreateDataSource(builder.ConnectionString);
     }
 }

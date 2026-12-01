@@ -3,9 +3,9 @@ using Microsoft.Data.SqlClient;
 
 namespace Moltaro.Work.SqlServer.Tests.Store;
 
-// ApplySchemaAsync of SqlServerWorkStore, as every operation of the store until its sprint: a token that is already
-// cancelled gives a cancelled task, and otherwise the call throws NotSupportedException. Nothing listens on port 1 of
-// the loopback address, so a call that opened a connection would fail.
+// ApplySchemaAsync of SqlServerWorkStore, as every operation of the store: a token that is already cancelled gives a
+// cancelled task before anything else. Nothing listens on port 1 of the loopback address, so a call that opened a
+// connection would fail. What the call applies is stated by the conformance cases of the area Schema.
 public sealed class ApplySchemaTests
 {
     [Fact]
@@ -18,15 +18,6 @@ public sealed class ApplySchemaTests
 
         Assert.True(apply.IsCanceled);
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => apply);
-    }
-
-    [Fact]
-    public async Task Applying_the_schema_is_not_supported_yet()
-    {
-        await using DbDataSource dataSource = CreateUnreachableDataSource();
-        var store = new SqlServerWorkStore(dataSource);
-
-        Assert.Throws<NotSupportedException>(() => { _ = store.ApplySchemaAsync(TestContext.Current.CancellationToken); });
     }
 
     private static DbDataSource CreateUnreachableDataSource()

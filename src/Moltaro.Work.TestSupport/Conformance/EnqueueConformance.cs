@@ -7,9 +7,10 @@ namespace Moltaro.Work.TestSupport.Conformance;
 
 // The enqueue in the caller's transaction (rule 1 of concept section 3): an item exists only if that transaction
 // commits, as a second enqueue of the same key on a coalescing queue shows, and two transactions that enqueue one key at
-// once leave one item (W10); the key of a log or run item keeps a second item out while the first is active; only a
-// transaction of the store's own database is taken, which every store checks from its contract on; and the wake after
-// the commit sets the signal of each queue enqueued into (rule 2, W11).
+// once leave one item (W10); an enqueue that waits for another transaction ends cancelled when its token is cancelled
+// (Q4); the key of a log or run item keeps a second item out while the first is active; only a transaction of the store's
+// own database is taken, which every store checks from its contract on; and the wake after the commit sets the signal of
+// each queue enqueued into (rule 2, W11).
 public abstract class EnqueueConformance
 {
     private readonly ConformanceDatabase _database;
@@ -114,6 +115,34 @@ public abstract class EnqueueConformance
         WorkEnqueueResult later = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
         Assert.Equal(WorkEnqueueStatusEnum.Coalesced, later.Status);
         Assert.Equal(added.ItemId, later.ItemId);
+    }
+
+    // Q4: the enqueue of a key that another transaction's uncommitted enqueue added waits for that transaction. Its token
+    // is cancelled once it waits, and its task ends cancelled, whatever the driver reports of the command it cancelled:
+    // that is the caller's cancellation, not a database error.
+    [Fact]
+    public async Task An_enqueue_that_waits_for_a_lock_ends_cancelled_when_its_token_is_cancelled()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+
+        await using DbConnection firstConnection = await _database.OpenConnectionAsync(cancellationToken);
+        await using DbConnection secondConnection = await _database.OpenConnectionAsync(cancellationToken);
+        await using DbTransaction first = await firstConnection.BeginTransactionAsync(cancellationToken);
+        await using DbTransaction second = await secondConnection.BeginTransactionAsync(cancellationToken);
+        await store.EnqueueAsync(first, queue, "invoice-7", null, null, null, cancellationToken);
+        using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+        Task<WorkEnqueueResult> waiting = store.EnqueueAsync(second, queue, "invoice-7", null, null, null, cancellation.Token);
+        await _database.WaitUntilBlockedAsync(firstConnection, cancellationToken);
+        await cancellation.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => waiting);
+        Assert.True(waiting.IsCanceled);
+        await second.RollbackAsync(cancellationToken);
+        await first.RollbackAsync(cancellationToken);
     }
 
     // Each queue has a member, as a worker of it joins its signal (W11). The transaction enqueues twice into one queue

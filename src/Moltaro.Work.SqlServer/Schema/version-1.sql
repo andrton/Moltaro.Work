@@ -52,10 +52,12 @@ CREATE INDEX moltaro_work_item_ended ON moltaro_work_item (queue, state, finishe
 -- A large claim or delete locks its rows, never the whole table with every queue.
 ALTER TABLE moltaro_work_item SET (LOCK_ESCALATION = DISABLE);
 
--- A row exists exactly while an item of its scope is held: its primary key is the scope rule.
+-- A row exists exactly while an item of its scope is held: its primary key is the scope rule. It ignores a duplicate,
+-- so that of two claims that race for one free scope the second waits for the first one's row and leaves its item out
+-- with a warning, never with a unique violation.
 CREATE TABLE moltaro_work_scope (
     queue   varchar(100)  COLLATE Latin1_General_100_BIN2 NOT NULL,
     scope   nvarchar(200) COLLATE Latin1_General_100_BIN2 NOT NULL,
     item_id bigint        NOT NULL,
-    CONSTRAINT moltaro_work_scope_pk PRIMARY KEY CLUSTERED (queue, scope)
+    CONSTRAINT moltaro_work_scope_pk PRIMARY KEY CLUSTERED (queue, scope) WITH (IGNORE_DUP_KEY = ON)
 );

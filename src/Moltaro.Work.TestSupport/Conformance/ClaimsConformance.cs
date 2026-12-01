@@ -7,7 +7,8 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // with a delay once the database's clock passed it, a claim is exclusive and says whether more is claimable, an enqueue
 // moves a waiting item's due time earlier and marks a held one to run once more, a heartbeat keeps a lease, an ended
 // lease makes the item claimable again as another attempt and is taken first, only the current holder writes, a
-// transaction that locks an item delays its completion but no heartbeat, and the next claimable time is the earliest
+// transaction that locks an item delays its completion but no heartbeat, a completion that waits for such a transaction
+// ends cancelled when its token is cancelled and writes nothing (Q4), and the next claimable time is the earliest
 // due time or an ended lease, never a lease end to come; a look also counts the waiting items and says since when the
 // oldest due one is due. Every operation of the store called with a token that is already cancelled ends cancelled and
 // sends no statement.
@@ -408,6 +409,37 @@ public abstract class ClaimsConformance
         WorkEnqueueResult next = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
         Assert.Equal(WorkEnqueueStatusEnum.Added, next.Status);
         Assert.NotEqual(claim.Item.Id, next.ItemId);
+    }
+
+    // Q4: the enqueue of the key, in a transaction still open, marks the held item and locks its row, and the completion
+    // waits for that lock. Its token is cancelled once it waits, and its task ends cancelled, whatever the driver reports
+    // of the command it cancelled. It wrote nothing: once the enqueue rolled back, the same claim completes the item.
+    [Fact]
+    public async Task A_completion_that_waits_for_a_lock_ends_cancelled_when_its_token_is_cancelled_and_writes_nothing()
+    {
+        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+
+        await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
+        {
+            await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await store.EnqueueAsync(transaction, queue, "invoice-7", null, null, null, cancellationToken);
+            using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+
+            Task<bool> completion = store.CompleteAsync(claim, cancellation.Token);
+            await _database.WaitUntilBlockedAsync(connection, cancellationToken);
+            await cancellation.CancelAsync();
+
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => completion);
+            Assert.True(completion.IsCanceled);
+            await transaction.RollbackAsync(cancellationToken);
+        }
+
+        Assert.True(await store.CompleteAsync(claim, cancellationToken));
     }
 
     // The open transaction enqueues the key of one held item, as a caller's request does, and keeps its row locked while
