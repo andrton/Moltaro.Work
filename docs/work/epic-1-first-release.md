@@ -298,7 +298,9 @@ here for the owner, with the sprint and the reason.
   through its token now and then as its own error. The planner, with the contract of Stage 4. S15
   makes it. By the coordinator's decisions of 1 December 2026, after S15's verification and review,
   the MySQL section of `docs/storage.md` also says how an enqueue locks the rows of its key, the two
-  residues of its locks, and which statements MySqlConnector leaves at READ COMMITTED.
+  residues of its locks, and which statements MySqlConnector leaves at READ COMMITTED. The owner
+  approved the two residues, the misuse of a commit after a failed enqueue and the limit of the
+  enqueue's ids as stated limitations on 1 December 2026.
 - **S15, MySQL's active keys in tables of their own.** MySQL's version-1 script has no `active_key`
   and no unique index on it, but two tables, `moltaro_work_active_key (queue, item_key)` and
   `moltaro_work_key_item (queue, item_key, item_id)`, each with its primary key on `queue` and
@@ -2180,8 +2182,8 @@ shared case, the scope race among them, which S12R moved from `ScopeRaceTests` i
   wait for a lock, because MySqlConnector cannot end a command whose token is cancelled while a
   statement waits after a result set (the review of round 2); the found item's id and its state
   before the enqueue reach the last `SELECT` as `LAST_INSERT_ID()`, ten times the id plus the state.
-  The MySQL section of `docs/storage.md` states the two residues, a limitation that the coordinator
-  brings to the owner with the pull request: at REPEATABLE READ and SERIALIZABLE, InnoDB may copy the
+  The MySQL section of `docs/storage.md` states the two residues, limitations that the owner
+  approved on 1 December 2026: at REPEATABLE READ and SERIALIZABLE, InnoDB may copy the
   record locks of an enqueue that meets its key's rows, or deleted rows of its key not purged yet, as
   gap locks when a page of the key tables splits, so that enqueues of new keys next to the locked row
   wait, and concurrent transactions that each make many such enqueues may deadlock (1213); and when two enqueues race for one new key and the first
