@@ -701,6 +701,7 @@ sprint.
 | S14 | The SQL Server provider | Full | Done, in three review rounds, with a breaker |
 | S15 | The MySQL provider | Full | Done, in three review rounds, with a breaker |
 | S15R | The architect's list after Stage 4 | Refactoring | Not started |
+| S15A | MySQL's joins to the tables of scopes and keys, its schema script run as it is, and a probe of PostgreSQL's cancellations | Full | Not started |
 | S16 | The measurements and the explanations | Light | Not started |
 | S16A | The index of scoped queues, only where S16's drain triggers the owner's rule | Full | Not started |
 | S17 | Merged into S16 | — | — |
@@ -2365,8 +2366,8 @@ The planner completes these briefs from what the epic taught; they have no publi
 ### S16 · The measurements and the explanations
 
 **Track:** light · **Branch:** `chore/epic-1-measurements-explanations` · **Author:** Opus 5.5,
-`high`, an agent with no other role in the epic · **Needs:** S15R, which follows the architect's
-review of Stage 4.
+`high`, an agent with no other role in the epic · **Needs:** S15A, which follows S15R, the
+architect's list after Stage 4 (the owner, 1 December 2026).
 
 - **Goal.** The figures of concept §9 per provider, from `Moltaro.Work.Measurements`, a
   console program on the public API, not packed and not a test project, started by hand; and
