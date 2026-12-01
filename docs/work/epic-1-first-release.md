@@ -702,6 +702,7 @@ sprint.
 | S15 | The MySQL provider | Full | Done, in three review rounds, with a breaker |
 | S15R | The architect's list after Stage 4 | Refactoring | Not started |
 | S16 | The measurements and the explanations | Light | Not started |
+| S16A | The index of scoped queues, only where S16's drain triggers the owner's rule | Full | Not started |
 | S17 | Merged into S16 | — | — |
 | S18 | The release of 0.1.0 | Light | Not started |
 
@@ -2387,7 +2388,10 @@ review of Stage 4.
   scopes; the index is added where, on any provider, one scoped claim of a batch takes more than
   100 ms or the scoped drain takes more than twice as long as the unscoped one, and otherwise the
   linear cost stays stated in `docs/storage.md`. The coordinator applies the rule and reports the
-  figures and the outcome to the owner.
+  figures and the outcome to the owner. Where the rule adds the index, the work goes into S16A, a
+  sprint on the full track with a breaker after S16: the index in the three version-1 scripts, a
+  scoped claim and look that seek each scope, and the drain measured again (the owner, 1 December
+  2026, after the architect's review of Stage 4). S16 itself adds no index.
   Each figure names the processor, the system and the versions, never a host; the
   coordinator records them in `README.md`.
 - **Hard points,** from the architect's review of Stage 3, decided when this brief is completed:
