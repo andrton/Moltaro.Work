@@ -2294,7 +2294,12 @@ of Stage 4 with its refactoring sprint if one is taken.
   per idle bound); an item whose holder died starts within an idle bound, not a second (W7); the
   drain of a backlog of a scoped queue, whose claim and look read every due or waiting item of the
   queue (S11), the number with which the owner decides on an index `(queue, scope, due_at)` of
-  scoped queues while schema 1 is a draft.
+  scoped queues while schema 1 is a draft. The owner's rule of 1 December 2026: S16 drains a
+  backlog of 100,000 due items in 1,000 scopes on each provider, and the same backlog without
+  scopes; the index is added where, on any provider, one scoped claim of a batch takes more than
+  100 ms or the scoped drain takes more than twice as long as the unscoped one, and otherwise the
+  linear cost stays stated in `docs/storage.md`. The coordinator applies the rule and reports the
+  figures and the outcome to the owner.
   Each figure names the processor, the system and the versions, never a host; the
   coordinator records them in `README.md`.
 - **Hard points,** from the architect's review of Stage 3, decided when this brief is completed:
