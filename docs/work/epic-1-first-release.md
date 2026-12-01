@@ -2287,7 +2287,9 @@ of Stage 4 with its refactoring sprint if one is taken.
   is claimed, leased and fenced" and E2 "How a worker wakes without polling" and E3 "The
   three shapes", animated, playing on their own and stepped through with a caption per step;
   E4 "How the library is built", a still figure of the packages and their dependencies. It
-  carries S17, which the owner merged into it on 29 November 2026.
+  carries S17, which the owner merged into it on 29 November 2026. The three diagrams of the
+  shapes in `README.md`, light and dark, are animated inside their SVG with CSS, as the diagrams
+  of Moltaro.Signals' README are, from the same steps as E3 (the owner, 1 December 2026).
 - **Measured.** Statements per item for claim and completion in a batch, through the
   drivers' tracing; from a due time, and from a commit and its `WakeAsync`, to the start of
   the handler (targets: one second, one wake-up); statements of an idle queue (target: one
