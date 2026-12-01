@@ -307,12 +307,31 @@ and, once it committed, leaves its item out with a warning instead of failing wi
   the next call of `ApplySchemaAsync` completes them. The tables are created in the
   connection's database, its default schema, where the store looks for them.
 - **Isolation.** The store's own transactions run at READ COMMITTED, which it sets on each. The
-  caller's transaction of an enqueue may run at any isolation.
+  caller's transaction of an enqueue may run at any isolation. MySqlConnector sets that level for
+  the session, not for one transaction, so a pooled connection that the store used gives a later
+  transaction that names no level READ COMMITTED instead of the server's default, unless the pool
+  resets its connections, as `ConnectionReset`, on by default, makes it do.
+- **Rights.** The store's own operations pass ids from one statement to the next through a
+  temporary table of the session, so the database user needs, besides its rights on the tables,
+  the right CREATE TEMPORARY TABLES; without it they fail with error 1044.
+- **The enqueue.** An enqueue of a key takes two round trips in the caller's transaction: a read of
+  the key's item at the caller's isolation, then either a locking read and an update of that item
+  through its id, or the insert of a new item. So an enqueue that coalesces locks no gap, and no
+  enqueue of another key waits for it. An enqueue without a key is the insert alone.
+  The insert meets an item of its key only where another transaction added that item after the
+  read; it then coalesces into it through `ON DUPLICATE KEY UPDATE`, which at REPEATABLE READ and
+  SERIALIZABLE keeps a gap lock at the end of the item table's primary key until the caller's
+  transaction ends, so that every enqueue of a new item waits for that transaction.
 - **Errors of an enqueue.** At any isolation an enqueue may fail as a deadlock (1213), or after
-  waiting out `innodb_lock_wait_timeout` (1205) for a row that another transaction holds. Both
-  reach the caller as a `MySqlException`. After a deadlock MySQL has rolled the transaction back;
-  after a lock wait timeout it has undone that statement alone, unless `innodb_rollback_on_timeout`
-  is on.
+  waiting out `innodb_lock_wait_timeout` (1205) for a row that another transaction holds; at
+  SERIALIZABLE, where MySQL makes the read of the key a locking read, enqueues of keys that fall
+  between the same two keys of the index may deadlock with each other. Both errors reach the caller
+  as a `MySqlException`. After a deadlock MySQL has rolled the transaction back; after a lock wait
+  timeout it has undone that statement alone, unless `innodb_rollback_on_timeout` is on.
+- **A claim in a deadlock.** When a claim that inserted the row of a scope rolls back while two
+  other claims of the queue wait for that row, InnoDB keeps their locks on it as gap locks, and one
+  of the two fails as a deadlock victim (1213), as a `MySqlException`: its worker reports it
+  through `Failed` and claims again after its `FailureDelay`.
 
 MySQL has no partial index. A unique index over the nullable `active_key` admits any number of
 `NULL`, which gives the same one item per active key. The waiting, held and ended indexes begin

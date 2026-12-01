@@ -295,7 +295,12 @@ here for the owner, with the sprint and the reason.
   that the store's user needs the right CREATE TEMPORARY TABLES, and that a claim may fail as a
   deadlock victim (1213) in the one case S15's brief names, which W12 covers; and, only if
   MySqlConnector reports a command cancelled through its token as its own error, the sentence of Q4
-  that `SqlServerWorkStore` has. The planner, with the contract of Stage 4. S15 makes it.
+  that `SqlServerWorkStore` has. The planner, with the contract of Stage 4. S15 makes it, without
+  that sentence, because MySqlConnector reports an `OperationCanceledException`. By the
+  coordinator's decisions of 1 December 2026, after S15's verification, the MySQL section of
+  `docs/storage.md` also says how a keyed enqueue reads its item before it writes, in two round
+  trips, which lock the rare insert that meets the key keeps, that enqueues may deadlock at
+  SERIALIZABLE, and that MySqlConnector sets the isolation of the session.
 - **S14, what an application's read of the tables costs on SQL Server.** `docs/storage.md`,
   "Reading the tables", says that on SQL Server a read of the tables at REPEATABLE READ or
   SERIALIZABLE, in a transaction of the application, keeps locks that claims, heartbeats, deletes
@@ -2083,7 +2088,9 @@ shared case, the scope race among them, which S12R moved from `ScopeRaceTests` i
   `MySqlWorkStore`'s remarks and the "MySQL" section of `docs/storage.md`: the right CREATE TEMPORARY
   TABLES, and the deadlock of the scope row below. If MySqlConnector reports a command cancelled
   through its token as a `MySqlException` rather than an `OperationCanceledException`, the store
-  keeps Q4's rule as SQL Server's does, and says so as SQL Server's remarks do.
+  keeps Q4's rule as SQL Server's does, and says so as SQL Server's remarks do. S15 found that
+  MySqlConnector 3.0 reports it as an `OperationCanceledException`, whose inner exception is the
+  `MySqlException` 1317, so that sentence is left out.
 - **The schema and the database.** `ApplySchemaAsync`, whose call that fails halfway leaves tables
   behind and is completed by the next call, as S4A documents it. The version-1 script writes its
   version row as its second statement, so the version row alone does not prove the tables exist: S15
@@ -2109,18 +2116,49 @@ shared case, the scope race among them, which S12R moved from `ScopeRaceTests` i
   transaction ends.
 - **The scoped claim's lock in order.** It chooses the first due item of each free scope by a
   consistent read and locks them in the order of `due_at` and `id`, with locking reads,
-  `FOR UPDATE SKIP LOCKED`, in a derived table or a `LATERAL` one, until its count and one more;
-  S14's shared case of the row goal holds it.
+  `FOR UPDATE SKIP LOCKED`, until its count and one more; S14's shared case of the row goal holds
+  it. The locking reads are a subquery `EXISTS (… FOR UPDATE SKIP LOCKED)` in the `WHERE` of an
+  `UPDATE` of the temporary table that marks each row it locked, `ORDER BY` its position and `LIMIT`
+  the count and one more, because a derived or `LATERAL` table could record what it locked only in a
+  second temporary table, and an `UPDATE` of several tables takes no `LIMIT` (S15, with the
+  coordinator's agreement of 1 December 2026).
 - **The scope row.** `INSERT … ON DUPLICATE KEY UPDATE item_id = item_id`, one row after another in
   the order of the scope: it waits for another claim's uncommitted row, as on the other databases,
   and a duplicate changes nothing. The claim takes an item only where the scope row names it, as it
-  reads it in the command. Not `INSERT IGNORE`, which turns other errors, a truncation among them,
+  reads it in the command: a count of rows cannot tell its own insert from a duplicate that changed
+  nothing, because under `UseAffectedRows` off both count one. Under the store's invariant a committed
+  scope row names an item that its claim holds and locked, so a row that names the claim's own
+  candidate, which the claim holds locked, is one that it inserted itself. SQL Server's claim keeps
+  the rule of its own insert (S14). The two shared race cases whose open transaction committed a row
+  naming the contested item, a state that no claim produces, name another item of its scope instead,
+  with their assertions unchanged: the coordinator's decision of 1 December 2026, after S15 found
+  that the rule fails them. Not `INSERT IGNORE`, which turns other errors, a truncation among them,
   into warnings. Both take a lock on a duplicate that InnoDB keeps as a gap lock when the inserting
   transaction rolls back, so when a claim that inserted a scope row rolls back while two other claims
   wait for that row, one of them is a deadlock victim (1213). That needs three claims that chose
   different items of one scope, and one claim that fails; it costs no guarantee, because the victim's
   claim fails as W12 says and its worker claims again after `FailureDelay`. The limitation is stated
   in one sentence, and nothing is built for it.
+- **The enqueue,** the coordinator's decision of 1 December 2026, after S15 found that at REPEATABLE
+  READ an `INSERT … ON DUPLICATE KEY UPDATE` that meets the key's item keeps a gap lock on the end of
+  the item table's primary key, so that every enqueue of a new item, in every queue, waits for the
+  caller's transaction. A consistent read at the caller's isolation finds the key's item. Where it
+  finds one, a locking read through the primary key and an `UPDATE` by its id write the enqueue, so
+  that an enqueue that coalesces locks the item's row and no gap. Where it finds none, or the row no
+  longer has the key, the insert writes it: `ON DUPLICATE KEY UPDATE` coalesces into an item that
+  another transaction added after the read, and reports through `LAST_INSERT_ID(expr)`. A keyed
+  enqueue so takes two round trips, which the rule "Statements" does not cover, because it runs in
+  the caller's transaction. The MySQL section of `docs/storage.md` says what each round trip does,
+  that the rare insert that meets the key keeps the gap lock, and that at SERIALIZABLE, where the read
+  locks, enqueues of keys between the same two keys of the index may deadlock (1213). A case of its
+  project on a database of its own holds the common path: a caller at REPEATABLE READ coalesces, and
+  another caller adds a new key of another queue without waiting.
+- **Isolation.** MySqlConnector's `BeginTransaction` sets the isolation of the session, and MySQL
+  refuses `SET TRANSACTION` once the transaction began (1568), so the store cannot set the level of
+  its own transaction alone without a round trip more. The MySQL section of `docs/storage.md` states
+  that a pooled connection the store used then gives a later transaction that names no level READ
+  COMMITTED, unless the pool resets its connections, as `ConnectionReset`, on by default, makes it
+  do (the coordinator, 1 December 2026).
 - **Times.** Every time is `UTC_TIMESTAMP(6)`, never `NOW()`, whose value follows the session's time
   zone (rule 12); a duration is added as microseconds, as `MySqlDatabase.MoveClockAsync` shifts its
   clock. S9's case of the longest durations holds it.
@@ -2141,8 +2179,11 @@ shared case, the scope race among them, which S12R moved from `ScopeRaceTests` i
     PostgreSQL's.
   - `protected override Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken
     cancellationToken)`, as S14's: asks at once, again and again, whether
-    `performance_schema.data_lock_waits` has a wait whose blocking
-    thread is that of the blocker's `MySqlConnection.ServerThread`.
+    `performance_schema.data_lock_waits` has a wait whose blocking transaction,
+    `BLOCKING_ENGINE_TRANSACTION_ID`, is that of the blocker's `MySqlConnection.ServerThread` in
+    `information_schema.innodb_trx`. Its blocking thread would not tell: a lock that InnoDB converts
+    from an implicit one, as that of an uncommitted insert, carries the thread of the transaction that
+    converted it, the waiting one (S15, with the coordinator's agreement of 1 December 2026).
   - Every provider then implements its store, so `StoreImplemented` and its calls go, which ends
     exception X3.
 - **Acceptance.** As S14's; besides, a case of its own project tells `Added`, `Coalesced` and

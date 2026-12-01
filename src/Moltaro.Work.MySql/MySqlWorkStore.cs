@@ -25,9 +25,19 @@ namespace Moltaro.Work.MySql;
 /// <see cref="MySqlException"/>: the caller rolls its transaction back and retries it, as for any write.
 /// </para>
 /// <para>
-/// Every member may be called from any thread at any time. Not implemented yet: every operation of
-/// <see cref="IWorkStore"/> throws <see cref="NotSupportedException"/> after its checks, and a token that is already
-/// cancelled gives a cancelled task before that.
+/// Its own operations pass ids from one statement to the next through a temporary table of the session, so the
+/// database user of its data source needs the right CREATE TEMPORARY TABLES besides its rights on the tables; without
+/// it they fail with error 1044.
+/// </para>
+/// <para>
+/// When a claim that inserted the row of a scope rolls back while two other claims of the queue wait for that row,
+/// InnoDB keeps their locks on it as gap locks, and one of the two fails as a deadlock victim (1213), as a
+/// <see cref="MySqlException"/>: its worker reports it through <see cref="WorkWorker.Failed"/> and claims again after
+/// its <see cref="WorkWorkerOptions.FailureDelay"/>.
+/// </para>
+/// <para>
+/// Every member may be called from any thread at any time. Every member is implemented, for items of every shape, with
+/// a scope or without one.
 /// </para>
 /// </remarks>
 public sealed class MySqlWorkStore : IWorkStore
