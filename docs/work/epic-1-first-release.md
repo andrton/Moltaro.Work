@@ -5,7 +5,7 @@ S1 to S4B, done and approved by the owner with its samples on 29 November 2026; 
 of Stage 2, written with the owner's decisions of that day, reviewed and approved by the
 owner on 29 November 2026; S5 to S7 done, which closes Stage 2; the architect's review of Stage 2
 done on 30 November 2026, and S7R, its refactoring sprint, done; the contract of Stage 3
-written, reviewed and approved by the owner on 30 November 2026; S9, S11 and S12 done, which closes Stage 3; the architect's review of Stage 3 done on 30 November 2026, and S12R, its refactoring sprint, done; the contract of Stage 4 written, reviewed and approved by the owner on 30 November 2026; S14 done; S15 in progress.
+written, reviewed and approved by the owner on 30 November 2026; S9, S11 and S12 done, which closes Stage 3; the architect's review of Stage 3 done on 30 November 2026, and S12R, its refactoring sprint, done; the contract of Stage 4 written, reviewed and approved by the owner on 30 November 2026; S14 and S15 done, which closes Stage 4.
 
 ## Standing permission
 
@@ -697,7 +697,7 @@ sprint.
 | S12R | The architect's list after Stage 3 | Refactoring | Done, in two review rounds, with a breaker |
 | S13 | Merged into S12 | — | — |
 | S14 | The SQL Server provider | Full | Done, in three review rounds, with a breaker |
-| S15 | The MySQL provider | Full | In progress |
+| S15 | The MySQL provider | Full | Done, in three review rounds, with a breaker |
 | S16 | The measurements and the explanations | Light | Not started |
 | S17 | Merged into S16 | — | — |
 | S18 | The release of 0.1.0 | Light | Not started |
@@ -2184,7 +2184,7 @@ shared case, the scope race among them, which S12R moved from `ScopeRaceTests` i
   brings to the owner with the pull request: at REPEATABLE READ and SERIALIZABLE, InnoDB may copy the
   record locks of an enqueue that meets its key's rows, or deleted rows of its key not purged yet, as
   gap locks when a page of the key tables splits, so that enqueues of new keys next to the locked row
-  wait, and concurrent transactions that each enqueue many keys may deadlock (1213); and when two enqueues race for one new key and the first
+  wait, and concurrent transactions that each make many such enqueues may deadlock (1213); and when two enqueues race for one new key and the first
   rolls back, the second keeps a gap lock, at READ COMMITTED too, which can reach the first keys of
   the next queue. It also says that a caller that commits after its enqueue failed, against W10, may
   leave an item that no write can end and a second active item of its key; nothing is built for

@@ -342,8 +342,8 @@ and, once it committed, leaves its item out with a warning instead of failing wi
   copy the record locks of an enqueue that meets its key's rows, or deleted rows of its key not
   purged yet, as gap locks when a page of the key tables splits: enqueues of new keys, of any queue,
   that sort next to the locked row then wait for the caller's transaction, and concurrent
-  transactions that each enqueue many keys may deadlock (1213), which the caller retries as W10
-  says. When two enqueues race for one new key and the
+  transactions that each make many such enqueues may deadlock (1213), which the caller retries
+  as W10 says. When two enqueues race for one new key and the
   first rolls back, the second keeps a gap lock until its transaction ends, at READ COMMITTED as at
   REPEATABLE READ, and enqueues of new keys that sort into that gap wait for it, the first keys of
   the next queue among them. An enqueue without a key is the insert of the item alone. The enqueue

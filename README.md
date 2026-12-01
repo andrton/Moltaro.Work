@@ -22,8 +22,8 @@ in batches at the expiries the database tells it, or at most an idle bound later
 own failures through `Failed`, measures its claims, its outcomes and what it finds at each look
 through `WorkMetrics`, and stops once its handlers have ended. `WorkClient.RequeueAsync` puts a dead
 item back and wakes the workers of its queue. The providers `Moltaro.Work.PostgreSql`,
-`Moltaro.Work.SqlServer` and `Moltaro.Work.MySql` exist as their contracts and their schema scripts
-of version 1, which [storage](docs/storage.md) describes.
+`Moltaro.Work.SqlServer` and `Moltaro.Work.MySql` each have a schema script of version 1, which
+[storage](docs/storage.md) describes.
 Each script creates the tables on its database: PostgreSQL 15, SQL Server 2019 or MySQL 8.4, or
 later. Each store checks its data source and refuses the transaction of an enqueue on another
 database. The PostgreSQL, SQL Server and MySQL stores each apply their schema where it is missing,
