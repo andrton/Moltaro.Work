@@ -363,6 +363,8 @@ public abstract class RetriesConformance
             Assert.Equal(WorkAttemptOutcomeEnum.Retried, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
             await busyStarted.Task.WaitAsync(cancellationToken);
 
+            // The hand-on that woke the member is counted after the wake.
+            await sets.WaitForAsync(1, cancellationToken);
             Task<SignalWaitResultEnum> woken = other.WaitAsync(null, cancellationToken).AsTask();
             long wakes = sets.Value;
 
@@ -378,6 +380,7 @@ public abstract class RetriesConformance
             }
 
             Assert.Equal(SignalWaitResultEnum.Signaled, await woken.WaitAsync(cancellationToken));
+            await sets.WaitForAsync(wakes + 1, cancellationToken);
             Assert.Equal(wakes + 1, sets.Value);
 
             // Once for that time: the next heartbeat of the busy worker sets the key no more.
@@ -442,6 +445,8 @@ public abstract class RetriesConformance
             Assert.Equal(WorkAttemptOutcomeEnum.Retried, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
             await busyStarted.Task.WaitAsync(cancellationToken);
 
+            // The hand-on that woke the member is counted after the wake.
+            await sets.WaitForAsync(1, cancellationToken);
             Task<SignalWaitResultEnum> woken = other.WaitAsync(null, cancellationToken).AsTask();
             long wakes = sets.Value;
 
@@ -455,6 +460,7 @@ public abstract class RetriesConformance
             clock.Advance(queue.RetryDelay - collecting);
 
             Assert.Equal(SignalWaitResultEnum.Signaled, await woken.WaitAsync(cancellationToken));
+            await sets.WaitForAsync(wakes + 1, cancellationToken);
             Assert.Equal(wakes + 1, sets.Value);
         }
         finally

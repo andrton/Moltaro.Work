@@ -80,8 +80,9 @@ public abstract class RetentionConformance
         Assert.Equal(1, await store.DeleteExpiredAsync(queue, 10, cancellationToken));
     }
 
-    // Rule 12: a second before its retention ends by the database's clock an item is kept, and a second after it is
-    // deleted, a finished run and a dead one alike.
+    // Rule 12: a minute before its retention ends by the database's clock an item is kept, and a minute after it is
+    // deleted, a finished run and a dead one alike. The database's clock runs on while the case runs: a margin of a
+    // minute, not of a second, keeps a slow moment between the completion and the delete from crossing the retention.
     [Fact]
     public async Task A_dead_item_and_a_finished_run_are_deleted_after_their_retention_by_the_database_clock_and_not_before()
     {
@@ -97,10 +98,10 @@ public abstract class RetentionConformance
         Assert.True(await store.CompleteAsync(finished, cancellationToken));
         Assert.True(await store.GiveUpAsync(dead, "The file is gone.", cancellationToken));
 
-        await _database.MoveClockAsync(queue, Retention - TimeSpan.FromSeconds(1), cancellationToken);
+        await _database.MoveClockAsync(queue, Retention - TimeSpan.FromMinutes(1), cancellationToken);
         Assert.Equal(0, await store.DeleteExpiredAsync(queue, 10, cancellationToken));
 
-        await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(2), cancellationToken);
+        await _database.MoveClockAsync(queue, TimeSpan.FromMinutes(2), cancellationToken);
         Assert.Equal(2, await store.DeleteExpiredAsync(queue, 10, cancellationToken));
         Assert.Null(await ReadStateAsync(finished.Item.Id, cancellationToken));
         Assert.Null(await ReadStateAsync(dead.Item.Id, cancellationToken));

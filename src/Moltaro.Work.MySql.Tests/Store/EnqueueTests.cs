@@ -5,11 +5,10 @@ using Moltaro.Work.TestSupport.Conformance;
 
 namespace Moltaro.Work.MySql.Tests.Store;
 
-// The two round trips of an enqueue of a key on MySQL: a read of the key's item at the caller's isolation, then a write
-// through the item's id where the read found it, and an insert otherwise, which coalesces into an item of the key that
-// another transaction added after the read. Each case orders the transactions so that the enqueue takes the path it
-// names. The callers run at REPEATABLE READ, MySQL's default, whose read sees the transaction's snapshot and whose
-// insert that meets the key keeps a gap lock at the end of the primary key, so each case has a database of its own.
+// The enqueue of a key on MySQL, one round trip: the insert of the key's row, which, where the row exists, locks it and
+// names the item that holds the key, as the latest committed version shows it; then a write into that item, or a new
+// item. Each case orders the transactions so that the enqueue meets the item it names. The callers run at REPEATABLE
+// READ, MySQL's default, whose snapshot the enqueue's insert does not read; each case has a database of its own.
 public sealed class EnqueueTests
 {
     private const string Key = "invoice-7";
@@ -21,8 +20,8 @@ public sealed class EnqueueTests
         _database = database;
     }
 
-    // An insert that met the item would keep a gap lock at the end of the primary key until the first caller's
-    // transaction ends, and the second caller's insert would wait for it.
+    // The coalescing enqueue locks the key's row and the item's row and no gap, so an enqueue of a new key of another
+    // queue does not wait for its transaction.
     [Fact]
     public async Task A_coalescing_enqueue_at_REPEATABLE_READ_keeps_no_enqueue_of_a_new_key_of_another_queue_waiting()
     {
@@ -49,8 +48,8 @@ public sealed class EnqueueTests
         Assert.Equal(WorkEnqueueStatusEnum.Added, added.Status);
     }
 
-    // The caller's snapshot begins before another transaction adds the key's item, so its read finds none and its
-    // insert meets that item, which it coalesces into, revives where it is dead, or reports as the active item of a run.
+    // The caller's snapshot begins before another transaction adds the key's item, which the enqueue still meets: it
+    // coalesces into it, revives it where it is dead, or reports it as the active item of a run.
     [Theory]
     [InlineData(WorkShapeEnum.Coalescing, false, WorkEnqueueStatusEnum.Coalesced)]
     [InlineData(WorkShapeEnum.Coalescing, true, WorkEnqueueStatusEnum.Added)]
@@ -81,9 +80,8 @@ public sealed class EnqueueTests
         Assert.Equal(1, claim.Item.Attempt);
     }
 
-    // The caller's snapshot shows the key's item, which another transaction then completes and deletes: the read finds
-    // the item, the write through its id finds no row, and the enqueue inserts, adding an item of the key, or
-    // coalescing into one that a third transaction added meanwhile.
+    // The caller's snapshot shows the key's item, which another transaction then completes and deletes with its key's
+    // row: the enqueue adds an item of the key, or coalesces into one that a third transaction added meanwhile.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

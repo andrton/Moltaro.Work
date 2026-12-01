@@ -320,6 +320,23 @@ public abstract class ClaimsConformance
         Assert.Empty(heartbeat.Renewed);
     }
 
+    // The core never sends a heartbeat of no claims, but the contract does not forbid one.
+    [Fact]
+    public async Task A_heartbeat_of_no_claims_returns_empty_lists_at_once_and_sends_no_statement()
+    {
+        var statements = new StatementCount();
+        IWorkStore store = _database.CreateStore(statements);
+
+        WorkHeartbeatResult heartbeat = await store.HeartbeatAsync([], ConformanceDatabase.Lease, TestContext.Current.CancellationToken);
+        Task<WorkHeartbeatResult> cancelled = store.HeartbeatAsync([], ConformanceDatabase.Lease, new CancellationToken(canceled: true));
+
+        Assert.Empty(heartbeat.Renewed);
+        Assert.Empty(heartbeat.Refused);
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => cancelled);
+        Assert.True(cancelled.IsCanceled);
+        Assert.Equal(0, statements.Value);
+    }
+
     [Fact]
     public async Task Of_two_holders_of_one_item_only_the_current_one_completes_it()
     {

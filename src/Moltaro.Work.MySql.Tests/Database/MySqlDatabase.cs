@@ -14,9 +14,9 @@ namespace Moltaro.Work.MySql.Tests.Database;
 // shared by every test of the run and dropped at its end. Without the variable every test fails, because a provider is
 // never tested without its database. A case of the area Schema gets an empty database of its own.
 //
-// The data source resets each pooled connection, ConnectionReset, so that a transaction of a case that names no level
-// runs at the server's default, REPEATABLE READ, as on a new connection: MySqlConnector sets a level that a transaction
-// names for the whole session.
+// The data source resets each pooled connection, ConnectionReset, so that a statement of a case outside a transaction
+// runs at the server's default, REPEATABLE READ, as on a new connection: MySqlConnector sets the level of each
+// transaction it begins, REPEATABLE READ where none is named, for the whole session.
 public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
 {
     private const string VariableName = "MOLTARO_WORK_MYSQL";
@@ -151,61 +151,43 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
         return await DataSource.OpenConnectionAsync(cancellationToken);
     }
 
-    // Completes once count transactions of the server, other than that of the session of except, wait for a lock that
-    // the transaction of one of blockers holds, or that a transaction ahead of them in the lock's queue asks for, at
-    // most Deadline after its call: a case of this project that orders several sessions waits for each of them so.
-    public async Task WaitUntilBlockedAsync(
-        int count,
-        IReadOnlyList<DbConnection> blockers,
-        DbConnection? except,
-        CancellationToken cancellationToken)
+    // Completes once count transactions of the server wait for a lock that the transaction of blocker holds, or that a
+    // transaction ahead of them in the lock's queue asks for, at most Deadline after its call: a case of this project
+    // that orders several sessions waits for each of them so.
+    public async Task WaitUntilBlockedAsync(int count, DbConnection blocker, CancellationToken cancellationToken)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(Deadline);
 
-        await WaitForBlockedTransactionsAsync(count, blockers, except, deadline.Token);
+        await WaitForBlockedTransactionsAsync(count, blocker, deadline.Token);
     }
 
     protected override Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken cancellationToken)
     {
-        return WaitForBlockedTransactionsAsync(1, [blocker], except: null, cancellationToken);
+        return WaitForBlockedTransactionsAsync(1, blocker, cancellationToken);
     }
 
-    // Asks at once, again and again, how many transactions of the server wait for a lock of one of the blockers'
-    // transactions, leaving out that of except's session, until count do. data_lock_waits names the transaction that
-    // blocks a wait and the one that waits. Their threads come from the lock that each holds on the table: a transaction
-    // takes it itself, while a lock on a row that InnoDB converts from an implicit one, as that of an uncommitted insert,
-    // carries the thread of the transaction that converted it, the waiting one. information_schema.innodb_trx would name
-    // each transaction's session as well, but InnoDB refreshes it only once it was not read for 100 ms, so a query that
-    // asks again at once would read it stale for ever. The views of performance_schema take no lock.
-    private async Task WaitForBlockedTransactionsAsync(
-        int count,
-        IReadOnlyList<DbConnection> blockers,
-        DbConnection? except,
-        CancellationToken cancellationToken)
+    // Asks at once, again and again, how many transactions of the server wait for a lock of the blocker's transaction,
+    // until count do. data_lock_waits names the transaction that blocks a wait and the one that waits. The blocker's
+    // thread comes from the lock that its transaction holds on the table: a transaction takes it itself, while a lock on
+    // a row that InnoDB converts from an implicit one, as that of an uncommitted insert, carries the thread of the
+    // transaction that converted it, the waiting one. information_schema.innodb_trx would name each transaction's session
+    // as well, but InnoDB refreshes it only once it was not read for 100 ms, so a query that asks again at once would
+    // read it stale for ever. The views of performance_schema take no lock.
+    private async Task WaitForBlockedTransactionsAsync(int count, DbConnection blocker, CancellationToken cancellationToken)
     {
         await using MySqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
         await using var blocked = new MySqlCommand(
-            $"""
+            """
             SELECT COUNT(DISTINCT wait.REQUESTING_ENGINE_TRANSACTION_ID)
             FROM performance_schema.data_lock_waits AS wait
             JOIN performance_schema.data_locks AS blocking
                 ON blocking.ENGINE_TRANSACTION_ID = wait.BLOCKING_ENGINE_TRANSACTION_ID AND blocking.LOCK_TYPE = 'TABLE'
             JOIN performance_schema.threads AS blocking_thread ON blocking_thread.THREAD_ID = blocking.THREAD_ID
-            JOIN performance_schema.data_locks AS waiting
-                ON waiting.ENGINE_TRANSACTION_ID = wait.REQUESTING_ENGINE_TRANSACTION_ID AND waiting.LOCK_TYPE = 'TABLE'
-            JOIN performance_schema.threads AS waiting_thread ON waiting_thread.THREAD_ID = waiting.THREAD_ID
-            WHERE blocking_thread.PROCESSLIST_ID IN ({string.Join(", ", blockers.Select((_, index) => $"@blocker{index}"))})
-                AND waiting_thread.PROCESSLIST_ID <> @except
+            WHERE blocking_thread.PROCESSLIST_ID = @blocker
             """,
             connection);
-
-        for (int index = 0; index < blockers.Count; index++)
-        {
-            blocked.Parameters.Add(new MySqlParameter($"@blocker{index}", MySqlDbType.Int64) { Value = ((MySqlConnection)blockers[index]).ServerThread });
-        }
-
-        blocked.Parameters.Add(new MySqlParameter("@except", MySqlDbType.Int64) { Value = (except as MySqlConnection)?.ServerThread ?? 0 });
+        blocked.Parameters.Add(new MySqlParameter("@blocker", MySqlDbType.Int64) { Value = ((MySqlConnection)blocker).ServerThread });
 
         while ((long)(await blocked.ExecuteScalarAsync(cancellationToken))! < count)
         {

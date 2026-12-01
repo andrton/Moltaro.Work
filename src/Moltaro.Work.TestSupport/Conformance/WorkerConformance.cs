@@ -296,6 +296,7 @@ public abstract class WorkerConformance
             }
 
             Assert.Equal(SignalWaitResultEnum.Signaled, await woken.WaitAsync(cancellationToken));
+            await sets.WaitForAsync(wakes + 1, cancellationToken);
             Assert.Equal(wakes + 1, sets.Value);
 
             // Once for that time: the next heartbeat of the busy worker sets the key no more.

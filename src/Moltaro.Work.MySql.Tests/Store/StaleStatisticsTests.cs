@@ -13,7 +13,8 @@ namespace Moltaro.Work.MySql.Tests.Store;
 // first; the store's statements are written so that no plan does, and each case of a burst bounds its statement by a
 // second. Each case has a database of its own, whose statistics it takes before the burst with ANALYZE TABLE and keeps
 // with STATS_AUTO_RECALC = 0. MySQL caches no plan, so no statement runs on a small queue first. The burst is written
-// with SQL of the case, which is faster than as many enqueues and leaves the same rows.
+// with SQL of the case, which is faster than as many enqueues and leaves the same items; it leaves out the rows of their
+// keys, which no claim and no look reads.
 public sealed class StaleStatisticsTests
 {
     // Far more than a bounded statement needs on these rows, and far less than one that scans per row.
@@ -48,9 +49,9 @@ public sealed class StaleStatisticsTests
 
         await ExecuteAsync(
             database,
-            Burst("queue, state, item_key, active_key, scope, due_at, enqueued_at")
+            Burst("queue, state, item_key, scope, due_at, enqueued_at")
             + """
-            SELECT @queue, 1, CONCAT('invoice-', g), CONCAT('invoice-', g), CONCAT('customer-', g % 20),
+            SELECT @queue, 1, CONCAT('invoice-', g), CONCAT('customer-', g % 20),
                 UTC_TIMESTAMP(6) - INTERVAL g * 1000 MICROSECOND, UTC_TIMESTAMP(6)
             FROM numbers
             """,
@@ -109,9 +110,9 @@ public sealed class StaleStatisticsTests
         await ExecuteAsync(database, "DELETE FROM moltaro_work_item WHERE queue = @queue", queue, 0, cancellationToken);
         await ExecuteAsync(
             database,
-            Burst("queue, state, item_key, active_key, scope, due_at, enqueued_at, lease_until, fence, attempts, claimed_at")
+            Burst("queue, state, item_key, scope, due_at, enqueued_at, lease_until, fence, attempts, claimed_at")
             + """
-            SELECT @queue, 2, CONCAT('invoice-held-', g), CONCAT('invoice-held-', g), CONCAT('customer-', g),
+            SELECT @queue, 2, CONCAT('invoice-held-', g), CONCAT('customer-', g),
                 UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), UTC_TIMESTAMP(6) + INTERVAL 1 HOUR, 1, 1, UTC_TIMESTAMP(6)
             FROM numbers;
 
@@ -123,9 +124,9 @@ public sealed class StaleStatisticsTests
             cancellationToken);
         await ExecuteAsync(
             database,
-            Burst("queue, state, item_key, active_key, scope, due_at, enqueued_at")
+            Burst("queue, state, item_key, scope, due_at, enqueued_at")
             + """
-            SELECT @queue, 1, CONCAT('invoice-', g), CONCAT('invoice-', g), CONCAT('customer-', g % 1000 + 1),
+            SELECT @queue, 1, CONCAT('invoice-', g), CONCAT('customer-', g % 1000 + 1),
                 UTC_TIMESTAMP(6) - INTERVAL g * 1000 MICROSECOND, UTC_TIMESTAMP(6)
             FROM numbers
             """,
@@ -153,9 +154,9 @@ public sealed class StaleStatisticsTests
 
         await ExecuteAsync(
             database,
-            Burst("queue, state, item_key, active_key, due_at, enqueued_at")
+            Burst("queue, state, item_key, due_at, enqueued_at")
             + """
-            SELECT @queue, 1, CONCAT('invoice-', g), CONCAT('invoice-', g),
+            SELECT @queue, 1, CONCAT('invoice-', g),
                 UTC_TIMESTAMP(6) + INTERVAL 1 HOUR + INTERVAL g * 1000 MICROSECOND, UTC_TIMESTAMP(6)
             FROM numbers
             """,
@@ -204,7 +205,7 @@ public sealed class StaleStatisticsTests
 
     // 2,000 due items in as many scopes, each item and scope numbered in the order of its due time. An open transaction
     // inserts the scope row of the first item; the scoped claim of 300 locks the first 301 items and waits for that row,
-    // and meanwhile a claim of one through another store skips them and takes an item beyond the 301st, which the
+    // and meanwhile a claim of one through another store skips them and takes the 302nd, which the
     // waiting claim does not keep locked. Once the transaction rolled back, the waiting claim takes its 300 items.
     [Fact]
     public async Task A_large_scoped_claim_that_waits_for_a_scope_row_keeps_no_item_beyond_its_count_and_one_more_locked()
@@ -216,10 +217,10 @@ public sealed class StaleStatisticsTests
 
         await ExecuteAsync(
             database,
-            Burst("queue, state, item_key, active_key, scope, due_at, enqueued_at")
+            Burst("queue, state, item_key, scope, due_at, enqueued_at")
             + """
-            SELECT @queue, 1, CONCAT('invoice-', LPAD(g, 4, '0')), CONCAT('invoice-', LPAD(g, 4, '0')),
-                CONCAT('customer-', LPAD(g, 4, '0')), UTC_TIMESTAMP(6) - INTERVAL (3000 - g) * 1000 MICROSECOND, UTC_TIMESTAMP(6)
+            SELECT @queue, 1, CONCAT('invoice-', LPAD(g, 4, '0')), CONCAT('customer-', LPAD(g, 4, '0')),
+                UTC_TIMESTAMP(6) - INTERVAL (3000 - g) * 1000 MICROSECOND, UTC_TIMESTAMP(6)
             FROM numbers
             """,
             queue,
@@ -258,9 +259,7 @@ public sealed class StaleStatisticsTests
         }
 
         WorkClaim taken = Assert.Single(other.Claims);
-        Assert.True(
-            int.Parse(taken.Item.Key!["invoice-".Length..], CultureInfo.InvariantCulture) > 301,
-            $"The other claim took {taken.Item.Key}.");
+        Assert.Equal("invoice-0302", taken.Item.Key);
 
         WorkClaimResult claimed = await claiming;
         Assert.Equal(300, claimed.Claims.Count);
