@@ -2322,7 +2322,9 @@ of Stage 4 with its refactoring sprint if one is taken.
   [branches and releases](branches.md#releases) says.
 - **Acceptance.** `README.md` says what works, with the samples' use and the figures; what
   the epic delivered moves into the product documentation, and this document is removed;
-  `<Version>` is `0.1.1-dev`; the open questions are gone through with the owner. The owner
+  `<Version>` is `0.1.1-dev`; the packages carry `src/PackageReadme.md`, a short README of their own
+  without pictures, as the owner answered Q9 on 1 December 2026; the open questions are gone through
+  with the owner. The owner
   keeps the Trusted Publishing policy active and tags `v0.1.0`; the tag is never the
   coordinator's.
 - **Hard point,** from the architect's review of Stage 3: code comments cite W- and Q-labels of

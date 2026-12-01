@@ -49,6 +49,8 @@ An entry is numbered `Q1`, `Q2`, … and keeps its number for good:
 | **Until answered** | Taken as GPL/LGPL: River was studied from its documentation only, and no code of ours is modelled on its source |
 | **Decides** | The owner |
 
+## Answered
+
 ### Q9. The README that the packages carry
 
 | | |
@@ -57,8 +59,7 @@ An entry is numbered `Q1`, `Q2`, … and keeps its number for good:
 | **Question** | Every package carries `README.md` as its package README. The README shows its diagrams through GitHub's `<picture>` element, by the owner's choice, but nuget.org renders Markdown only, with inline HTML disabled, so the package pages would show the tags as text. Do the packages get a short README of their own, without the diagrams, or is the README changed in another way before the first release? |
 | **Until answered** | Nothing is published, so nothing shows. S18, the release of 0.1.0, does not start before the answer |
 | **Decides** | The planner, with S18's brief, and it reports to the owner |
-
-## Answered
+| **Answered** | 1 December 2026, by the owner: the packages carry a short README of their own, one for all five, `src/PackageReadme.md`, with no pictures and no HTML: what the library is, which package to install, a minimal use, and links to the documentation on GitHub, as Moltaro.Signals' packages do. S18 writes it |
 
 ### Q11. What the remarks of `RunAsync` state
 
