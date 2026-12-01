@@ -200,10 +200,11 @@ Rules every provider keeps:
 
 There is no read API. The tables, their columns and the states above are part of the contract, so
 an application reads them with its own SQL, read only: the history of its runs, or its dead items
-with their reasons. It writes to them only through the store. It reads them at READ COMMITTED: on
-SQL Server a read at REPEATABLE READ or SERIALIZABLE keeps locks that claims, heartbeats, deletes and
-the writes of an item's holder wait for until its transaction ends, and a transaction that then
-enqueues may deadlock with one of them.
+with their reasons. It writes to them only through the store. On SQL Server a read of these tables
+at REPEATABLE READ or SERIALIZABLE, in a transaction of the application, keeps locks on the rows it
+read that claims, heartbeats, deletes and the writes of an item's holder wait for until that
+transaction ends, and a transaction that then enqueues may deadlock with one of them; a read at
+READ COMMITTED keeps none.
 
 The history of a run queue is its rows, for example the latest runs of the queue `imports`:
 
