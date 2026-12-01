@@ -291,16 +291,31 @@ here for the owner, with the sprint and the reason.
   so that of two claims that race for one free scope the second waits and leaves its item out, as
   on PostgreSQL, instead of failing with a unique violation (S14's brief). The planner, with the
   contract of Stage 4, while schema 1 is a draft. S14 makes it.
-- **S15, a temporary table and a deadlock of claims.** `MySqlWorkStore` and `docs/storage.md` say
-  that the store's user needs the right CREATE TEMPORARY TABLES, and that a claim may fail as a
-  deadlock victim (1213) in the one case S15's brief names, which W12 covers; and, only if
-  MySqlConnector reports a command cancelled through its token as its own error, the sentence of Q4
-  that `SqlServerWorkStore` has. The planner, with the contract of Stage 4. S15 makes it, without
-  that sentence, because MySqlConnector reports an `OperationCanceledException`. By the
-  coordinator's decisions of 1 December 2026, after S15's verification, the MySQL section of
-  `docs/storage.md` also says how a keyed enqueue reads its item before it writes, in two round
-  trips, which lock the rare insert that meets the key keeps, that enqueues may deadlock at
-  SERIALIZABLE, and that MySqlConnector sets the isolation of the session.
+- **S15, a temporary table, a deadlock of claims and the cancellation.** `MySqlWorkStore` and
+  `docs/storage.md` say that the store's user needs the right CREATE TEMPORARY TABLES, that a claim
+  may fail as a deadlock victim (1213) in the one case S15's brief names, which W12 covers, and the
+  sentence of Q4 that `SqlServerWorkStore` has, because MySqlConnector reports a command cancelled
+  through its token now and then as its own error. The planner, with the contract of Stage 4. S15
+  makes it. By the coordinator's decisions of 1 December 2026, after S15's verification and review,
+  the MySQL section of `docs/storage.md` also says how an enqueue locks the rows of its key, the two
+  residues of its locks, and which statements MySqlConnector leaves at READ COMMITTED.
+- **S15, MySQL's active keys in tables of their own.** MySQL's version-1 script has no `active_key`
+  and no unique index on it, but two tables, `moltaro_work_active_key (queue, item_key)` and
+  `moltaro_work_key_item (queue, item_key, item_id)`, each with its primary key on `queue` and
+  `item_key`: a row of the first exists while an item holds its key, a row of the second names that
+  item. InnoDB checks a unique secondary index for a duplicate under next-key locks, which lock the
+  entry after the key as well, so an enqueue that met an unpurged entry of its key kept a delete, a
+  fenced write and an enqueue of a neighbouring key or queue waiting until the caller's transaction
+  ended; a primary key is checked under a lock of the key's own record. The row that names the item
+  is a table of its own, inserted after the item, because an update of a row that the caller
+  inserted makes its lock explicit, and at REPEATABLE READ InnoDB copies an explicit lock as a gap
+  lock when a page splits. The coordinator's decisions of 1 December 2026, after S15's review: a
+  change of the schema before the first release, made and listed under "When to stop and ask the
+  owner" of the development process. S15 makes it.
+- **S15, a heartbeat of no claims.** `IWorkStore.HeartbeatAsync` of no claims returns two empty
+  lists at once and sends no statement, cancelled if the token already is; a shared case states it.
+  S15's breaker found MySQL's store failing with 1064, and SQL Server's fails with a syntax error.
+  The coordinator's decision of 1 December 2026. S15 makes it, in every store.
 - **S14, what an application's read of the tables costs on SQL Server.** `docs/storage.md`,
   "Reading the tables", says that on SQL Server a read of the tables at REPEATABLE READ or
   SERIALIZABLE, in a transaction of the application, keeps locks that claims, heartbeats, deletes
@@ -2088,9 +2103,10 @@ shared case, the scope race among them, which S12R moved from `ScopeRaceTests` i
   `MySqlWorkStore`'s remarks and the "MySQL" section of `docs/storage.md`: the right CREATE TEMPORARY
   TABLES, and the deadlock of the scope row below. If MySqlConnector reports a command cancelled
   through its token as a `MySqlException` rather than an `OperationCanceledException`, the store
-  keeps Q4's rule as SQL Server's does, and says so as SQL Server's remarks do. S15 found that
-  MySqlConnector 3.0 reports it as an `OperationCanceledException`, whose inner exception is the
-  `MySqlException` 1317, so that sentence is left out.
+  keeps Q4's rule as SQL Server's does, and says so as SQL Server's remarks do. MySqlConnector 3.0
+  reports it as an `OperationCanceledException`, whose inner exception is the `MySqlException`
+  1317, but S15's breaker found a `MySqlException` 1105, 1317 or -1 in about 1% of claims cancelled
+  0 to 4 ms after their call, so the store keeps the rule and the sentence.
 - **The schema and the database.** `ApplySchemaAsync`, whose call that fails halfway leaves tables
   behind and is completed by the next call, as S4A documents it. The version-1 script writes its
   version row as its second statement, so the version row alone does not prove the tables exist: S15
@@ -2122,6 +2138,15 @@ shared case, the scope race among them, which S12R moved from `ScopeRaceTests` i
   the count and one more, because a derived or `LATERAL` table could record what it locked only in a
   second temporary table, and an `UPDATE` of several tables takes no `LIMIT` (S15, with the
   coordinator's agreement of 1 December 2026).
+- **The unscoped claim and the delete,** the coordinator's decision of 1 December 2026, after S15's
+  review found that a locking read of an index range locks the first record beyond the range, of
+  another queue too, before it sees that the range has ended, so that a concurrent claim of that
+  queue skipped its own due item. Each reads its candidates by a consistent read through its index,
+  in order, and locks each through the primary key, `FOR UPDATE SKIP LOCKED`, in a subquery that
+  `NO_SEMIJOIN` keeps dependent, because as a semijoin MySQL planned a hash join that locked the rows
+  of another queue; `LIMIT` counts the rows locked. In a loop of 2,000 claims of a queue beside
+  claims of the queue before it, 5 found nothing beside the form of `92eea75` and none beside this
+  one.
 - **The scope row.** `INSERT … ON DUPLICATE KEY UPDATE item_id = item_id`, one row after another in
   the order of the scope: it waits for another claim's uncommitted row, as on the other databases,
   and a duplicate changes nothing. The claim takes an item only where the scope row names it, as it
@@ -2139,26 +2164,38 @@ shared case, the scope race among them, which S12R moved from `ScopeRaceTests` i
   different items of one scope, and one claim that fails; it costs no guarantee, because the victim's
   claim fails as W12 says and its worker claims again after `FailureDelay`. The limitation is stated
   in one sentence, and nothing is built for it.
-- **The enqueue,** the coordinator's decision of 1 December 2026, after S15 found that at REPEATABLE
-  READ an `INSERT … ON DUPLICATE KEY UPDATE` that meets the key's item keeps a gap lock on the end of
-  the item table's primary key, so that every enqueue of a new item, in every queue, waits for the
-  caller's transaction. A consistent read at the caller's isolation finds the key's item. Where it
-  finds one, a locking read through the primary key and an `UPDATE` by its id write the enqueue, so
-  that an enqueue that coalesces locks the item's row and no gap. Where it finds none, or the row no
-  longer has the key, the insert writes it: `ON DUPLICATE KEY UPDATE` coalesces into an item that
-  another transaction added after the read, and reports through `LAST_INSERT_ID(expr)`. A keyed
-  enqueue so takes two round trips, which the rule "Statements" does not cover, because it runs in
-  the caller's transaction. The MySQL section of `docs/storage.md` says what each round trip does,
-  that the rare insert that meets the key keeps the gap lock, and that at SERIALIZABLE, where the read
-  locks, enqueues of keys between the same two keys of the index may deadlock (1213). A case of its
-  project on a database of its own holds the common path: a caller at REPEATABLE READ coalesces, and
-  another caller adds a new key of another queue without waiting.
-- **Isolation.** MySqlConnector's `BeginTransaction` sets the isolation of the session, and MySQL
-  refuses `SET TRANSACTION` once the transaction began (1568), so the store cannot set the level of
-  its own transaction alone without a round trip more. The MySQL section of `docs/storage.md` states
-  that a pooled connection the store used then gives a later transaction that names no level READ
-  COMMITTED, unless the pool resets its connections, as `ConnectionReset`, on by default, makes it
-  do (the coordinator, 1 December 2026).
+- **The enqueue,** the coordinator's decisions of 1 December 2026, after S15's review found that the
+  duplicate check of a unique index of the item table kept neighbours waiting, and S15 found that an
+  update of the row of a new key, inserted before its item, deadlocked bulk enqueues at REPEATABLE
+  READ. The active keys are two tables, as [Changes of the contract](#changes-of-the-contract)
+  says. An enqueue is one command, one round trip in the caller's transaction, whose statements
+  pass what they found through `LAST_INSERT_ID()`, never through user variables: the key's row is
+  inserted, or, where it exists, locked by `ON DUPLICATE KEY UPDATE`, which sets `LAST_INSERT_ID()`
+  to a value that no item's id has; then the row that names the item is locked and sets it to the
+  item's id, and the item's row is locked and written; otherwise the item and the row that names
+  it are inserted. MySQL reads `LAST_INSERT_ID()` once for a statement, so a condition on it that
+  fails leaves the statement without a read or a lock. So an enqueue of a new key only inserts, and
+  one that meets its key locks three records and no gap; the second of two enqueues of one key
+  waits for the first (W10). The MySQL section of `docs/storage.md` states the two residues: a
+  coalescing enqueue at REPEATABLE READ keeps a record lock that a page split can copy as a gap
+  lock, and when two enqueues race for one new key and the first rolls back, the second keeps a gap
+  lock. `Store/ActiveKeyTests` of its project, each case on a database of its own, with a third
+  session whose snapshot keeps the deleted rows of a key from purge, holds that a caller that
+  enqueued an ended key again keeps no delete of the next queue, no fenced write of the next key and
+  no enqueue of a new key next to it waiting, at READ COMMITTED, REPEATABLE READ and SERIALIZABLE;
+  that the end of a run and an enqueue without a key do not wait for a caller that enqueued the
+  first key of a run queue again; that two callers racing for a new key keep no enqueue without a
+  key of another queue waiting; and that a requeue beside an enqueue of its key never fails as a
+  deadlock. The shared case of 100,000 items enqueued by 20 transactions at once passes 10 of 10.
+- **Isolation.** MySqlConnector's `BeginTransaction` sets the isolation of the session, REPEATABLE
+  READ where none is named, and MySQL refuses `SET TRANSACTION` once the transaction began (1568),
+  so the store cannot set the level of its own transaction alone without a round trip more. A
+  transaction that MySqlConnector begins so never inherits the store's READ COMMITTED; only a
+  statement outside one, on a pooled connection that the store used, does, unless the pool resets
+  its connections, as `ConnectionReset`, on by default, makes it do. The MySQL section of
+  `docs/storage.md` says so (the coordinator, 1 December 2026). The store adds no
+  `SET SESSION transaction_isolation = DEFAULT`, which could not restore a level that the
+  application set on its session.
 - **Times.** Every time is `UTC_TIMESTAMP(6)`, never `NOW()`, whose value follows the session's time
   zone (rule 12); a duration is added as microseconds, as `MySqlDatabase.MoveClockAsync` shifts its
   clock. S9's case of the longest durations holds it.
@@ -2193,7 +2230,17 @@ shared case, the scope race among them, which S12R moved from `ScopeRaceTests` i
   `KeyActive`, and a fenced write's `true` and `false`, apart with `UseAffectedRows` on and off. The
   latency of claims and retries is measured with the index `moltaro_work_item_ended`, which MySQL
   updates on every change of state, against the retention scan it saves; the index stays only with
-  that number. A worker over `MySqlWorkStore` no longer raises `Failed` every `FailureDelay` without
+  that number. S15 measured it on MySQL 8.4 with two databases that differ by that index alone, each
+  beside 200,000 ended items of other queues, in three runs, and the index stays:
+
+  | Operation | With the index | Without it |
+  | --- | --- | --- |
+  | A claim of 10 | 10.0, 30.2, 11.8 ms | 10.3, 16.1, 9.2 ms |
+  | A retry | 9.5, 32.0, 11.1 ms | 10.0, 16.5, 8.9 ms |
+  | A look at a queue of 100,000 finished items | 4 to 6 ms | 107 to 133 ms |
+  | A delete of 1,000 of them | 25 to 43 ms | 204 to 247 ms |
+
+  The claim and the retry differ within the noise of the commits on that host. A worker over `MySqlWorkStore` no longer raises `Failed` every `FailureDelay` without
   end.
 - **Breaker's targets, in order.**
   1. Two holders never under InnoDB's locks: the suite's concurrent claimers, scoped and not, run

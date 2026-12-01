@@ -175,7 +175,8 @@ public interface IWorkStore
     /// <remarks>
     /// A claim is refused when its item is not held with the claim's fence, or is gone; its item is not changed. The
     /// heartbeat skips an item that another transaction locks, usually a caller's enqueue of its key, so that it delays
-    /// no other claim: such a claim is neither renewed nor refused, and is in neither list.
+    /// no other claim: such a claim is neither renewed nor refused, and is in neither list. A heartbeat of no claims
+    /// returns two empty lists at once and sends no statement.
     /// </remarks>
     Task<WorkHeartbeatResult> HeartbeatAsync(IReadOnlyList<WorkClaim> claims, TimeSpan lease, CancellationToken cancellationToken);
 
