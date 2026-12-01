@@ -40,6 +40,8 @@ An entry is numbered `Q1`, `Q2`, … and keeps its number for good:
 
 ## Open
 
+## Answered
+
 ### Q1. May the source of a project under MPL-2.0 be read?
 
 | | |
@@ -48,8 +50,7 @@ An entry is numbered `Q1`, `Q2`, … and keeps its number for good:
 | **Question** | The [rule on sources](process.md#code-modelled-on-another-project) names permissive licences (MIT, Apache-2.0, BSD), whose code may be read and modelled on, and GPL or LGPL, whose code is not opened. River is under MPL-2.0, which the rule does not name. May its source be read, in a study or as a model? |
 | **Until answered** | Taken as GPL/LGPL: River was studied from its documentation only, and no code of ours is modelled on its source |
 | **Decides** | The owner |
-
-## Answered
+| **Answered** | 1 December 2026, by the owner: a source under MPL-2.0 may be opened and read to understand an idea, but nothing is ported or adapted from it, and the pull request lists the ideas taken. The [rule on sources](process.md#code-modelled-on-another-project) says so |
 
 ### Q9. The README that the packages carry
 

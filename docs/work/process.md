@@ -446,7 +446,9 @@ of the plan for the study of the first epic, not a sprint of its own.
 When a sprint repeats a proven solution, its code is modelled only on sources under a
 permissive licence (MIT, Apache-2.0, BSD). Sources under GPL or LGPL may be read about
 in their papers and documentation to understand an idea; their code is not opened while
-ours is written, and nothing is ported from it. A type that follows the code of a source
+ours is written, and nothing is ported from it. Sources under MPL-2.0 may be opened and read
+to understand an idea, but nothing is ported or adapted from them, so no file of ours follows
+one; the pull request lists the ideas taken (the owner, 1 December 2026, Q1). A type that follows the code of a source
 closely enough to be an adaptation of it says so in a comment at the head of its file —
 which project, which file, which commit — and `THIRD-PARTY-NOTICES.md` gains the
 project's copyright line and licence text in the same change. The pull request lists
