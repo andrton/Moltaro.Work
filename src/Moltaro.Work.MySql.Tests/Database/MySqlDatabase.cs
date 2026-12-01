@@ -6,13 +6,14 @@ using Moltaro.Work.MySql.Tests.Database;
 using Moltaro.Work.TestSupport.Conformance;
 using MySqlConnector;
 
-[assembly: AssemblyFixture(typeof(MySqlDatabase))]
-
 namespace Moltaro.Work.MySql.Tests.Database;
 
-// The database of one test run: created empty on the server that MOLTARO_WORK_MYSQL names, given the schema script,
-// shared by every test of the run and dropped at its end. Without the variable every test fails, because a provider is
-// never tested without its database. A case of the area Schema gets an empty database of its own.
+// The database of one test class: created empty on the server that MOLTARO_WORK_MYSQL names, given the schema script,
+// shared by the cases of the class and dropped after them. Without the variable every test fails, because a provider is
+// never tested without its database. A case of the area Schema gets an empty database of its own. The cases of a class
+// run one after another, so no case of another class writes to its tables: at REPEATABLE READ InnoDB may copy the
+// record locks of a caller's transaction that a case holds open as gap locks when a page splits, and another case's
+// enqueues, splitting pages next to them, could then wait for that transaction.
 //
 // The data source resets each pooled connection, ConnectionReset, so that a statement of a case outside a transaction
 // runs at the server's default, REPEATABLE READ, as on a new connection: MySqlConnector sets the level of each
@@ -194,32 +195,50 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
         }
     }
 
-    // The one command of this project that moves the database's clock: every time of the queue's items, NULL staying
+    // The one operation of this project that moves the database's clock: every time of the queue's items, NULL staying
     // NULL, is shifted back, by whole microseconds, as the store adds its durations. It runs at READ COMMITTED, whatever
-    // the server's default, so that it locks the queue's rows alone and no gap; the queue's items are found through an
-    // index that begins with the queue, and updated through the primary key, so that the update waits for no row of
-    // another case's queue that its open transactions keep locked.
+    // the server's default, so that it locks the queue's rows alone and no gap. The queue's items are read first by a
+    // consistent read, which locks nothing, and then updated through the primary key, which locks each row before its
+    // entries of the indexes, as the store's writes do: so the update waits for no row of another case's queue, and
+    // never deadlocks with a heartbeat or a write of the queue's own items, which a locking read of an index that
+    // begins with the queue, taking its entries before the rows, did.
     public override async Task MoveClockAsync(WorkQueue queue, TimeSpan by, CancellationToken cancellationToken)
     {
         await using MySqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
         await using MySqlTransaction transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        await using var command = new MySqlCommand(
-            """
-            UPDATE moltaro_work_item AS item
-            JOIN (SELECT id FROM moltaro_work_item WHERE queue = @queue) AS moved ON item.id = moved.id
-            SET item.due_at = item.due_at - INTERVAL @microseconds MICROSECOND,
-                item.again_due_at = item.again_due_at - INTERVAL @microseconds MICROSECOND,
-                item.lease_until = item.lease_until - INTERVAL @microseconds MICROSECOND,
-                item.enqueued_at = item.enqueued_at - INTERVAL @microseconds MICROSECOND,
-                item.claimed_at = item.claimed_at - INTERVAL @microseconds MICROSECOND,
-                item.finished_at = item.finished_at - INTERVAL @microseconds MICROSECOND
-            """,
-            connection,
-            transaction);
-        command.Parameters.Add(new MySqlParameter("@microseconds", MySqlDbType.Int64) { Value = by.Ticks / TimeSpan.TicksPerMicrosecond });
-        command.Parameters.Add(new MySqlParameter("@queue", MySqlDbType.VarChar) { Value = queue.Name });
+        var ids = new List<long>();
 
-        await command.ExecuteNonQueryAsync(cancellationToken);
+        await using (var read = new MySqlCommand("SELECT id FROM moltaro_work_item WHERE queue = @queue", connection, transaction))
+        {
+            read.Parameters.Add(new MySqlParameter("@queue", MySqlDbType.VarChar) { Value = queue.Name });
+            await using MySqlDataReader reader = await read.ExecuteReaderAsync(cancellationToken);
+
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                ids.Add(reader.GetInt64(0));
+            }
+        }
+
+        if (ids.Count > 0)
+        {
+            await using var command = new MySqlCommand(
+                $"""
+                UPDATE moltaro_work_item
+                SET due_at = due_at - INTERVAL @microseconds MICROSECOND,
+                    again_due_at = again_due_at - INTERVAL @microseconds MICROSECOND,
+                    lease_until = lease_until - INTERVAL @microseconds MICROSECOND,
+                    enqueued_at = enqueued_at - INTERVAL @microseconds MICROSECOND,
+                    claimed_at = claimed_at - INTERVAL @microseconds MICROSECOND,
+                    finished_at = finished_at - INTERVAL @microseconds MICROSECOND
+                WHERE id IN ({string.Join(", ", ids.Select(id => id.ToString(CultureInfo.InvariantCulture)))})
+                """,
+                connection,
+                transaction);
+            command.Parameters.Add(new MySqlParameter("@microseconds", MySqlDbType.Int64) { Value = by.Ticks / TimeSpan.TicksPerMicrosecond });
+
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+
         await transaction.CommitAsync(cancellationToken);
     }
 

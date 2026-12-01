@@ -6,7 +6,7 @@ namespace Moltaro.Work.MySql.Tests.Store;
 
 // What a session of the store's data source keeps or sets, which the store's statements do not rely on: its temporary
 // table, which a pool that does not reset its connections keeps from one operation to the next, and its time zone.
-public sealed class SessionTests
+public sealed class SessionTests : IClassFixture<MySqlDatabase>
 {
     private readonly MySqlDatabase _database;
 

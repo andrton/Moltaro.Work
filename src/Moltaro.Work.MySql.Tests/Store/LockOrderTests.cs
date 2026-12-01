@@ -12,7 +12,7 @@ namespace Moltaro.Work.MySql.Tests.Store;
 // in the same order, so neither waits for the other in a cycle. A write that locked the item's row first and then
 // deleted the key's rows would. Each case has a database of its own, so that no other case's transaction holds a lock
 // it meets.
-public sealed class LockOrderTests
+public sealed class LockOrderTests : IClassFixture<MySqlDatabase>
 {
     private const string Key = "invoice-7";
 

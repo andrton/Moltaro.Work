@@ -15,7 +15,7 @@ namespace Moltaro.Work.MySql.Tests.Store;
 // with STATS_AUTO_RECALC = 0. MySQL caches no plan, so no statement runs on a small queue first. The burst is written
 // with SQL of the case, which is faster than as many enqueues and leaves the same items; it leaves out the rows of their
 // keys, which no claim and no look reads.
-public sealed class StaleStatisticsTests
+public sealed class StaleStatisticsTests : IClassFixture<MySqlDatabase>
 {
     // Far more than a bounded statement needs on these rows, and far less than one that scans per row.
     private static readonly TimeSpan Bound = TimeSpan.FromSeconds(1);

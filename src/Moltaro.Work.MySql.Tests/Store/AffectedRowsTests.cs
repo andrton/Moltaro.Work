@@ -9,7 +9,7 @@ namespace Moltaro.Work.MySql.Tests.Store;
 // application's connection string, which the store's own operations use too. An enqueue that coalesces and changes
 // nothing, or finds its key active, counts one row found and none changed, as an insert counts one. Every status and
 // every fenced write's result is the same under either setting.
-public sealed class AffectedRowsTests
+public sealed class AffectedRowsTests : IClassFixture<MySqlDatabase>
 {
     private readonly MySqlDatabase _database;
 

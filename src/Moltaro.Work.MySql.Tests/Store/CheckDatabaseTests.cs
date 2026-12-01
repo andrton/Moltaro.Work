@@ -10,7 +10,7 @@ namespace Moltaro.Work.MySql.Tests.Store;
 // as on the servers of the run, the store's session logs in ROW format, because a read that skips locked rows is unsafe
 // for statement-based replication. The store's data source sets binlog_format to STATEMENT in each session it opens, as
 // a server or an application may. A worker calls the check first, and its refusal ends the worker's run.
-public sealed class CheckDatabaseTests
+public sealed class CheckDatabaseTests : IClassFixture<MySqlDatabase>
 {
     private readonly MySqlDatabase _database;
 

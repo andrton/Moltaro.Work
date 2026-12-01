@@ -10,7 +10,7 @@ namespace Moltaro.Work.MySql.Tests.Store;
 // connection would fail. MySQL commits every CREATE TABLE at once, so a call that fails halfway leaves the tables it
 // created behind, and the version row alone does not prove that the others exist: the next call creates the tables that
 // are missing. What the call applies otherwise is stated by the conformance cases of the area Schema.
-public sealed class ApplySchemaTests
+public sealed class ApplySchemaTests : IClassFixture<MySqlDatabase>
 {
     private readonly MySqlDatabase _database;
 

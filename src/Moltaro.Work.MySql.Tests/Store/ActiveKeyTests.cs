@@ -10,7 +10,7 @@ namespace Moltaro.Work.MySql.Tests.Store;
 // has not purged them yet. The caller's enqueue locks the records of its key's rows alone, at every isolation, so no
 // operation on a neighbouring key, item or queue waits for the caller's transaction. Each case has a database of its own,
 // with queues whose names sort next to each other.
-public sealed class ActiveKeyTests
+public sealed class ActiveKeyTests : IClassFixture<MySqlDatabase>
 {
     private static readonly TimeSpan Retention = TimeSpan.FromHours(1);
 
