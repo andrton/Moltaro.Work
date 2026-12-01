@@ -5,7 +5,7 @@ namespace Moltaro.Work.MySql.Tests.Schema;
 
 // The schema script of version 1. The database of the run was created empty and given the script
 // (MySqlDatabase), so the run itself applies the script to an empty database.
-public sealed class SchemaScriptTests
+public sealed class SchemaScriptTests : IClassFixture<MySqlDatabase>
 {
     private readonly MySqlDatabase _database;
 

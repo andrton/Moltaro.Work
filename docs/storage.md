@@ -8,11 +8,10 @@ the provider's script and its own migration tool, and an application may read th
 **What exists.** The provider contract `IWorkStore` of the core, and three providers with their
 schema scripts: `Moltaro.Work.PostgreSql`, `Moltaro.Work.SqlServer` and `Moltaro.Work.MySql`. Each
 store checks its data source and refuses the transaction of an enqueue on another database. The
-PostgreSQL and SQL Server stores each apply their schema, check the database, enqueue an item of
-every shape, with a scope or without one, claim the items of a queue, scoped or not, and say when
+PostgreSQL, SQL Server and MySQL stores each apply their schema, check the database, enqueue an item
+of every shape, with a scope or without one, claim the items of a queue, scoped or not, and say when
 the queue next has an item to claim or to delete, renew leases, complete, retry, give up and release
-an item, requeue a dead item, and delete expired items. Every operation of the MySQL store throws
-`NotSupportedException`, and each is planned.
+an item, requeue a dead item, and delete expired items.
 
 ## The provider contract
 
@@ -59,9 +58,10 @@ What each operation does to an item, all times by the database's clock:
 | Delete expired | Finished, at or after `finished_at` plus the queue's finished retention; dead, at or after `finished_at` plus its dead retention | Deleted, at most the batch, the oldest `finished_at` first whichever the state; an item that another transaction locks is skipped |
 
 A fenced write that ends a hold also deletes the item's scope row. A finished or dead log or run
-item gives up its `active_key`, so its key is free again. An enqueue reports `Added` when an item
-became waiting that was neither waiting nor held, `Coalesced` with the id of the coalescing item that
-absorbed it, and `KeyActive` with the id of the active log or run item that has its key. A requeue
+item gives up its `active_key`, on MySQL its rows of the active keys, so its key is free again. An
+enqueue reports `Added` when an item became waiting that was neither waiting nor held, `Coalesced`
+with the id of the coalescing item that absorbed it, and `KeyActive` with the id of the active log
+or run item that has its key. A requeue
 reports `NotDead` when the queue has no dead item with that id, and `KeyActive` when a dead log or
 run item's key belongs to an active item.
 
@@ -139,8 +139,8 @@ costs. A worker sends no statement while it waits; an idle one looks once per id
 
 ## The schema, version 1
 
-The same three tables in every database, created by the provider's script in the connection's
-default schema: `ApplySchemaAsync` applies it where it is missing, or the application applies it
+The same three tables in every database, and on MySQL two tables of the active keys besides, created
+by the provider's script in the connection's default schema: `ApplySchemaAsync` applies it where it is missing, or the application applies it
 with its own migration tool. The script is the one text of the schema; the section of each
 database below links it, and this document says what it means.
 
@@ -152,7 +152,7 @@ database below links it, and this document says what it means.
 | `queue` | The name of the item's queue |
 | `state` | 1 waiting, 2 held, 3 finished, 4 dead. A coalescing item is never finished: it is deleted |
 | `item_key` | The item's key; `NULL` for a log or run item without one |
-| `active_key` | Reserves the key. For a coalescing item it is `item_key` in every state, one row per key; for a log or run item it is `item_key` while waiting or held and `NULL` otherwise. Its unique index is the one mechanism of "one per key" in every provider |
+| `active_key` | Reserves the key. For a coalescing item it is `item_key` in every state, one row per key; for a log or run item it is `item_key` while waiting or held and `NULL` otherwise. Its unique index is the one mechanism of "one per key". MySQL has no such column: its tables of the active keys hold the same, as its section says |
 | `scope` | The item's scope, or `NULL` |
 | `payload` | The payload of a log or run item, as text; `NULL` for a coalescing item |
 | `due_at` | When a waiting item may be claimed |
@@ -166,8 +166,8 @@ database below links it, and this document says what it means.
 | `reason` | The last failure |
 
 Its indexes serve one operation each: the unique index on `queue` and `active_key`, where
-`active_key` is set, for one item per key; the waiting items of a queue in the order of `due_at`
-and `id`, for claims;
+`active_key` is set, for one item per key, which MySQL has not; the waiting items of a queue in the
+order of `due_at` and `id`, for claims;
 the held items of a queue by `lease_until`, for leases that ended; the finished and dead items of a
 queue by `state` and `finished_at`, for retention, so that the finished and the dead items each have a
 range of their own under the retention of their state.
@@ -200,10 +200,14 @@ Rules every provider keeps:
 
 There is no read API. The tables, their columns and the states above are part of the contract, so
 an application reads them with its own SQL, read only: the history of its runs, or its dead items
-with their reasons. It writes to them only through the store. It reads them at READ COMMITTED: on
-SQL Server a read at REPEATABLE READ or SERIALIZABLE keeps locks that claims, heartbeats, deletes and
-the writes of an item's holder wait for until its transaction ends, and a transaction that then
-enqueues may deadlock with one of them.
+with their reasons. It writes to them only through the store. On SQL Server a read of these tables
+at REPEATABLE READ or SERIALIZABLE, in a transaction of the application, keeps locks on the rows it
+read that claims, heartbeats, deletes and the writes of an item's holder wait for until that
+transaction ends, and a transaction that then enqueues may deadlock with one of them; a read at
+READ COMMITTED keeps none. On MySQL a plain read of these tables at SERIALIZABLE takes shared
+next-key locks on the index records it reads, the record after them included, and a claim, a
+fenced write or a delete that moves an entry of an index into such a locked gap waits for that
+transaction: a claim of the queue whose entries come just before those that the read locked does.
 
 The history of a run queue is its rows, for example the latest runs of the queue `imports`:
 
@@ -306,19 +310,69 @@ and, once it committed, leaves its item out with a warning instead of failing wi
   the next call of `ApplySchemaAsync` completes them. The tables are created in the
   connection's database, its default schema, where the store looks for them.
 - **Isolation.** The store's own transactions run at READ COMMITTED, which it sets on each. The
-  caller's transaction of an enqueue may run at any isolation.
+  caller's transaction of an enqueue may run at any isolation. MySqlConnector sets the level of
+  each transaction it begins for the session, REPEATABLE READ where none is named, so only a
+  statement outside such a transaction, on a pooled connection that the store used, runs at READ
+  COMMITTED instead of the server's default, unless the pool resets its connections, as
+  `ConnectionReset`, on by default, makes it do.
+- **Rights.** The store's own operations pass ids from one statement to the next through a
+  temporary table of the session, so the database user needs, besides its rights on the tables,
+  the right CREATE TEMPORARY TABLES; without it they fail with error 1044.
+- **The active keys.** Two tables stand for the item table's `active_key`. A row of
+  `moltaro_work_active_key` exists exactly while an item holds its key, and its primary key on
+  `queue` and `item_key` is the one mechanism of one item per key, because InnoDB checks a unique
+  secondary index for a duplicate under next-key locks, which lock the entry after the key as well,
+  and a primary key under a lock of the key's own record. A row of `moltaro_work_key_item`, with the
+  same primary key, names the item that holds the key; it is a table of its own, inserted after the
+  item, because an update of a row that the caller inserted makes its lock explicit, and at
+  REPEATABLE READ InnoDB copies an explicit lock as a gap lock when a page splits. Every operation
+  locks the key's row first, the row that names the item next and the item's row last, but a
+  requeue: it locks the dead item's row first, so that a delete skips the item while the requeue
+  waits for its key, and it cannot deadlock for that, because no key's row belongs to a dead log or
+  run item and a coalescing requeue locks no key's row.
+- **The enqueue.** An enqueue is one round trip in the caller's transaction, whose one result set
+  comes after every statement that can wait for a lock, so that MySqlConnector can end it when its
+  token is cancelled. An enqueue of a new key only inserts: the key's row, the item, then the row
+  that names it. One that meets its key locks the key's row through `ON DUPLICATE KEY UPDATE`, the
+  row that names its item and the item's row, each record alone, and writes into the item; the
+  second of two enqueues of one key waits for the first and, once that committed, writes into its
+  item (W10). So no claim, heartbeat or delete waits for the caller's transaction, nor a fenced write
+  of another item; a fenced write of the item that the caller wrote into waits for it, by design.
+  Enqueues of other keys wait for it in two cases. At REPEATABLE READ and SERIALIZABLE, InnoDB may
+  copy the record locks of an enqueue that meets its key's rows, or deleted rows of its key not
+  purged yet, as gap locks when a page of the key tables splits: enqueues of new keys, of any queue,
+  that sort next to the locked row then wait for the caller's transaction, and concurrent
+  transactions that each make many such enqueues may deadlock (1213), which the caller retries
+  as W10 says. When two enqueues race for one new key and the
+  first rolls back, the second keeps a gap lock until its transaction ends, at READ COMMITTED as at
+  REPEATABLE READ, and enqueues of new keys that sort into that gap wait for it, the first keys of
+  the next queue among them. An enqueue without a key is the insert of the item alone. The enqueue
+  carries the item it meets as ten times its id plus its state, which overflows above the id
+  922,337,203,685,477,580, reached only by an `AUTO_INCREMENT` set that high by hand: every enqueue
+  that meets its key then fails with 1690, while new keys and items without a key are still added.
 - **Errors of an enqueue.** At any isolation an enqueue may fail as a deadlock (1213), or after
   waiting out `innodb_lock_wait_timeout` (1205) for a row that another transaction holds. Both
-  reach the caller as a `MySqlException`. After a deadlock MySQL has rolled the transaction back;
-  after a lock wait timeout it has undone that statement alone, unless `innodb_rollback_on_timeout`
-  is on.
+  errors reach the caller as a `MySqlException`. After a deadlock MySQL has rolled the transaction
+  back; after a lock wait timeout it has undone that statement alone, unless
+  `innodb_rollback_on_timeout` is on. So on MySQL a transaction can still commit after a statement
+  failed, and one that commits after its enqueue failed, instead of rolling back as W10 asks, may
+  leave an item that no write can end and a second active item of its key.
+- **Cancellation.** Once the token of any of the store's operations is cancelled, a failure of the
+  driver ends the task cancelled, with the driver's exception as its inner one. MySqlConnector
+  reports the cancellation of a command it sent as an `OperationCanceledException`, but sometimes
+  as a `MySqlException`: of error 1317 (query interrupted), of error 1105 when the cancellation
+  interrupted an update of several tables, or of error -1 when the cancellation itself timed out.
+  That is the caller's cancellation, not a database error.
+- **A claim in a deadlock.** When a claim that inserted the row of a scope rolls back while two
+  other claims of the queue wait for that row, InnoDB keeps their locks on it as gap locks, and one
+  of the two fails as a deadlock victim (1213), as a `MySqlException`: its worker reports it
+  through `Failed` and claims again after its `FailureDelay`.
 
-MySQL has no partial index. A unique index over the nullable `active_key` admits any number of
-`NULL`, which gives the same one item per active key. The waiting, held and ended indexes begin
-with `queue` and then `state`, which the partial indexes of the other databases filter on or, for
-the ended one, have as their second column as well. Without a partial index the ended index holds
-every row, so it is updated on every change of an item's state, the price of a retention that reads
-a range of its own per state.
+MySQL has no partial index. The waiting, held and ended indexes begin with `queue` and then
+`state`, which the partial indexes of the other databases filter on or, for the ended one, have as
+their second column as well. Without a partial index the ended index holds every row, so it is
+updated on every change of an item's state, the price of a retention that reads a range of its own
+per state.
 `datetime(6)` keeps microseconds and holds UTC, because it has no time zone. The collations
 `ascii_bin` and `utf8mb4_0900_bin` compare bytes and code points, and `utf8mb4_0900_bin` does not
 pad.

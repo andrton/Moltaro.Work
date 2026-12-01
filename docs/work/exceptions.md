@@ -42,6 +42,12 @@ An entry is a table:
 | **Since** | Epic 1, S2 |
 | **Until** | Permanent |
 
+## Approved, not in force yet
+
+None.
+
+## Ended
+
 ### X3. Shared conformance cases skipped by provider until S15
 
 | | |
@@ -52,13 +58,7 @@ An entry is a table:
 | **Kept small by** | One property and the one shared reason, only in the shared cases; a case that runs on all three does not call it |
 | **Approved** | Proposed by the coordinator on 29 November 2026, after round 1 of the review of the contract of Stage 2; approved by the owner with that contract the same day |
 | **Since** | Epic 1, S5 |
-| **Until** | Epic 1, S15, which removes the property and its calls |
-
-## Approved, not in force yet
-
-None.
-
-## Ended
+| **Until** | Epic 1, S15, which removed the property and its calls once the MySQL store was implemented |
 
 ### X2. A suppressed warning on the events of `WorkWorker` until S7
 

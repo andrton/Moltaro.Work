@@ -45,9 +45,6 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
     private DbDataSource DataSource =>
         _dataSource ?? throw new InvalidOperationException("The database of the run has not been created.");
 
-    // The SQL Server store is implemented, since S14.
-    public override bool StoreImplemented => true;
-
     // The connection string of the database, for a test that needs a data source or a connection of its own.
     public string ConnectionString =>
         _connectionString ?? throw new InvalidOperationException("The database of the run has not been created.");
