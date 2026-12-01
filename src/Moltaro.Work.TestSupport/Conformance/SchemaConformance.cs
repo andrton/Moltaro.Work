@@ -19,7 +19,6 @@ public abstract class SchemaConformance
     [Fact]
     public async Task Where_the_schema_is_missing_it_is_created_and_the_check_of_the_database_then_passes()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         await using ConformanceDatabase empty = await _database.CreateEmptyDatabaseAsync(cancellationToken);
         IWorkStore store = empty.CreateStore();
@@ -34,7 +33,6 @@ public abstract class SchemaConformance
     [Fact]
     public async Task Where_the_schema_is_missing_the_check_of_the_database_refuses_it_naming_the_version_it_needs()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         await using ConformanceDatabase empty = await _database.CreateEmptyDatabaseAsync(cancellationToken);
         IWorkStore store = empty.CreateStore();
@@ -48,7 +46,6 @@ public abstract class SchemaConformance
     [Fact]
     public async Task A_second_call_changes_nothing()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         await using ConformanceDatabase empty = await _database.CreateEmptyDatabaseAsync(cancellationToken);
         IWorkStore store = empty.CreateStore();
@@ -67,7 +64,6 @@ public abstract class SchemaConformance
     [Fact]
     public async Task Another_version_of_the_schema_is_refused()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         await using ConformanceDatabase empty = await _database.CreateEmptyDatabaseAsync(cancellationToken);
         IWorkStore store = empty.CreateStore();
@@ -100,7 +96,6 @@ public abstract class SchemaConformance
     [Fact]
     public async Task Two_calls_at_once_both_end_with_the_schema_in_place()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         await using ConformanceDatabase empty = await _database.CreateEmptyDatabaseAsync(cancellationToken);
         IWorkStore first = empty.CreateStore();

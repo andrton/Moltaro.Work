@@ -1,6 +1,5 @@
 using Moltaro.Signals;
 using Moltaro.Work.MySql.Tests.Database;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Conformance;
 using Moltaro.Work.TestSupport.Doubles;
 using MySqlConnector;
@@ -20,7 +19,7 @@ public sealed class CheckDatabaseTests
         _database = database;
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_session_that_logs_statements_is_refused_naming_the_setting()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -34,7 +33,7 @@ public sealed class CheckDatabaseTests
         Assert.Contains("STATEMENT", refused.Message, StringComparison.Ordinal);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_worker_whose_session_logs_statements_ends_its_run_with_InvalidOperationException()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

@@ -40,9 +40,6 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
     private NpgsqlDataSource DataSource =>
         _dataSource ?? throw new InvalidOperationException("The database of the run has not been created.");
 
-    // The PostgreSQL store is the first to be implemented, sprint by sprint.
-    public override bool StoreImplemented => true;
-
     // The connection string of the database, for a test that needs a data source of its own, such as one of a single
     // connection.
     public string ConnectionString =>

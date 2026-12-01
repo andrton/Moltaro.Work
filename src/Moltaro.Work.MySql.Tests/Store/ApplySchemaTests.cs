@@ -1,6 +1,5 @@
 using System.Data.Common;
 using Moltaro.Work.MySql.Tests.Database;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Conformance;
 using MySqlConnector;
 
@@ -33,18 +32,8 @@ public sealed class ApplySchemaTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => apply);
     }
 
-    [Fact]
-    public async Task Applying_the_schema_is_not_supported_yet()
-    {
-        await using var dataSource = new MySqlDataSource(
-            new MySqlConnectionStringBuilder { Server = "127.0.0.1", Port = 1 }.ConnectionString);
-        var store = new MySqlWorkStore(dataSource);
-
-        Assert.Throws<NotSupportedException>(() => { _ = store.ApplySchemaAsync(TestContext.Current.CancellationToken); });
-    }
-
     // The script ran up to its item table: the version table and its row exist, the item and scope tables do not.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_call_after_one_that_failed_halfway_creates_the_missing_tables()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

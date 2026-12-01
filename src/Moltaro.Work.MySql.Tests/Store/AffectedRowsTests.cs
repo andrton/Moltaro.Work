@@ -1,6 +1,5 @@
 using System.Data.Common;
 using Moltaro.Work.MySql.Tests.Database;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Conformance;
 using MySqlConnector;
 
@@ -19,7 +18,7 @@ public sealed class AffectedRowsTests
         _database = database;
     }
 
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Every_status_of_an_enqueue_and_a_requeue_and_the_result_of_a_fenced_write_hold_whatever_UseAffectedRows_sets(bool useAffectedRows)

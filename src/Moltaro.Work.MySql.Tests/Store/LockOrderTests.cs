@@ -1,7 +1,6 @@
 using System.Data;
 using System.Data.Common;
 using Moltaro.Work.MySql.Tests.Database;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Conformance;
 using MySqlConnector;
 
@@ -30,7 +29,7 @@ public sealed class LockOrderTests
     // row. Once the third session ended, the enqueue takes the entry and the row and ends its statement, and the write
     // waits for the caller's transaction at the entry; a write that held the row would have deadlocked with the enqueue
     // instead. Both end once the caller's transaction committed.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(WorkShapeEnum.Coalescing, "complete")]
     [InlineData(WorkShapeEnum.Log, "complete")]
     [InlineData(WorkShapeEnum.Log, "give-up")]

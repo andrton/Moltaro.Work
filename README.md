@@ -26,22 +26,21 @@ item back and wakes the workers of its queue. The providers `Moltaro.Work.Postgr
 of version 1, which [storage](docs/storage.md) describes.
 Each script creates the tables on its database: PostgreSQL 15, SQL Server 2019 or MySQL 8.4, or
 later. Each store checks its data source and refuses the transaction of an enqueue on another
-database. The PostgreSQL and SQL Server stores each apply their schema where it is missing, check
-the database, enqueue an item of every shape, with a scope or without one, in the application's
+database. The PostgreSQL, SQL Server and MySQL stores each apply their schema where it is missing,
+check the database, enqueue an item of every shape, with a scope or without one, in the application's
 transaction, claim the items of a queue in batches under a lease, at most one item of a scope at
 a time in a scoped queue, renew the leases, say when the queue next has an item due, complete,
 retry, give up and release an item, each write of a holder fenced, requeue a dead item and delete
-expired items in batches; every operation of the MySQL store throws `NotSupportedException`. The
-hosting package `Moltaro.Work.Hosting` registers the store, the client and a worker per queue in a
-.NET generic host, with a scope per item and its log lines. So an application on PostgreSQL or SQL
-Server can apply the schema, enqueue coalescing, log and run items with its business write, wake
-the workers after its commit, have a worker handle, retry and give up the items, one of a scope at
+expired items in batches. The hosting package `Moltaro.Work.Hosting` registers the store, the client
+and a worker per queue in a .NET generic host, with a scope per item and its log lines. So an
+application on PostgreSQL, SQL Server or MySQL can apply the schema, enqueue coalescing, log and run
+items with its business write, wake the workers after its commit, have a worker handle, retry and give up the items, one of a scope at
 a time, and keep its runs, requeue a dead item, have its finished runs and dead items deleted after
 their retentions, and collect the metrics of its workers, without a host or in one, as samples 02
 to 11 show on PostgreSQL. The first epic, the library up to its
 first release, is planned in [current work](docs/work/README.md); its first three stages, which
-made the whole library work on PostgreSQL, are done, and its fourth, the SQL Server and MySQL
-providers, has made it work on SQL Server; the MySQL provider is next.
+made the whole library work on PostgreSQL, are done, and so is its fourth, the SQL Server and MySQL
+providers, which made it work on SQL Server and MySQL.
 
 ## What it is, and what it is not
 

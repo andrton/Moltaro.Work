@@ -1,5 +1,4 @@
 using Moltaro.Work.MySql.Tests.Database;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Conformance;
 using MySqlConnector;
 
@@ -18,7 +17,7 @@ public sealed class SessionTests
 
     // One connection serves every operation of the store and keeps its temporary table, which the second claim filled
     // with the item it claimed again. The refused completion of the first claim finds no item of its own there.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_store_whose_pool_does_not_reset_its_connection_carries_no_item_from_one_operation_to_the_next()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -40,7 +39,7 @@ public sealed class SessionTests
     // Every time is UTC_TIMESTAMP(6), which, unlike NOW(), does not follow the session's time zone. Items are enqueued in
     // sessions five hours ahead of UTC: one at once, which a store whose sessions keep the server's time zone, UTC on the
     // servers of the run, claims at once, and one with a delay, which each store sees due after that delay.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_session_whose_time_zone_is_not_UTC_counts_due_times_by_the_database_clock()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

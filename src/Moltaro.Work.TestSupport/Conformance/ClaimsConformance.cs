@@ -24,7 +24,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task A_committed_item_is_claimable()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -42,7 +41,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task An_item_enqueued_with_a_delay_is_claimed_only_once_the_database_clock_passed_it()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -66,7 +64,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task Many_claimers_at_once_never_return_one_item_twice()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -90,7 +87,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task Many_claimers_at_once_together_return_every_item()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -112,7 +108,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task A_claim_of_two_of_three_claimable_items_returns_two_and_reports_more_claimable()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -131,7 +126,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task A_claim_that_takes_the_last_claimable_item_reports_no_more_claimable()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -151,7 +145,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task A_claim_that_leaves_only_an_item_due_later_reports_no_more_claimable()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -168,7 +161,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task A_claim_that_leaves_only_an_item_that_an_open_transaction_locks_reports_no_more_claimable()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -195,7 +187,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task An_enqueue_while_the_item_waits_makes_it_due_at_the_earlier_time()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -213,7 +204,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task An_enqueue_while_the_item_is_held_makes_it_run_once_more_after_its_completion()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -239,7 +229,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task A_heartbeat_moves_the_lease()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -259,7 +248,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task An_item_whose_lease_ended_is_claimed_again_as_its_next_attempt_with_a_new_fence()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -282,7 +270,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task A_claim_takes_an_item_whose_lease_ended_before_a_waiting_item_that_was_due_earlier()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -302,7 +289,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task The_heartbeat_and_the_completion_of_a_holder_whose_item_was_claimed_again_are_refused()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -321,7 +307,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task A_heartbeat_of_a_claim_whose_item_is_gone_refuses_it()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -338,7 +323,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task Of_two_holders_of_one_item_only_the_current_one_completes_it()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -357,7 +341,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task A_completion_while_an_enqueue_of_the_key_is_uncommitted_waits_and_then_makes_the_item_waiting_again_if_it_committed()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -386,7 +369,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task A_completion_while_an_enqueue_of_the_key_is_uncommitted_waits_and_then_deletes_the_item_if_it_rolled_back()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -417,7 +399,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task A_completion_that_waits_for_a_lock_ends_cancelled_when_its_token_is_cancelled_and_writes_nothing()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -447,7 +428,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task A_transaction_that_keeps_one_held_item_locked_delays_no_heartbeat_and_its_claim_is_neither_renewed_nor_refused()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -487,7 +467,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task The_next_claimable_time_is_the_time_until_the_earliest_waiting_item_and_zero_once_it_is_due()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -515,7 +494,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task The_next_claimable_time_is_never_a_lease_end_and_zero_once_a_lease_ended()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -537,7 +515,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task The_depth_counts_the_waiting_items_and_the_oldest_due_age_is_the_time_since_the_earliest_due_one_is_due()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -578,7 +555,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task Every_operation_called_with_a_token_that_is_already_cancelled_ends_cancelled_and_sends_no_statement()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         var cancelled = new CancellationToken(canceled: true);
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -623,7 +599,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task The_time_of_a_look_over_100000_waiting_items_is_written_to_the_output()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         const int items = 100_000;
         const int transactions = 20;
         const int looks = 10;
@@ -662,7 +637,6 @@ public abstract class ClaimsConformance
     [Fact]
     public async Task The_statements_per_item_of_the_claim_the_heartbeat_and_the_completion_of_a_batch_are_written_to_the_output()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         const int batch = 10;
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);

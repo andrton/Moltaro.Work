@@ -50,9 +50,6 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
     private MySqlDataSource DataSource =>
         _dataSource ?? throw new InvalidOperationException("The database of the run has not been created.");
 
-    // The MySQL store refuses every operation after its checks until S15.
-    public override bool StoreImplemented => false;
-
     // The connection string of the database, for a test that needs a data source of its own.
     public string ConnectionString =>
         _connectionString ?? throw new InvalidOperationException("The database of the run has not been created.");

@@ -29,7 +29,6 @@ public abstract class RetentionConformance
     [Fact]
     public async Task A_delete_removes_expired_items_in_batches_of_at_most_its_count()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
         IWorkStore store = _database.CreateStore();
@@ -58,7 +57,6 @@ public abstract class RetentionConformance
     [Fact]
     public async Task A_finished_run_and_a_dead_item_are_each_deleted_after_the_retention_of_its_state()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         var options = new WorkQueueOptions { FinishedRetention = Retention, DeadRetention = Retention * 2 };
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run, options);
@@ -87,7 +85,6 @@ public abstract class RetentionConformance
     [Fact]
     public async Task A_dead_item_and_a_finished_run_are_deleted_after_their_retention_by_the_database_clock_and_not_before()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         var options = new WorkQueueOptions { FinishedRetention = Retention, DeadRetention = Retention };
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run, options);
@@ -114,7 +111,6 @@ public abstract class RetentionConformance
     [Fact]
     public async Task A_delete_removes_the_oldest_expired_items_first_whichever_their_state()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         var options = new WorkQueueOptions { FinishedRetention = Retention, DeadRetention = Retention };
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run, options);
@@ -157,7 +153,6 @@ public abstract class RetentionConformance
     [Fact]
     public async Task The_next_expiry_is_the_end_of_the_retention_of_the_earliest_finished_run_or_dead_item_by_its_state()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         var options = new WorkQueueOptions { FinishedRetention = Retention, DeadRetention = Retention * 2 };
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run, options);
@@ -182,7 +177,6 @@ public abstract class RetentionConformance
     [Fact]
     public async Task A_delete_never_removes_an_item_that_waits_or_is_held()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         var options = new WorkQueueOptions { FinishedRetention = Retention, DeadRetention = Retention };
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, options);
@@ -207,7 +201,6 @@ public abstract class RetentionConformance
     [InlineData(false)]
     public async Task A_delete_neither_waits_for_nor_removes_a_dead_item_that_a_requeue_holds_locked(bool commit)
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run, new WorkQueueOptions { DeadRetention = Retention });
         IWorkStore store = _database.CreateStore();
@@ -249,7 +242,6 @@ public abstract class RetentionConformance
     [InlineData(false)]
     public async Task A_delete_neither_waits_for_nor_removes_a_dead_item_that_a_reviving_enqueue_holds_locked(bool commit)
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
         IWorkStore store = _database.CreateStore();
@@ -284,7 +276,6 @@ public abstract class RetentionConformance
     [Fact]
     public async Task A_worker_deletes_an_expired_item_at_its_expiry_without_a_signal()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = ShortRetention });
@@ -321,7 +312,6 @@ public abstract class RetentionConformance
     [Fact]
     public async Task A_worker_whose_every_lane_is_busy_deletes_an_expired_item_at_its_expiry()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = ShortRetention });
@@ -371,7 +361,6 @@ public abstract class RetentionConformance
     [Fact]
     public async Task A_worker_whose_claims_keep_its_lanes_full_deletes_an_expired_item_at_most_an_idle_bound_late()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
@@ -442,7 +431,6 @@ public abstract class RetentionConformance
     [Fact]
     public async Task A_delete_behind_a_reviving_enqueue_costs_no_statement_until_its_commit_and_wake()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
@@ -490,7 +478,6 @@ public abstract class RetentionConformance
     [Fact]
     public async Task A_delete_behind_a_reviving_enqueue_that_rolls_back_costs_no_statement_until_the_idle_bound()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
@@ -532,7 +519,6 @@ public abstract class RetentionConformance
     [Fact]
     public async Task A_delete_behind_a_reviving_enqueue_while_every_lane_is_busy_costs_one_delete_and_one_look_per_idle_bound()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = ShortRetention });
@@ -608,7 +594,6 @@ public abstract class RetentionConformance
     [Fact]
     public async Task A_locked_expired_item_while_woken_items_run_costs_no_delete_between_idle_bounds()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         const int items = 20;
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
@@ -660,7 +645,6 @@ public abstract class RetentionConformance
     [Fact]
     public async Task An_item_due_right_after_another_member_took_the_handed_on_work_is_handed_on_by_the_next_look()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = TimeSpan.FromSeconds(50) });
@@ -742,7 +726,6 @@ public abstract class RetentionConformance
     [Fact]
     public async Task An_item_that_falls_due_during_a_busy_workers_delete_pass_after_a_look_that_found_nothing_claimable_is_handed_on()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = TimeSpan.FromSeconds(50) });
@@ -834,7 +817,6 @@ public abstract class RetentionConformance
     [Fact]
     public async Task An_item_due_with_two_expired_batches_is_claimed_before_the_second_batch()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = ShortRetention });
@@ -896,7 +878,6 @@ public abstract class RetentionConformance
     [Fact]
     public async Task An_item_that_falls_due_during_a_delete_of_many_batches_starts_at_its_due_time_and_the_heartbeats_go_on()
     {
-        Assert.SkipUnless(_database.StoreImplemented, SkipReason.NotImplemented);
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
         TimeSpan retention = TimeSpan.FromMinutes(1);
