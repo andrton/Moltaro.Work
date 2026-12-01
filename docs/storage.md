@@ -339,13 +339,17 @@ and, once it committed, leaves its item out with a warning instead of failing wi
   item (W10). So no claim, heartbeat or delete waits for the caller's transaction, nor a fenced write
   of another item; a fenced write of the item that the caller wrote into waits for it, by design.
   Enqueues of other keys wait for it in two cases. At REPEATABLE READ and SERIALIZABLE, InnoDB may
-  copy the record locks of a coalescing enqueue as gap locks when a page of the key tables splits:
-  enqueues of new keys, of any queue, that sort next to the locked row then wait for the caller's
-  transaction, and concurrent transactions that each add and coalesce many keys may deadlock
-  (1213), which the caller retries as W10 says. When two enqueues race for one new key and the
+  copy the record locks of an enqueue that meets its key's rows, or deleted rows of its key not
+  purged yet, as gap locks when a page of the key tables splits: enqueues of new keys, of any queue,
+  that sort next to the locked row then wait for the caller's transaction, and concurrent
+  transactions that each enqueue many keys may deadlock (1213), which the caller retries as W10
+  says. When two enqueues race for one new key and the
   first rolls back, the second keeps a gap lock until its transaction ends, at READ COMMITTED as at
   REPEATABLE READ, and enqueues of new keys that sort into that gap wait for it, the first keys of
-  the next queue among them. An enqueue without a key is the insert of the item alone.
+  the next queue among them. An enqueue without a key is the insert of the item alone. The enqueue
+  carries the item it meets as ten times its id plus its state, which overflows above the id
+  922,337,203,685,477,580, reached only by an `AUTO_INCREMENT` set that high by hand: every enqueue
+  that meets its key then fails with 1690, while new keys and items without a key are still added.
 - **Errors of an enqueue.** At any isolation an enqueue may fail as a deadlock (1213), or after
   waiting out `innodb_lock_wait_timeout` (1205) for a row that another transaction holds. Both
   errors reach the caller as a `MySqlException`. After a deadlock MySQL has rolled the transaction

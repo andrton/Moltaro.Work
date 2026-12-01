@@ -483,7 +483,9 @@ public sealed class MySqlWorkStore : IWorkStore
     //   new key waits for the first one's row, and once that committed it finds the first one's item (W10).
     // - Where the key's row exists, the row that names the key's item is locked, and LAST_INSERT_ID() becomes the
     //   item's id; then the item's row is locked by an update, which sets LAST_INSERT_ID() to ten times the id plus the
-    //   state that the item had, and changes a coalescing item as Coalesce says.
+    //   state that the item had, and changes a coalescing item as Coalesce says. That product overflows above the id
+    //   922,337,203,685,477,580, which only an AUTO_INCREMENT set that high by hand reaches: every enqueue that meets
+    //   its key then fails with 1690, while new keys and items without a key are still added.
     // - Otherwise the new item is added, which sets LAST_INSERT_ID() to its id, and then the row that names it. A key's
     //   row without the row that names its item, which a caller leaves that commits after its enqueue failed, is taken
     //   as a new key, so that the key then has two active items, as the remarks of the class say.

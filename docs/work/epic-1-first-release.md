@@ -2181,10 +2181,10 @@ shared case, the scope race among them, which S12R moved from `ScopeRaceTests` i
   statement waits after a result set (the review of round 2); the found item's id and its state
   before the enqueue reach the last `SELECT` as `LAST_INSERT_ID()`, ten times the id plus the state.
   The MySQL section of `docs/storage.md` states the two residues, a limitation that the coordinator
-  brings to the owner with the pull request: at REPEATABLE READ and SERIALIZABLE, InnoDB may copy a
-  coalescing enqueue's record locks as gap locks when a page of the key tables splits, so that
-  enqueues of new keys next to the locked row wait, and concurrent transactions that add and
-  coalesce many keys may deadlock (1213); and when two enqueues race for one new key and the first
+  brings to the owner with the pull request: at REPEATABLE READ and SERIALIZABLE, InnoDB may copy the
+  record locks of an enqueue that meets its key's rows, or deleted rows of its key not purged yet, as
+  gap locks when a page of the key tables splits, so that enqueues of new keys next to the locked row
+  wait, and concurrent transactions that each enqueue many keys may deadlock (1213); and when two enqueues race for one new key and the first
   rolls back, the second keeps a gap lock, at READ COMMITTED too, which can reach the first keys of
   the next queue. It also says that a caller that commits after its enqueue failed, against W10, may
   leave an item that no write can end and a second active item of its key; nothing is built for
