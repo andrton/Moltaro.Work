@@ -1,4 +1,7 @@
+using System.Data;
 using System.Data.Common;
+using System.Diagnostics;
+using System.Globalization;
 using Moltaro.Work.MySql.Tests.Database;
 using Moltaro.Work.TestSupport.Conformance;
 using MySqlConnector;
@@ -10,6 +13,10 @@ namespace Moltaro.Work.MySql.Tests.Database;
 // The database of one test run: created empty on the server that MOLTARO_WORK_MYSQL names, given the schema script,
 // shared by every test of the run and dropped at its end. Without the variable every test fails, because a provider is
 // never tested without its database. A case of the area Schema gets an empty database of its own.
+//
+// The data source resets each pooled connection, ConnectionReset, so that a transaction of a case that names no level
+// runs at the server's default, REPEATABLE READ, as on a new connection: MySqlConnector sets a level that a transaction
+// names for the whole session.
 public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
 {
     private const string VariableName = "MOLTARO_WORK_MYSQL";
@@ -19,13 +26,36 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
     // The connection string of the server, to create and drop the database; null until the run has created it.
     private string? _serverConnectionString;
 
+    // The connection string of the database, password included, which the data source no longer shows; null until the
+    // run has created it.
+    private string? _connectionString;
+
     private MySqlDataSource? _dataSource;
+
+    // Guards _storeDataSources, _statements and _listener, which the cases of the run reach at once.
+    private readonly Lock _storeLock = new();
+
+    // The data sources of the stores made for one case, which count their statements or reach no server, disposed with
+    // the run.
+    private readonly List<MySqlDataSource> _storeDataSources = [];
+
+    // The count of each counting store, by the server's id of each connection that its data source opened: the
+    // activities of MySqlConnector name the connection, not the data source.
+    private readonly Dictionary<long, StatementCount> _statements = [];
+
+    // Listens to MySqlConnector's ActivitySource, which traces each command, without creating an activity; made with the
+    // first counting store and disposed with the run.
+    private ActivityListener? _listener;
 
     private MySqlDataSource DataSource =>
         _dataSource ?? throw new InvalidOperationException("The database of the run has not been created.");
 
     // The MySQL store refuses every operation after its checks until S15.
     public override bool StoreImplemented => false;
+
+    // The connection string of the database, for a test that needs a data source of its own.
+    public string ConnectionString =>
+        _connectionString ?? throw new InvalidOperationException("The database of the run has not been created.");
 
     public async ValueTask InitializeAsync()
     {
@@ -41,6 +71,13 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
 
     public override async ValueTask DisposeAsync()
     {
+        _listener?.Dispose();
+
+        foreach (MySqlDataSource storeDataSource in _storeDataSources)
+        {
+            await storeDataSource.DisposeAsync();
+        }
+
         if (_dataSource is not null)
         {
             await _dataSource.DisposeAsync();
@@ -71,17 +108,45 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
         return new MySqlWorkStore(DataSource);
     }
 
-    // S15 counts the store's statements through the ActivitySource of MySqlConnector, with the store's commands told apart by a name of its
-    // data source.
+    // The store's data source tells this project the server's id of each connection it opens, new or taken from its
+    // pool. MySqlConnector traces each command as an activity "Execute" that carries that id, and the COMMIT of a
+    // transaction as "Commit"; its BEGIN it does not trace. The listener counts each "Execute" of a connection of a
+    // counting store when it is asked whether to sample it, and samples nothing, so no activity is created.
     public override IWorkStore CreateStore(StatementCount statements)
     {
-        throw new NotSupportedException("Counting the statements of the MySQL store is not implemented yet.");
+        var builder = new MySqlDataSourceBuilder(ConnectionString);
+        builder.UseConnectionOpenedCallback((context, _) =>
+        {
+            lock (_storeLock)
+            {
+                _statements[context.Connection.ServerThread] = statements;
+            }
+
+            return ValueTask.CompletedTask;
+        });
+        MySqlDataSource dataSource = builder.Build();
+
+        lock (_storeLock)
+        {
+            _storeDataSources.Add(dataSource);
+            _listener ??= ListenToMySqlConnector();
+        }
+
+        return new MySqlWorkStore(dataSource);
     }
 
-    // S15 makes a store over a data source of a port where no server listens, as the PostgreSQL project does.
+    // The run's server, but on port 1 of the loopback address, where no server listens: every connection is refused.
     public override IWorkStore CreateUnreachableStore()
     {
-        throw new NotSupportedException("A MySQL store of a server that cannot be reached is not implemented yet.");
+        var builder = new MySqlConnectionStringBuilder(ConnectionString) { Server = "127.0.0.1", Port = 1 };
+        var dataSource = new MySqlDataSource(builder.ConnectionString);
+
+        lock (_storeLock)
+        {
+            _storeDataSources.Add(dataSource);
+        }
+
+        return new MySqlWorkStore(dataSource);
     }
 
     public override async Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken)
@@ -89,33 +154,140 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
         return await DataSource.OpenConnectionAsync(cancellationToken);
     }
 
-    // S15 reads the sessions that wait for a lock of blocker's session from the server's own views.
-    protected override Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken cancellationToken)
+    // Completes once count transactions of the server, other than that of the session of except, wait for a lock that
+    // the transaction of one of blockers holds, or that a transaction ahead of them in the lock's queue asks for, at
+    // most Deadline after its call: a case of this project that orders several sessions waits for each of them so.
+    public async Task WaitUntilBlockedAsync(
+        int count,
+        IReadOnlyList<DbConnection> blockers,
+        DbConnection? except,
+        CancellationToken cancellationToken)
     {
-        throw new NotSupportedException("Waiting until a session of MySQL is blocked is not implemented yet.");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(Deadline);
+
+        await WaitForBlockedTransactionsAsync(count, blockers, except, deadline.Token);
     }
 
-    // The one statement of this project that moves the database's clock: every time of the queue's items, NULL
-    // staying NULL, is shifted back.
+    protected override Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken cancellationToken)
+    {
+        return WaitForBlockedTransactionsAsync(1, [blocker], except: null, cancellationToken);
+    }
+
+    // Asks at once, again and again, how many transactions of the server wait for a lock of one of the blockers'
+    // transactions, leaving out that of except's session, until count do. data_lock_waits names the transaction that
+    // blocks a wait and the one that waits. Their threads come from the lock that each holds on the table: a transaction
+    // takes it itself, while a lock on a row that InnoDB converts from an implicit one, as that of an uncommitted insert,
+    // carries the thread of the transaction that converted it, the waiting one. information_schema.innodb_trx would name
+    // each transaction's session as well, but InnoDB refreshes it only once it was not read for 100 ms, so a query that
+    // asks again at once would read it stale for ever. The views of performance_schema take no lock.
+    private async Task WaitForBlockedTransactionsAsync(
+        int count,
+        IReadOnlyList<DbConnection> blockers,
+        DbConnection? except,
+        CancellationToken cancellationToken)
+    {
+        await using MySqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
+        await using var blocked = new MySqlCommand(
+            $"""
+            SELECT COUNT(DISTINCT wait.REQUESTING_ENGINE_TRANSACTION_ID)
+            FROM performance_schema.data_lock_waits AS wait
+            JOIN performance_schema.data_locks AS blocking
+                ON blocking.ENGINE_TRANSACTION_ID = wait.BLOCKING_ENGINE_TRANSACTION_ID AND blocking.LOCK_TYPE = 'TABLE'
+            JOIN performance_schema.threads AS blocking_thread ON blocking_thread.THREAD_ID = blocking.THREAD_ID
+            JOIN performance_schema.data_locks AS waiting
+                ON waiting.ENGINE_TRANSACTION_ID = wait.REQUESTING_ENGINE_TRANSACTION_ID AND waiting.LOCK_TYPE = 'TABLE'
+            JOIN performance_schema.threads AS waiting_thread ON waiting_thread.THREAD_ID = waiting.THREAD_ID
+            WHERE blocking_thread.PROCESSLIST_ID IN ({string.Join(", ", blockers.Select((_, index) => $"@blocker{index}"))})
+                AND waiting_thread.PROCESSLIST_ID <> @except
+            """,
+            connection);
+
+        for (int index = 0; index < blockers.Count; index++)
+        {
+            blocked.Parameters.Add(new MySqlParameter($"@blocker{index}", MySqlDbType.Int64) { Value = ((MySqlConnection)blockers[index]).ServerThread });
+        }
+
+        blocked.Parameters.Add(new MySqlParameter("@except", MySqlDbType.Int64) { Value = (except as MySqlConnection)?.ServerThread ?? 0 });
+
+        while ((long)(await blocked.ExecuteScalarAsync(cancellationToken))! < count)
+        {
+        }
+    }
+
+    // The one command of this project that moves the database's clock: every time of the queue's items, NULL staying
+    // NULL, is shifted back, by whole microseconds, as the store adds its durations. It runs at READ COMMITTED, whatever
+    // the server's default, so that it locks the queue's rows alone and no gap; the queue's items are found through an
+    // index that begins with the queue, and updated through the primary key, so that the update waits for no row of
+    // another case's queue that its open transactions keep locked.
     public override async Task MoveClockAsync(WorkQueue queue, TimeSpan by, CancellationToken cancellationToken)
     {
         await using MySqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
+        await using MySqlTransaction transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
         await using var command = new MySqlCommand(
             """
-            UPDATE moltaro_work_item
-            SET due_at = due_at - INTERVAL @microseconds MICROSECOND,
-                again_due_at = again_due_at - INTERVAL @microseconds MICROSECOND,
-                lease_until = lease_until - INTERVAL @microseconds MICROSECOND,
-                enqueued_at = enqueued_at - INTERVAL @microseconds MICROSECOND,
-                claimed_at = claimed_at - INTERVAL @microseconds MICROSECOND,
-                finished_at = finished_at - INTERVAL @microseconds MICROSECOND
-            WHERE queue = @queue
+            UPDATE moltaro_work_item AS item
+            JOIN (SELECT id FROM moltaro_work_item WHERE queue = @queue) AS moved ON item.id = moved.id
+            SET item.due_at = item.due_at - INTERVAL @microseconds MICROSECOND,
+                item.again_due_at = item.again_due_at - INTERVAL @microseconds MICROSECOND,
+                item.lease_until = item.lease_until - INTERVAL @microseconds MICROSECOND,
+                item.enqueued_at = item.enqueued_at - INTERVAL @microseconds MICROSECOND,
+                item.claimed_at = item.claimed_at - INTERVAL @microseconds MICROSECOND,
+                item.finished_at = item.finished_at - INTERVAL @microseconds MICROSECOND
             """,
-            connection);
-        command.Parameters.AddWithValue("@microseconds", by.Ticks / TimeSpan.TicksPerMicrosecond);
-        command.Parameters.AddWithValue("@queue", queue.Name);
+            connection,
+            transaction);
+        command.Parameters.Add(new MySqlParameter("@microseconds", MySqlDbType.Int64) { Value = by.Ticks / TimeSpan.TicksPerMicrosecond });
+        command.Parameters.Add(new MySqlParameter("@queue", MySqlDbType.VarChar) { Value = queue.Name });
 
         await command.ExecuteNonQueryAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+    }
+
+    // Adds one to the count of the store whose connection executes the command, and to none for a command of another
+    // connection or for anything else MySqlConnector traces. Called on the thread that sends the command, by every
+    // connection of the process.
+    private void Count(ref ActivityCreationOptions<ActivityContext> options)
+    {
+        if (options.Name != "Execute" || options.Tags is null)
+        {
+            return;
+        }
+
+        foreach (KeyValuePair<string, object?> tag in options.Tags)
+        {
+            if (tag.Key == "db.connection_id" && tag.Value is not null)
+            {
+                long connectionId = Convert.ToInt64(tag.Value, CultureInfo.InvariantCulture);
+                StatementCount? statements;
+
+                lock (_storeLock)
+                {
+                    _statements.TryGetValue(connectionId, out statements);
+                }
+
+                statements?.Add();
+
+                return;
+            }
+        }
+    }
+
+    private ActivityListener ListenToMySqlConnector()
+    {
+        var listener = new ActivityListener
+        {
+            ShouldListenTo = source => source.Name == "MySqlConnector",
+            Sample = (ref ActivityCreationOptions<ActivityContext> options) =>
+            {
+                Count(ref options);
+
+                return ActivitySamplingResult.None;
+            },
+        };
+        ActivitySource.AddActivityListener(listener);
+
+        return listener;
     }
 
     // Creates the database empty, without the schema, and the data source over it.
@@ -139,7 +311,8 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
 
         _serverConnectionString = serverConnectionString;
 
-        var builder = new MySqlConnectionStringBuilder(serverConnectionString) { Database = _name };
+        var builder = new MySqlConnectionStringBuilder(serverConnectionString) { Database = _name, ConnectionReset = true };
+        _connectionString = builder.ConnectionString;
         _dataSource = new MySqlDataSource(builder.ConnectionString);
     }
 }

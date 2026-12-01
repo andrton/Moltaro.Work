@@ -2180,10 +2180,13 @@ shared case, the scope race among them, which S12R moved from `ScopeRaceTests` i
   - `protected override Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken
     cancellationToken)`, as S14's: asks at once, again and again, whether
     `performance_schema.data_lock_waits` has a wait whose blocking transaction,
-    `BLOCKING_ENGINE_TRANSACTION_ID`, is that of the blocker's `MySqlConnection.ServerThread` in
-    `information_schema.innodb_trx`. Its blocking thread would not tell: a lock that InnoDB converts
-    from an implicit one, as that of an uncommitted insert, carries the thread of the transaction that
-    converted it, the waiting one (S15, with the coordinator's agreement of 1 December 2026).
+    `BLOCKING_ENGINE_TRANSACTION_ID`, is that of the blocker's `MySqlConnection.ServerThread`, as the
+    thread of that transaction's lock on a table in `performance_schema.data_locks` tells. Its
+    blocking thread would not tell: a lock that InnoDB converts from an implicit one, as that of an
+    uncommitted insert, carries the thread of the transaction that converted it, the waiting one (S15,
+    with the coordinator's agreement of 1 December 2026). `information_schema.innodb_trx` names each
+    transaction's session as well, but InnoDB refreshes it only once it was not read for 100 ms, so a
+    query that asks again at once reads it stale (S15).
   - Every provider then implements its store, so `StoreImplemented` and its calls go, which ends
     exception X3.
 - **Acceptance.** As S14's; besides, a case of its own project tells `Added`, `Coalesced` and

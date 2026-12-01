@@ -317,11 +317,12 @@ public abstract class ScopesConformance
         Assert.True(claimed.MoreClaimable);
     }
 
-    // Two claims that race for one free scope. The open transaction inserts the scope's row, as a claim does that found
-    // the scope free first and has not committed yet. The claim under test found the scope free as well, because its
-    // statement does not see that row: its insert of the row waits for that transaction, then leaves its item of the
-    // scope out if the transaction committed, with no unique violation, and takes it if the transaction rolled back. The
-    // item of the other scope is taken either way.
+    // Two claims that race for one free scope. The open transaction inserts the scope's row, naming another item of the
+    // scope, as a claim does that found the scope free first, chose that item and has not committed yet; a claim that
+    // chose the contested item itself would hold it locked, and the claim under test would skip it. The claim under test
+    // found the scope free as well, because its statement does not see that row: its insert of the row waits for that
+    // transaction, then leaves its item of the scope out if the transaction committed, with no unique violation, and
+    // takes it if the transaction rolled back. The item of the other scope is taken either way.
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -886,20 +887,22 @@ public abstract class ScopesConformance
         Assert.Equal("invoice-held", held.Item.Key);
     }
 
-    // invoice-1 of customer-7 is due first and invoice-2 of customer-8 after it. An open transaction inserts the row of
-    // customer-7; the claim of count starts, and once it waits for that row the transaction commits or rolls back.
+    // invoice-1 of customer-7 is due first and invoice-2 of customer-8 after it; invoice-3 of customer-7 is due last, so
+    // the claim under test chooses invoice-1 of its scope. An open transaction inserts the row of customer-7, naming
+    // invoice-3; the claim of count starts, and once it waits for that row the transaction commits or rolls back.
     private async Task<WorkClaimResult> ClaimBehindAnOpenScopeRowAsync(int count, bool commit, CancellationToken cancellationToken)
     {
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
-        WorkEnqueueResult contested = await _database.EnqueueCommittedAsync(store, queue, "invoice-1", "customer-7", cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-1", "customer-7", cancellationToken);
         await _database.EnqueueCommittedAsync(store, queue, "invoice-2", "customer-8", cancellationToken);
+        WorkEnqueueResult rival = await _database.EnqueueCommittedAsync(store, queue, "invoice-3", "customer-7", cancellationToken);
         Task<WorkClaimResult> claiming;
 
         await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
         {
             await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
-            await InsertScopeRowAsync(transaction, queue, "customer-7", contested.ItemId, cancellationToken);
+            await InsertScopeRowAsync(transaction, queue, "customer-7", rival.ItemId, cancellationToken);
 
             claiming = store.ClaimAsync(queue, count, ConformanceDatabase.Lease, cancellationToken);
 
