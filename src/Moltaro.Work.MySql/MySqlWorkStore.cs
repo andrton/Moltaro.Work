@@ -28,6 +28,13 @@ namespace Moltaro.Work.MySql;
 /// <see cref="MySqlException"/>: the caller rolls its transaction back and retries it, as for any write.
 /// </para>
 /// <para>
+/// Once the token of any of its operations is cancelled, a failure of the driver ends the task cancelled, with the
+/// driver's exception as its inner one. MySqlConnector reports the cancellation of a command it sent as an
+/// <see cref="OperationCanceledException"/>, but sometimes as a <see cref="MySqlException"/>: of error 1317 (query
+/// interrupted), of error 1105 when the cancellation interrupted an update of several tables, or of error -1 when the
+/// cancellation itself timed out. That is the caller's cancellation, not a database error.
+/// </para>
+/// <para>
 /// Its own operations pass ids from one statement to the next through a temporary table of the session, so the
 /// database user of its data source needs the right CREATE TEMPORARY TABLES besides its rights on the tables; without
 /// it they fail with error 1044.
@@ -175,7 +182,7 @@ public sealed class MySqlWorkStore : IWorkStore
 
         // The core passes a key for every coalescing item, and a payload for every log or run item; a scope only in a
         // scoped queue.
-        MySqlParameter[] Parameters() =>
+        MySqlParameter[] parameters =
         [
             QueueParameter(queue),
             new MySqlParameter("@key", MySqlDbType.VarChar) { Value = (object?)key ?? DBNull.Value },
@@ -184,7 +191,7 @@ public sealed class MySqlWorkStore : IWorkStore
             new MySqlParameter("@delay", MySqlDbType.Int64) { Value = ToMicroseconds(delay ?? TimeSpan.Zero) },
         ];
 
-        return EnqueueInTransactionAsync(connection, mySqlTransaction, queue.Shape, key is not null, Parameters, cancellationToken);
+        return EnqueueInTransactionAsync(connection, mySqlTransaction, queue.Shape, key is not null, parameters, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -237,6 +244,14 @@ public sealed class MySqlWorkStore : IWorkStore
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
+        // A heartbeat of no claims sends no statement.
+        if (claims.Count == 0)
+        {
+            return cancellationToken.IsCancellationRequested
+                ? Task.FromCanceled<WorkHeartbeatResult>(cancellationToken)
+                : Task.FromResult(new WorkHeartbeatResult([], []));
+        }
+
         return InOwnTransactionAsync(
             async (connection, transaction) =>
             {
@@ -318,32 +333,30 @@ public sealed class MySqlWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
-    public async Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
+    public Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
     {
         // The transaction commits without the token, so that a requeue that committed completes with its status and the
-        // caller sets the queue's signal. The duplicate entry reaches this method only after the dispose of the
-        // transaction rolled it back, and is reported as the status it means, never as the database's error: the one
-        // unique index that the statement can violate is that of the active keys.
-        try
-        {
-            return await InOwnTransactionAsync(
-                async (connection, transaction) =>
+        // caller sets the queue's signal.
+        return InOwnTransactionAsync(
+            async (connection, transaction) =>
+            {
+                string sql = queue.Shape == WorkShapeEnum.Coalescing ? RequeueCoalescingSql : RequeueWithPayloadSql;
+                await using var requeue = new MySqlCommand(sql, connection, transaction);
+                requeue.Parameters.Add(new MySqlParameter("@id", MySqlDbType.Int64) { Value = itemId });
+                requeue.Parameters.Add(QueueParameter(queue));
+
+                await using MySqlDataReader reader = await requeue.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+
+                if (reader.GetInt64(0) == 0)
                 {
-                    await using var requeue = new MySqlCommand(RequeueSql, connection, transaction);
-                    requeue.Parameters.Add(new MySqlParameter("@id", MySqlDbType.Int64) { Value = itemId });
-                    requeue.Parameters.Add(QueueParameter(queue));
+                    return WorkRequeueStatusEnum.NotDead;
+                }
 
-                    long requeued = (long)(await requeue.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
-
-                    return requeued == 1 ? WorkRequeueStatusEnum.Requeued : WorkRequeueStatusEnum.NotDead;
-                },
-                commitWithoutToken: true,
-                cancellationToken).ConfigureAwait(false);
-        }
-        catch (MySqlException exception) when (exception.Number == DuplicateEntry)
-        {
-            return WorkRequeueStatusEnum.KeyActive;
-        }
+                return reader.GetInt64(1) == 1 ? WorkRequeueStatusEnum.Requeued : WorkRequeueStatusEnum.KeyActive;
+            },
+            commitWithoutToken: true,
+            cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -382,7 +395,8 @@ public sealed class MySqlWorkStore : IWorkStore
         return InOwnTransactionAsync(
             async (connection, transaction) =>
             {
-                await using var delete = new MySqlCommand(DeleteExpiredSql, connection, transaction);
+                string sql = queue.Shape == WorkShapeEnum.Coalescing ? DeleteExpiredCoalescingSql : DeleteExpiredWithPayloadSql;
+                await using var delete = new MySqlCommand(sql, connection, transaction);
                 delete.Parameters.Add(QueueParameter(queue));
                 delete.Parameters.Add(new MySqlParameter("@count", MySqlDbType.Int32) { Value = count });
                 delete.Parameters.Add(new MySqlParameter("@finished_retention", MySqlDbType.Int64) { Value = ToMicroseconds(queue.FinishedRetention) });
@@ -394,22 +408,22 @@ public sealed class MySqlWorkStore : IWorkStore
             cancellationToken);
     }
 
-    // The error of an insert, or of an update of a unique index, whose key another row holds: of the index of the
-    // active keys, the one unique index that an update of a requeue can violate, or of the version row of another call
-    // of ApplySchemaAsync.
+    // The error of an insert of a primary key that another row holds: of the version row of another call of
+    // ApplySchemaAsync.
     private const int DuplicateEntry = 1062;
 
     // The error of a CREATE TABLE of a table that exists: of the tables of another call of ApplySchemaAsync.
     private const int TableExists = 1050;
 
     // The tables of the schema, in the order in which the script creates them.
-    private static readonly string[] Tables = ["moltaro_work_schema", "moltaro_work_item", "moltaro_work_scope"];
+    private static readonly string[] Tables =
+        ["moltaro_work_schema", "moltaro_work_item", "moltaro_work_active_key", "moltaro_work_key_item", "moltaro_work_scope"];
 
     // The temporary table of the session through which the statements of one operation of the store pass the items it
-    // works on to each other: the claim's candidates, the heartbeat's claims, the item a fenced write holds, the expired
-    // items of a delete. A statement may read it once only (1137). MySQL creates it without committing the transaction,
-    // and a pooled connection whose application turned ConnectionReset off keeps it, so each command creates it where it
-    // is missing and empties it first. position orders its rows, in the order of their insert; flag marks a row as the
+    // works on to each other: the claim's candidates, the heartbeat's claims, the item a fenced write holds, the dead item
+    // a requeue puts back, the expired items of a delete. A statement may read it once only (1137). MySQL creates it
+    // without committing the transaction, and a pooled connection whose application turned ConnectionReset off keeps it,
+    // so each command creates it where it is missing and empties it first. position orders its rows, in the order of their insert; flag marks a row as the
     // operation decides it, as each statement says.
     private const string Step =
         """
@@ -420,6 +434,7 @@ public sealed class MySqlWorkStore : IWorkStore
             fence    bigint      NULL,
             at       datetime(6) NULL,
             scope    varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
+            item_key varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
             flag     tinyint     NULL,
             PRIMARY KEY (position)
         );
@@ -452,76 +467,131 @@ public sealed class MySqlWorkStore : IWorkStore
             state = CASE WHEN state = 4 THEN 1 ELSE state END
         """;
 
-    // The first round trip of an enqueue of a key: the id of the item that has the key, by a read at the caller's
-    // isolation, which locks nothing at READ COMMITTED and REPEATABLE READ; at SERIALIZABLE MySQL makes it a locking read.
-    private const string FindKeySql = "SELECT id FROM moltaro_work_item WHERE queue = @queue AND active_key = @key";
+    // The value of LAST_INSERT_ID() that an enqueue sets when it finds the row of its key: one that no item's id has,
+    // since an id is a signed bigint.
+    private const string KeyFound = "18446744073709551615";
 
-    // The second round trip where the read found the item: a locking read through the primary key, which locks the row
-    // and no gap and returns its state as the latest committed version has it, and the update of a coalescing item
-    // through the same key. The row no longer has the key where the item ended, or changed its key, after the read; then
-    // the locking read returns no row and the update changes none, and the enqueue inserts.
-    private const string CoalesceFoundSql =
+    // The enqueue of a key, in one command in the caller's transaction, at its isolation. It locks the row of its key
+    // first, the row that names the key's item next and the item's row last, as every operation does that locks them,
+    // and no other record. LAST_INSERT_ID() carries what it found from one statement to the next; MySQL reads it once for
+    // a statement, so a condition on it that fails leaves the statement without a read or a lock:
+    // - The key's row is inserted, or, where it exists, locked by ON DUPLICATE KEY UPDATE, which locks that record of the
+    //   primary key alone, also where a deleted row of the key is not purged yet, and sets LAST_INSERT_ID() to KeyFound;
+    //   it is 0 before, and an insert into a table without AUTO_INCREMENT leaves it so. The second of two enqueues of a
+    //   new key waits for the first one's row, and once that committed it finds the first one's item (W10).
+    // - Where the key's row exists, the row that names the key's item is locked, and LAST_INSERT_ID() becomes the
+    //   item's id; the item's row is locked through the primary key and its state returned, the state before the
+    //   enqueue, and a coalescing item is changed as Coalesce says.
+    // - Otherwise the new item is added, which sets LAST_INSERT_ID() to its id, and then the row that names it. A key's
+    //   row without the row that names its item, which only a caller that committed after a failed enqueue leaves, is
+    //   taken as a new key.
+    // So an enqueue of a new key only inserts, and updates no row it inserted: an update makes the lock of a row that the
+    // caller inserted explicit, and at REPEATABLE READ InnoDB copies an explicit lock as a gap lock when a page splits.
+    // The last statement returns the item's id.
+    private static string EnqueueKeyedSql(string write, string insert)
+    {
+        return $"""
+            DO LAST_INSERT_ID(0);
+            INSERT INTO moltaro_work_active_key (queue, item_key)
+            VALUES (@queue, @key)
+            ON DUPLICATE KEY UPDATE queue = IF(LAST_INSERT_ID({KeyFound}) > 0, queue, '');
+
+            UPDATE moltaro_work_key_item
+            SET item_id = LAST_INSERT_ID(item_id)
+            WHERE LAST_INSERT_ID() = {KeyFound} AND queue = @queue AND item_key = @key;
+
+            SELECT state
+            FROM moltaro_work_item
+            WHERE LAST_INSERT_ID() NOT IN (0, {KeyFound}) AND id = LAST_INSERT_ID()
+            FOR UPDATE;
+            {write}
+
+            {insert}
+            FROM DUAL
+            WHERE LAST_INSERT_ID() IN (0, {KeyFound});
+
+            INSERT INTO moltaro_work_key_item (queue, item_key, item_id)
+            SELECT @queue, @key, LAST_INSERT_ID()
+            FROM DUAL
+            WHERE ROW_COUNT() = 1;
+
+            SELECT CAST(LAST_INSERT_ID() AS SIGNED);
+            """;
+    }
+
+    // The new waiting item of a coalescing enqueue, as the SELECT of an insert.
+    private const string NewCoalescingItem =
         $"""
-        SELECT state FROM moltaro_work_item WHERE id = @id AND queue = @queue AND active_key = @key FOR UPDATE;
+        INSERT INTO moltaro_work_item (queue, state, item_key, scope, due_at, enqueued_at)
+        SELECT @queue, 1, @key, @scope, {Due}, UTC_TIMESTAMP(6)
+        """;
+
+    // The new waiting item of a log or run enqueue, with its payload, as the SELECT of an insert.
+    private const string NewItemWithPayload =
+        $"""
+        INSERT INTO moltaro_work_item (queue, state, item_key, scope, payload, due_at, enqueued_at)
+        SELECT @queue, 1, @key, @scope, @payload, {Due}, UTC_TIMESTAMP(6)
+        """;
+
+    // The enqueue of a coalescing item: an item of the key that waits, is held or is dead takes the enqueue, as Coalesce
+    // says.
+    private static readonly string EnqueueCoalescingSql = EnqueueKeyedSql(
+        $"""
         UPDATE moltaro_work_item
         SET {Coalesce}
-        WHERE id = @id AND queue = @queue AND active_key = @key;
-        """;
+        WHERE LAST_INSERT_ID() NOT IN (0, {KeyFound}) AND id = LAST_INSERT_ID();
+        """,
+        NewCoalescingItem);
 
-    // As CoalesceFoundSql for a log or run item, whose active key is the enqueue's: the locking read alone, which keeps the
-    // active item locked until the caller's transaction ends and writes nothing.
-    private const string LockFoundSql =
-        "SELECT state FROM moltaro_work_item WHERE id = @id AND queue = @queue AND active_key = @key FOR UPDATE";
+    // The enqueue of a log or run item with a key: the active item of the key is reported, its row locked until the
+    // caller's transaction ends and unchanged, and the payload dropped (W2).
+    private static readonly string EnqueueKeyedWithPayloadSql = EnqueueKeyedSql("", NewItemWithPayload);
 
-    // The insert of an enqueue: a new waiting item of the key, or without one. The insert meets an item of its key only
-    // where another transaction added it after the read of the first round trip; it waits for that transaction and, once
-    // it committed, ON DUPLICATE KEY UPDATE coalesces into that item and reports it through LAST_INSERT_ID(expr): its id
-    // negated where the enqueue did not add it, and as it is where it revived a dead coalescing item. An insert sets
-    // LAST_INSERT_ID() to the new id. The assignment of id keeps the id, so that only LAST_INSERT_ID changes.
-    private const string InsertCoalescingSql =
+    // The enqueue of a log or run item without a key: a new item, which no other item's key meets.
+    private const string EnqueueWithoutKeySql =
         $"""
-        INSERT INTO moltaro_work_item (queue, state, item_key, active_key, scope, due_at, enqueued_at)
-        VALUES (@queue, 1, @key, @key, @scope, {Due}, UTC_TIMESTAMP(6))
-        ON DUPLICATE KEY UPDATE
-            id = id + 0 * LAST_INSERT_ID(CASE WHEN state = 4 THEN id ELSE -id END),
-            {Coalesce};
+        {NewItemWithPayload};
         SELECT CAST(LAST_INSERT_ID() AS SIGNED);
         """;
 
-    // As InsertCoalescingSql for a log or run item: an active item of the key is reported, its row locked and unchanged
-    // (W2), and only an active key is in the unique index, so an item without a key never meets one.
-    private const string InsertWithPayloadSql =
-        $"""
-        INSERT INTO moltaro_work_item (queue, state, item_key, active_key, scope, payload, due_at, enqueued_at)
-        VALUES (@queue, 1, @key, @key, @scope, @payload, {Due}, UTC_TIMESTAMP(6))
-        ON DUPLICATE KEY UPDATE id = id + 0 * LAST_INSERT_ID(-id);
-        SELECT CAST(LAST_INSERT_ID() AS SIGNED);
-        """;
-
-    // The candidates of an unscoped claim, locked in one statement, skipping locked rows: first the held items whose
-    // lease ended, by lease_until, so that an item whose holder died is taken by the next claim (W7), then the waiting
-    // items that are due, by due_at and id, each through its index in that order. The outer LIMIT stops the reading, and
-    // so the locking, at the count and one more, whichever source they come from; MySQL reads the two parts of a UNION
-    // ALL one after the other and inserts the rows in that order. Every candidate is marked locked.
+    // The candidates of an unscoped claim, locked in one statement: first the held items whose lease ended, by
+    // lease_until, so that an item whose holder died is taken by the next claim (W7), then the waiting items that are due,
+    // by due_at and id. Each source is read in that order through its index by a consistent read, which locks no record
+    // of the index, and each row it finds is locked through the primary key, skipping a row that another transaction
+    // locks, and judged by its latest committed version. A locking read of the index range would lock the record after
+    // the range, of another queue too, before it saw that the range had ended. The LIMIT of each source and the outer
+    // one count the rows locked, so the reading, and the locking, stops at the count and one more, whichever source they
+    // come from; MySQL reads the two parts of a UNION ALL one after the other and inserts the rows in that order. Every
+    // candidate is marked locked. Each locking EXISTS of the store is kept a dependent subquery, NO_SEMIJOIN, so that it
+    // runs for one row at a time in the order of the read: as a semijoin MySQL may plan a hash join that reads, and
+    // locks, the rows of the item table outside the range, of other queues too.
     private const string LockClaimableSql =
         """
         INSERT INTO moltaro_work_step (id, source, flag)
         (
-            SELECT id, 1, 1
-            FROM moltaro_work_item FORCE INDEX (moltaro_work_item_held)
-            WHERE queue = @queue AND state = 2 AND lease_until <= UTC_TIMESTAMP(6)
-            ORDER BY lease_until, id
+            SELECT ended.id, 1, 1
+            FROM moltaro_work_item AS ended FORCE INDEX (moltaro_work_item_held)
+            WHERE ended.queue = @queue AND ended.state = 2 AND ended.lease_until <= UTC_TIMESTAMP(6)
+                AND EXISTS (
+                    SELECT /*+ NO_SEMIJOIN() */ 1
+                    FROM moltaro_work_item AS item
+                    WHERE item.id = ended.id AND item.state = 2 AND item.lease_until <= UTC_TIMESTAMP(6)
+                    FOR UPDATE SKIP LOCKED)
+            ORDER BY ended.lease_until, ended.id
             LIMIT @found
-            FOR UPDATE SKIP LOCKED
         )
         UNION ALL
         (
-            SELECT id, 2, 1
-            FROM moltaro_work_item FORCE INDEX (moltaro_work_item_waiting)
-            WHERE queue = @queue AND state = 1 AND due_at <= UTC_TIMESTAMP(6)
-            ORDER BY due_at, id
+            SELECT due.id, 2, 1
+            FROM moltaro_work_item AS due FORCE INDEX (moltaro_work_item_waiting)
+            WHERE due.queue = @queue AND due.state = 1 AND due.due_at <= UTC_TIMESTAMP(6)
+                AND EXISTS (
+                    SELECT /*+ NO_SEMIJOIN() */ 1
+                    FROM moltaro_work_item AS item
+                    WHERE item.id = due.id AND item.state = 1 AND item.due_at <= UTC_TIMESTAMP(6)
+                    FOR UPDATE SKIP LOCKED)
+            ORDER BY due.due_at, due.id
             LIMIT @found
-            FOR UPDATE SKIP LOCKED
         )
         LIMIT @found;
         """;
@@ -609,14 +679,15 @@ public sealed class MySqlWorkStore : IWorkStore
     // Locks the chosen candidates in the order of their position, through the primary key, skipping a row that another
     // transaction locks, and marks each it locked, until it locked the count and one more: LIMIT counts the rows whose
     // locking read found the row, so the update stops reading, and locking, there. Each row is judged by its latest
-    // committed version, so a candidate that another claim took after the choice is left. A derived or LATERAL table
-    // could record what it locked only in a second temporary table, and an UPDATE of several tables takes no LIMIT.
+    // committed version, so a candidate that another claim took after the choice is left; the EXISTS is a dependent
+    // subquery, as in LockClaimableSql. A derived or LATERAL table could record what it locked only in a second
+    // temporary table, and an UPDATE of several tables takes no LIMIT.
     private const string LockChosenSql =
         """
         UPDATE moltaro_work_step AS step
         SET step.flag = 1
         WHERE EXISTS (
-            SELECT 1
+            SELECT /*+ NO_SEMIJOIN() */ 1
             FROM moltaro_work_item AS item
             WHERE item.id = step.id
                 AND CASE step.source
@@ -715,13 +786,32 @@ public sealed class MySqlWorkStore : IWorkStore
             """;
     }
 
+    // Deletes the row of the key of the item that a fenced write recorded, and then the row that names the item, where
+    // condition holds, so that the key is free again. The write locked both rows first; an item without a key has none,
+    // and a write that the fence refused recorded no item, so it deletes nothing.
+    private static string FreeKey(string condition)
+    {
+        return $"""
+            DELETE held_key
+            FROM moltaro_work_active_key AS held_key
+            JOIN moltaro_work_step AS step ON held_key.queue = @queue AND held_key.item_key = @key
+            {condition};
+
+            DELETE held_item
+            FROM moltaro_work_key_item AS held_item
+            JOIN moltaro_work_step AS step ON held_item.queue = @queue AND held_item.item_key = @key AND held_item.item_id = step.id
+            {condition};
+            """;
+    }
+
     // The fenced writes below each end a hold, in one command that EndingHold makes, on the item that the command locked
     // and recorded in the temporary table where it is held with the claim's fence. A completion of a coalescing item: one
     // without a mark is deleted, one with a mark is waiting again at the mark's due time with its attempts at zero (W3).
     // The choice reads the mark of the locked row, as the recorded again_due_at, so a mark that an enqueue committed
-    // while the completion waited for it is applied, and the current holder is never refused for the lock.
-    private const string CompleteCoalescing =
-        """
+    // while the completion waited for it is applied, and the current holder is never refused for the lock. A deleted
+    // item's key is free again.
+    private static readonly string CompleteCoalescing =
+        $"""
         DELETE item
         FROM moltaro_work_item AS item
         JOIN moltaro_work_step AS step ON item.id = step.id
@@ -735,25 +825,30 @@ public sealed class MySqlWorkStore : IWorkStore
             item.lease_until = NULL,
             item.attempts = 0
         WHERE step.at IS NOT NULL;
+
+        {FreeKey("WHERE step.at IS NULL")}
         """;
 
-    // A completed log item is deleted (PQ2).
-    private const string DeleteLog =
-        """
+    // A completed log item is deleted (PQ2), and its key is free again.
+    private static readonly string DeleteLog =
+        $"""
         DELETE item
         FROM moltaro_work_item AS item
         JOIN moltaro_work_step AS step ON item.id = step.id;
+
+        {FreeKey("")}
         """;
 
     // A completed run is finished, kept with its attempts, times and last reason, and gives up its key.
-    private const string FinishRun =
-        """
+    private static readonly string FinishRun =
+        $"""
         UPDATE moltaro_work_item AS item
         JOIN moltaro_work_step AS step ON item.id = step.id
         SET item.state = 3,
-            item.active_key = NULL,
             item.lease_until = NULL,
             item.finished_at = UTC_TIMESTAMP(6);
+
+        {FreeKey("")}
         """;
 
     // A retried item is waiting after the delay, the backoff of its attempt, with its attempts and the reason; a mark to
@@ -773,18 +868,19 @@ public sealed class MySqlWorkStore : IWorkStore
     // enqueue of a dead item would revive it (PQ1): waiting at the mark's due time, with its attempts at zero and the
     // reason kept. A log or run item never has a mark. MySQL assigns the columns of an update of several tables in no
     // promised order, so every assignment reads the record or its own column as it was.
-    private const string GiveUp =
-        """
+    private static readonly string GiveUp =
+        $"""
         UPDATE moltaro_work_item AS item
         JOIN moltaro_work_step AS step ON item.id = step.id
         SET item.state = CASE WHEN step.at IS NULL THEN 4 ELSE 1 END,
-            item.active_key = CASE WHEN @coalescing THEN item.active_key END,
             item.due_at = COALESCE(step.at, item.due_at),
             item.again_due_at = NULL,
             item.lease_until = NULL,
             item.attempts = CASE WHEN step.at IS NULL THEN item.attempts ELSE 0 END,
             item.finished_at = CASE WHEN step.at IS NULL THEN UTC_TIMESTAMP(6) END,
             item.reason = @reason;
+
+        {FreeKey("WHERE NOT @coalescing")}
         """;
 
     // A released item is waiting at once, with the attempt of this claim given back, because the stop, not the item,
@@ -799,75 +895,149 @@ public sealed class MySqlWorkStore : IWorkStore
             item.attempts = item.attempts - 1;
         """;
 
-    // A requeued item is waiting at once, with its attempts at zero and its reason kept (W8). A log or run item takes its
-    // key back: where an active item of the queue has that key, the unique index on queue and active_key refuses the
-    // statement with a duplicate entry, also once an enqueue of the key that the statement waited for has committed, and
-    // the store reports KeyActive. A coalescing item kept its key while dead, so it never conflicts. The update locks the
-    // dead item's row before it waits for the entry of the key, so that a delete skips the item meanwhile; the entry
-    // belongs to another item or to an uncommitted enqueue, whose transaction does not wait for the dead item's row.
-    // Every requeue changes the row's state, so its count of rows is the same whatever UseAffectedRows sets.
-    private const string RequeueSql =
-        """
-        UPDATE moltaro_work_item
-        SET state = 1,
-            due_at = UTC_TIMESTAMP(6),
-            active_key = item_key,
-            attempts = 0,
-            finished_at = NULL
-        WHERE id = @id AND queue = @queue AND state = 4;
-        SELECT ROW_COUNT();
-        """;
+    // A requeued item is waiting at once, with its attempts at zero and its reason kept (W8), in one command. The dead
+    // item's row is locked through the primary key and recorded first, so that a delete skips the item while the requeue
+    // waits for its key. A log or run item with a key then takes its key back where no other item holds it: the key's
+    // row is inserted, or, where it exists, locked by ON DUPLICATE KEY UPDATE as an enqueue locks it, waiting for an
+    // enqueue of the key that has not ended, and left as it is; only where the requeue inserted it is the row that names
+    // the item inserted and the item requeued. A coalescing item kept both rows while dead. A requeue is so the one
+    // operation that locks an item's row before its key's row, and it cannot deadlock for that: a transaction that holds
+    // a key's row never waits for a dead item's row, because no key's row belongs to a dead log or run item and a
+    // coalescing requeue locks no key's row. The last statement returns whether the item was dead, and whether it was
+    // requeued.
+    private static string RequeueSql(string takeKey)
+    {
+        return $"""
+            {Step}
+            INSERT INTO moltaro_work_step (id, item_key)
+            SELECT id, item_key
+            FROM moltaro_work_item
+            WHERE id = @id AND queue = @queue AND state = 4
+            FOR UPDATE;
+            {takeKey}
 
-    // The expired items of one state, locked in the order of finished_at through the index on queue, state and
-    // finished_at, from the range of that state, under its own retention, at most the count, skipping a row that another
-    // transaction locks, such as a requeue or an enqueue that revives a dead item, so that the delete waits for no
-    // transaction and deletes nothing that one may change. Each row is judged by its state and finished_at as they are
-    // then. The entry of a dead coalescing item's key in the index of the active keys, which the delete removes, is
-    // locked as well, skipping the item where another transaction locks it: an enqueue that checked a key for a
-    // duplicate keeps a lock on the entry after it, also of another item, until its transaction ends. An item without a
-    // key has an entry without one, which MySQL finds only among every such entry of the queue, so it is not locked
-    // first: such an entry is locked by another transaction only where it is the first of its queue's entries after the
-    // last key of another queue that an enqueue checked.
-    private static string Expired(string state, string retention)
+            UPDATE moltaro_work_item AS item
+            JOIN moltaro_work_step AS step ON item.id = step.id
+            SET item.state = 1,
+                item.due_at = UTC_TIMESTAMP(6),
+                item.attempts = 0,
+                item.finished_at = NULL
+            WHERE step.flag = 2;
+
+            SELECT COUNT(*), COUNT(flag) FROM moltaro_work_step;
+            """;
+    }
+
+    // The requeue of a coalescing item, which kept its key's row.
+    private static readonly string RequeueCoalescingSql = RequeueSql(
+        """
+
+        UPDATE moltaro_work_step SET flag = 2;
+        """);
+
+    // The requeue of a log or run item, which takes its key back where it has one and no other item holds it.
+    private static readonly string RequeueWithPayloadSql = RequeueSql(
+        $"""
+
+        DO LAST_INSERT_ID(0);
+        INSERT INTO moltaro_work_active_key (queue, item_key)
+        SELECT @queue, item_key
+        FROM moltaro_work_step
+        WHERE item_key IS NOT NULL
+        ON DUPLICATE KEY UPDATE queue = IF(LAST_INSERT_ID({KeyFound}) > 0, moltaro_work_active_key.queue, '');
+
+        UPDATE moltaro_work_step SET flag = 2 WHERE LAST_INSERT_ID() = 0;
+
+        INSERT INTO moltaro_work_key_item (queue, item_key, item_id)
+        SELECT @queue, item_key, id
+        FROM moltaro_work_step
+        WHERE flag = 2 AND item_key IS NOT NULL;
+        """);
+
+    // The expired items of one state, under its own retention, at most the count, in the order of finished_at. They are
+    // read in that order through the index on queue, state and finished_at by a consistent read, which locks no record of
+    // the index, and each row found is locked through the primary key, skipping a row that another transaction locks,
+    // such as a requeue or an enqueue that revives a dead item, and judged by its state and finished_at as they are then;
+    // so the delete waits for no transaction and deletes nothing that one may change, and LIMIT counts the rows locked. A
+    // dead coalescing item keeps the row of its key and the row that names it, which the delete removes too: the key's
+    // row is locked first, through its primary key, skipping the item where another transaction locks it, as an enqueue
+    // that revives the item does before it locks the item's row. The key is recorded with the item. Each EXISTS is a
+    // dependent subquery, as in LockClaimableSql, and MySQL runs the two of a dead item in their order.
+    private static string Expired(string state, string retention, string keyLocked)
     {
         return $"""
             (
-                SELECT item.id, item.finished_at
-                FROM moltaro_work_item AS item FORCE INDEX (moltaro_work_item_ended)
-                WHERE item.queue = @queue AND item.state = {state}
-                    AND item.finished_at <= UTC_TIMESTAMP(6) - INTERVAL {retention} MICROSECOND
-                    AND (
-                        item.active_key IS NULL
-                        OR EXISTS (
-                            SELECT 1
-                            FROM moltaro_work_item AS entry FORCE INDEX (moltaro_work_item_active_key)
-                            WHERE entry.queue = item.queue AND entry.active_key = item.active_key
-                            FOR UPDATE SKIP LOCKED))
-                ORDER BY item.finished_at
+                SELECT ended.id, ended.finished_at, ended.item_key
+                FROM moltaro_work_item AS ended FORCE INDEX (moltaro_work_item_ended)
+                WHERE ended.queue = @queue AND ended.state = {state}
+                    AND ended.finished_at <= UTC_TIMESTAMP(6) - INTERVAL {retention} MICROSECOND{keyLocked}
+                    AND EXISTS (
+                        SELECT /*+ NO_SEMIJOIN() */ 1
+                        FROM moltaro_work_item AS item
+                        WHERE item.id = ended.id AND item.state = {state}
+                            AND item.finished_at <= UTC_TIMESTAMP(6) - INTERVAL {retention} MICROSECOND
+                        FOR UPDATE SKIP LOCKED)
+                ORDER BY ended.finished_at, ended.id
                 LIMIT @count
-                FOR UPDATE SKIP LOCKED
             )
             """;
     }
 
-    // The delete of expired items, in one command (rule 11): the expired items of both states, each up to the count, and
-    // the oldest of them together, at most the count, deleted; the other rows it locked stay locked until its
-    // transaction ends, a moment later. It returns the number deleted, which a delete counts the same whatever
-    // UseAffectedRows sets.
-    private static readonly string DeleteExpiredSql =
-        $"""
-        {Step}
-        INSERT INTO moltaro_work_step (id, at)
-        {Expired("3", "@finished_retention")}
-        UNION ALL
-        {Expired("4", "@dead_retention")};
+    // The lock of the row of a dead coalescing item's key, which Expired takes first.
+    private const string DeadKeyLocked =
+        """
 
-        DELETE item
-        FROM moltaro_work_item AS item
-        JOIN (SELECT id FROM moltaro_work_step ORDER BY at, position LIMIT @count) AS oldest ON item.id = oldest.id;
-
-        SELECT ROW_COUNT();
+                    AND EXISTS (
+                        SELECT /*+ NO_SEMIJOIN() */ 1
+                        FROM moltaro_work_active_key AS dead_key
+                        WHERE dead_key.queue = @queue AND dead_key.item_key = ended.item_key
+                        FOR UPDATE SKIP LOCKED)
         """;
+
+    // The delete of expired items, in one command (rule 11): the expired items of both states, each up to the count; the
+    // oldest of them together, at most the count, marked and deleted, with the rows of their keys where freeKeys deletes
+    // them, key's row first; the other rows it locked stay locked until its transaction ends, a moment later. It returns
+    // the number of items deleted, which a delete counts the same whatever UseAffectedRows sets.
+    private static string DeleteExpiredSql(string deadKeyLocked, string freeKeys)
+    {
+        return $"""
+            {Step}
+            INSERT INTO moltaro_work_step (id, at, item_key)
+            {Expired("3", "@finished_retention", "")}
+            UNION ALL
+            {Expired("4", "@dead_retention", deadKeyLocked)};
+
+            UPDATE moltaro_work_step SET flag = 2 ORDER BY at, position LIMIT @count;
+            {freeKeys}
+
+            DELETE item
+            FROM moltaro_work_item AS item
+            JOIN moltaro_work_step AS step ON item.id = step.id
+            WHERE step.flag = 2;
+
+            SELECT ROW_COUNT();
+            """;
+    }
+
+    // The delete of a coalescing queue: a dead item's key's row and the row that names it go with it. A finished state
+    // exists only for runs.
+    private static readonly string DeleteExpiredCoalescingSql = DeleteExpiredSql(
+        DeadKeyLocked,
+        """
+
+        DELETE dead_key
+        FROM moltaro_work_active_key AS dead_key
+        JOIN moltaro_work_step AS step ON dead_key.queue = @queue AND dead_key.item_key = step.item_key
+        WHERE step.flag = 2;
+
+        DELETE dead_item
+        FROM moltaro_work_key_item AS dead_item
+        JOIN moltaro_work_step AS step ON dead_item.queue = @queue AND dead_item.item_key = step.item_key AND dead_item.item_id = step.id
+        WHERE step.flag = 2;
+        """);
+
+    // The delete of a queue of logs or runs, whose ended items gave up their keys.
+    private static readonly string DeleteExpiredWithPayloadSql = DeleteExpiredSql("", "");
 
     // The next due times of a queue, in one statement, as durations in microseconds from UTC_TIMESTAMP(6), one instant
     // within the statement; negative once the time has passed, and NULL where there is none. The store takes the earlier
@@ -952,57 +1122,52 @@ public sealed class MySqlWorkStore : IWorkStore
     // missing: its comments, whole lines, left out, and the rest cut at each semicolon.
     private static readonly string[] SchemaStatements = SplitSchemaScript();
 
-    // The enqueue, in the caller's transaction, at its isolation. A key's item is found by a read first, so that an
-    // enqueue that coalesces writes through the item's id and locks no gap: an insert that meets the key keeps a
-    // gap lock at the end of the item table's primary key at REPEATABLE READ and SERIALIZABLE, for which every enqueue of
-    // a new item would wait. It neither catches nor retries a database error (W10); MySqlConnector reports a command
-    // that the token cancelled as an OperationCanceledException.
+    // The enqueue, in one command in the caller's transaction, at its isolation, as EnqueueKeyedSql says for an item with
+    // a key: one round trip, which locks the rows of its key and the item's row and no other record. It neither catches
+    // nor retries a database error (W10), and keeps the cancellation rule (Q4) as InOwnTransactionAsync does.
     private static async Task<WorkEnqueueResult> EnqueueInTransactionAsync(
         MySqlConnection connection,
         MySqlTransaction transaction,
         WorkShapeEnum shape,
         bool keyed,
-        Func<MySqlParameter[]> parameters,
+        MySqlParameter[] parameters,
         CancellationToken cancellationToken)
     {
         bool coalescing = shape == WorkShapeEnum.Coalescing;
+        string sql = keyed ? (coalescing ? EnqueueCoalescingSql : EnqueueKeyedWithPayloadSql) : EnqueueWithoutKeySql;
 
-        if (keyed)
+        await using var enqueue = new MySqlCommand(sql, connection, transaction);
+        enqueue.Parameters.AddRange(parameters);
+
+        try
         {
-            await using var find = new MySqlCommand(FindKeySql, connection, transaction);
-            find.Parameters.AddRange(parameters());
-            object? found = await find.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            await using MySqlDataReader reader = await enqueue.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            int? found = null;
 
-            if (found is long id)
+            if (keyed)
             {
-                // The item that the read found, written under the lock of its row; no state where the row no longer has
-                // the key, and the enqueue inserts.
-                await using var write = new MySqlCommand(coalescing ? CoalesceFoundSql : LockFoundSql, connection, transaction);
-                write.Parameters.AddRange(parameters());
-                write.Parameters.Add(new MySqlParameter("@id", MySqlDbType.Int64) { Value = id });
-                object? state = await write.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
-
-                if (state is not null)
+                // The state of the item that the key's row named, before the enqueue; no row for a new key.
+                if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
-                    return new WorkEnqueueResult(FoundStatus(coalescing, Convert.ToInt32(state, CultureInfo.InvariantCulture)), id);
+                    found = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture);
                 }
+
+                await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
             }
+
+            await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+            long id = reader.GetInt64(0);
+
+            return new WorkEnqueueResult(found is null ? WorkEnqueueStatusEnum.Added : FoundStatus(coalescing, found.Value), id);
         }
-
-        await using var insert = new MySqlCommand(coalescing ? InsertCoalescingSql : InsertWithPayloadSql, connection, transaction);
-        insert.Parameters.AddRange(parameters());
-        long inserted = (long)(await insert.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
-
-        if (inserted > 0)
+        catch (MySqlException exception) when (cancellationToken.IsCancellationRequested)
         {
-            return new WorkEnqueueResult(WorkEnqueueStatusEnum.Added, inserted);
+            throw Cancelled(exception, cancellationToken);
         }
-
-        return new WorkEnqueueResult(coalescing ? WorkEnqueueStatusEnum.Coalesced : WorkEnqueueStatusEnum.KeyActive, -inserted);
     }
 
-    // The status of an enqueue into the item of its key that its read found, by the state the item had: a dead
-    // coalescing item was revived, and so added.
+    // The status of an enqueue into the item of its key, by the state the item had: a dead coalescing item was revived,
+    // and so added.
     private static WorkEnqueueStatusEnum FoundStatus(bool coalescing, int state)
     {
         if (!coalescing)
@@ -1016,15 +1181,15 @@ public sealed class MySqlWorkStore : IWorkStore
     // A fenced write that ends a hold, in one command of a transaction of the store's own: true when it changed the item
     // held with the claim's fence, false when there is none and nothing was written.
     //
-    // One lock order holds for every operation that locks both the entry of an item's key in the index of the active
-    // keys and the item's row: the entry first. The insert of an enqueue that meets the key locks the entry and then the
-    // row, and a fenced write locks the entry through that index and the row with it, then deletes the scope row; a
-    // write that locked the row first and changed the entry, as a finish, a give-up of a log or run item and a delete
-    // do, would deadlock with such an enqueue. The enqueue that found its item locks the row alone, and a delete skips
-    // both where another transaction locks either. An item without a key has no entry that an enqueue locks, and is
-    // locked through the primary key. The locking read judges the row by its latest committed version: the fence and the
-    // mark are those that a waiting enqueue left, and a row that is not held with the claim's fence is left unlocked and
-    // unrecorded, so the write and the delete of the scope row change nothing.
+    // One lock order holds for every operation that locks the rows of an item's key and the item's row, but a requeue:
+    // the key's row first, the row that names the item next, the item's row last. An enqueue locks them in that order,
+    // and a fenced write locks them so as well, then deletes the scope row; a write that locked the item's row first and
+    // then deleted the key's rows, as a completion, a finish and a give-up of a log or run item do, would deadlock with
+    // an enqueue of the key. A delete skips an item where another transaction locks its key's row or its row. An item
+    // without a key has no rows of a key, and is locked through the primary key. The locking read judges the rows by
+    // their latest committed version: the fence and the mark are those that a waiting enqueue left, and an item that is
+    // not held with the claim's fence is left unrecorded, so the write and the deletes of the key's rows and the scope
+    // row change nothing.
     private Task<bool> WriteHeldAsync(
         string write,
         WorkClaim claim,
@@ -1049,14 +1214,18 @@ public sealed class MySqlWorkStore : IWorkStore
             cancellationToken);
     }
 
-    // Locks the entry of the held item's key and then its row, through the index of the active keys, where the item is
-    // held with the claim's fence, and records it with its scope and its mark.
+    // Locks the row of the held item's key, the row that names the item and the item's row, each through its primary key,
+    // in that order, which STRAIGHT_JOIN keeps, where the item is held with the claim's fence, and records the item with
+    // its scope and its mark. A held item always has the rows of its key.
     private const string LockHeldThroughKeySql =
         """
         INSERT INTO moltaro_work_step (id, scope, at)
-        SELECT id, scope, again_due_at
-        FROM moltaro_work_item FORCE INDEX (moltaro_work_item_active_key)
-        WHERE queue = @queue AND active_key = @key AND id = @id AND state = 2 AND fence = @fence
+        SELECT item.id, item.scope, item.again_due_at
+        FROM moltaro_work_active_key AS held_key
+        STRAIGHT_JOIN moltaro_work_key_item AS held_item ON held_item.queue = held_key.queue AND held_item.item_key = held_key.item_key
+        STRAIGHT_JOIN moltaro_work_item AS item ON item.id = held_item.item_id
+        WHERE held_key.queue = @queue AND held_key.item_key = @key AND held_item.item_id = @id
+            AND item.state = 2 AND item.fence = @fence
         FOR UPDATE;
         """;
 
@@ -1094,8 +1263,9 @@ public sealed class MySqlWorkStore : IWorkStore
     // transaction runs at READ COMMITTED, which SKIP LOCKED, the consistent reads of the claims and the reads of the
     // latest committed rows rely on; MySqlConnector sets it for the session. A failure of operation propagates, and the
     // dispose of the transaction rolls it back. A token that is already cancelled ends it cancelled before it opens a
-    // connection, as IWorkStore promises for every operation; MySqlConnector reports a command that the token cancelled
-    // as an OperationCanceledException.
+    // connection, as IWorkStore promises for every operation. Once the token is cancelled, a MySqlException is the
+    // caller's cancellation (Q4), as the remarks of the class say, and ends it cancelled; a requeue that committed has
+    // its status already.
     private async Task<T> InOwnTransactionAsync<T>(
         Func<MySqlConnection, MySqlTransaction, Task<T>> operation,
         bool commitWithoutToken,
@@ -1103,16 +1273,29 @@ public sealed class MySqlWorkStore : IWorkStore
     {
         cancellationToken.ThrowIfCancellationRequested();
 
-        await using var connection = (MySqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using MySqlTransaction transaction = await connection
-            .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
-            .ConfigureAwait(false);
+        try
+        {
+            await using var connection = (MySqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            await using MySqlTransaction transaction = await connection
+                .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+                .ConfigureAwait(false);
 
-        T result = await operation(connection, transaction).ConfigureAwait(false);
+            T result = await operation(connection, transaction).ConfigureAwait(false);
 
-        await transaction.CommitAsync(commitWithoutToken ? CancellationToken.None : cancellationToken).ConfigureAwait(false);
+            await transaction.CommitAsync(commitWithoutToken ? CancellationToken.None : cancellationToken).ConfigureAwait(false);
 
-        return result;
+            return result;
+        }
+        catch (MySqlException exception) when (cancellationToken.IsCancellationRequested)
+        {
+            throw Cancelled(exception, cancellationToken);
+        }
+    }
+
+    // The caller's cancellation (Q4), which MySqlConnector reported as its own error, with that error as the inner one.
+    private static OperationCanceledException Cancelled(MySqlException exception, CancellationToken cancellationToken)
+    {
+        return new OperationCanceledException("The operation was cancelled through its token.", exception, cancellationToken);
     }
 
     // Applies the statements of the schema script whose table, or whose version row, is missing, so that a call that

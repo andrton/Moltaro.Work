@@ -213,6 +213,14 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
+        // A heartbeat of no claims sends no statement.
+        if (claims.Count == 0)
+        {
+            return cancellationToken.IsCancellationRequested
+                ? Task.FromCanceled<WorkHeartbeatResult>(cancellationToken)
+                : Task.FromResult(new WorkHeartbeatResult([], []));
+        }
+
         return InOwnTransactionAsync(
             async (connection, transaction) =>
             {
