@@ -40,6 +40,8 @@ An entry is numbered `Q1`, `Q2`, … and keeps its number for good:
 
 ## Open
 
+No question is open.
+
 ## Answered
 
 ### Q1. May the source of a project under MPL-2.0 be read?
