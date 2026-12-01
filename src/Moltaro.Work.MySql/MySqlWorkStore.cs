@@ -25,7 +25,9 @@ namespace Moltaro.Work.MySql;
 /// The transactions of its own operations run at READ COMMITTED, which it sets on each. The caller's transaction of
 /// <see cref="EnqueueAsync"/> may run at any isolation, and at every one an enqueue may fail as a deadlock (1213), or
 /// after waiting out <c>innodb_lock_wait_timeout</c> (1205) for a row that another transaction holds, both as a
-/// <see cref="MySqlException"/>: the caller rolls its transaction back and retries it, as for any write.
+/// <see cref="MySqlException"/>: the caller rolls its transaction back and retries it, as for any write. MySQL can still
+/// commit a transaction after one of its statements failed, and one that commits after its enqueue failed may leave
+/// an item that no write can end and a second active item of its key.
 /// </para>
 /// <para>
 /// Once the token of any of its operations is cancelled, a failure of the driver ends the task cancelled, with the
@@ -480,14 +482,16 @@ public sealed class MySqlWorkStore : IWorkStore
     //   it is 0 before, and an insert into a table without AUTO_INCREMENT leaves it so. The second of two enqueues of a
     //   new key waits for the first one's row, and once that committed it finds the first one's item (W10).
     // - Where the key's row exists, the row that names the key's item is locked, and LAST_INSERT_ID() becomes the
-    //   item's id; the item's row is locked through the primary key and its state returned, the state before the
-    //   enqueue, and a coalescing item is changed as Coalesce says.
+    //   item's id; then the item's row is locked by an update, which sets LAST_INSERT_ID() to ten times the id plus the
+    //   state that the item had, and changes a coalescing item as Coalesce says.
     // - Otherwise the new item is added, which sets LAST_INSERT_ID() to its id, and then the row that names it. A key's
-    //   row without the row that names its item, which only a caller that committed after a failed enqueue leaves, is
-    //   taken as a new key.
+    //   row without the row that names its item, which a caller leaves that commits after its enqueue failed, is taken
+    //   as a new key, so that the key then has two active items, as the remarks of the class say.
     // So an enqueue of a new key only inserts, and updates no row it inserted: an update makes the lock of a row that the
     // caller inserted explicit, and at REPEATABLE READ InnoDB copies an explicit lock as a gap lock when a page splits.
-    // The last statement returns the item's id.
+    // Its one result set comes last, after every statement that can wait for a lock: MySqlConnector cannot end a
+    // command cancelled while a statement waits after a result set. It is ROW_COUNT() of the insert of the row that
+    // names a new item, 1 for a new item and 0 for one found, with LAST_INSERT_ID().
     private static string EnqueueKeyedSql(string write, string insert)
     {
         return $"""
@@ -500,11 +504,9 @@ public sealed class MySqlWorkStore : IWorkStore
             SET item_id = LAST_INSERT_ID(item_id)
             WHERE LAST_INSERT_ID() = {KeyFound} AND queue = @queue AND item_key = @key;
 
-            SELECT state
-            FROM moltaro_work_item
-            WHERE LAST_INSERT_ID() NOT IN (0, {KeyFound}) AND id = LAST_INSERT_ID()
-            FOR UPDATE;
-            {write}
+            UPDATE moltaro_work_item
+            SET fence = IF(LAST_INSERT_ID(id * 10 + state) > 0, fence, 0){write}
+            WHERE LAST_INSERT_ID() NOT IN (0, {KeyFound}) AND id = LAST_INSERT_ID();
 
             {insert}
             FROM DUAL
@@ -515,7 +517,7 @@ public sealed class MySqlWorkStore : IWorkStore
             FROM DUAL
             WHERE ROW_COUNT() = 1;
 
-            SELECT CAST(LAST_INSERT_ID() AS SIGNED);
+            SELECT ROW_COUNT(), CAST(LAST_INSERT_ID() AS SIGNED);
             """;
     }
 
@@ -534,12 +536,11 @@ public sealed class MySqlWorkStore : IWorkStore
         """;
 
     // The enqueue of a coalescing item: an item of the key that waits, is held or is dead takes the enqueue, as Coalesce
-    // says.
+    // says, after the assignment that reads its state.
     private static readonly string EnqueueCoalescingSql = EnqueueKeyedSql(
         $"""
-        UPDATE moltaro_work_item
-        SET {Coalesce}
-        WHERE LAST_INSERT_ID() NOT IN (0, {KeyFound}) AND id = LAST_INSERT_ID();
+        ,
+            {Coalesce}
         """,
         NewCoalescingItem);
 
@@ -547,11 +548,12 @@ public sealed class MySqlWorkStore : IWorkStore
     // caller's transaction ends and unchanged, and the payload dropped (W2).
     private static readonly string EnqueueKeyedWithPayloadSql = EnqueueKeyedSql("", NewItemWithPayload);
 
-    // The enqueue of a log or run item without a key: a new item, which no other item's key meets.
+    // The enqueue of a log or run item without a key: a new item, which no other item's key meets. It returns what
+    // EnqueueKeyedSql returns for a new item.
     private const string EnqueueWithoutKeySql =
         $"""
         {NewItemWithPayload};
-        SELECT CAST(LAST_INSERT_ID() AS SIGNED);
+        SELECT ROW_COUNT(), CAST(LAST_INSERT_ID() AS SIGNED);
         """;
 
     // The candidates of an unscoped claim, locked in one statement: first the held items whose lease ended, by
@@ -1142,23 +1144,16 @@ public sealed class MySqlWorkStore : IWorkStore
         try
         {
             await using MySqlDataReader reader = await enqueue.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-            int? found = null;
+            await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+            long value = reader.GetInt64(1);
 
-            if (keyed)
+            if (reader.GetInt64(0) == 1)
             {
-                // The state of the item that the key's row named, before the enqueue; no row for a new key.
-                if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-                {
-                    found = Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture);
-                }
-
-                await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
+                return new WorkEnqueueResult(WorkEnqueueStatusEnum.Added, value);
             }
 
-            await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-            long id = reader.GetInt64(0);
-
-            return new WorkEnqueueResult(found is null ? WorkEnqueueStatusEnum.Added : FoundStatus(coalescing, found.Value), id);
+            // The item that the key's row named: ten times its id plus the state it had before the enqueue.
+            return new WorkEnqueueResult(FoundStatus(coalescing, (int)(value % 10)), value / 10);
         }
         catch (MySqlException exception) when (cancellationToken.IsCancellationRequested)
         {

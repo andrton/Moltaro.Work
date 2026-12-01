@@ -2176,10 +2176,21 @@ shared case, the scope race among them, which S12R moved from `ScopeRaceTests` i
   it are inserted. MySQL reads `LAST_INSERT_ID()` once for a statement, so a condition on it that
   fails leaves the statement without a read or a lock. So an enqueue of a new key only inserts, and
   one that meets its key locks three records and no gap; the second of two enqueues of one key
-  waits for the first (W10). The MySQL section of `docs/storage.md` states the two residues: a
-  coalescing enqueue at REPEATABLE READ keeps a record lock that a page split can copy as a gap
-  lock, and when two enqueues race for one new key and the first rolls back, the second keeps a gap
-  lock. `Store/ActiveKeyTests` of its project, each case on a database of its own, with a third
+  waits for the first (W10). The command's one result set comes after every statement that can
+  wait for a lock, because MySqlConnector cannot end a command whose token is cancelled while a
+  statement waits after a result set (the review of round 2); the found item's id and its state
+  before the enqueue reach the last `SELECT` as `LAST_INSERT_ID()`, ten times the id plus the state.
+  The MySQL section of `docs/storage.md` states the two residues, a limitation that the coordinator
+  brings to the owner with the pull request: at REPEATABLE READ and SERIALIZABLE, InnoDB may copy a
+  coalescing enqueue's record locks as gap locks when a page of the key tables splits, so that
+  enqueues of new keys next to the locked row wait, and concurrent transactions that add and
+  coalesce many keys may deadlock (1213); and when two enqueues race for one new key and the first
+  rolls back, the second keeps a gap lock, at READ COMMITTED too, which can reach the first keys of
+  the next queue. It also says that a caller that commits after its enqueue failed, against W10, may
+  leave an item that no write can end and a second active item of its key; nothing is built for
+  that. Each conformance class of the MySQL project has a database of its own, whose cases run one
+  after another, so that no other case splits a page next to the locks of a caller's transaction
+  that a case holds open. `Store/ActiveKeyTests` of its project, each case on a database of its own, with a third
   session whose snapshot keeps the deleted rows of a key from purge, holds that a caller that
   enqueued an ended key again keeps no delete of the next queue, no fenced write of the next key and
   no enqueue of a new key next to it waiting, at READ COMMITTED, REPEATABLE READ and SERIALIZABLE;

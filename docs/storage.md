@@ -330,22 +330,29 @@ and, once it committed, leaves its item out with a warning instead of failing wi
   requeue: it locks the dead item's row first, so that a delete skips the item while the requeue
   waits for its key, and it cannot deadlock for that, because no key's row belongs to a dead log or
   run item and a coalescing requeue locks no key's row.
-- **The enqueue.** An enqueue is one round trip in the caller's transaction. An enqueue of a new
-  key only inserts: the key's row, the item, then the row that names it. One that meets its key
-  locks the key's row through `ON DUPLICATE KEY UPDATE`, the row that names its item and the item's
-  row, each record alone, and writes into the item; the second of two enqueues of one key waits for
-  the first and, once that committed, writes into its item (W10). So no claim, heartbeat, delete or
-  fenced write waits for the caller's transaction, and no enqueue of another key does, but for two
-  residues. A coalescing enqueue at REPEATABLE READ or SERIALIZABLE keeps a record lock that a page
-  split can copy as a gap lock, for which an enqueue of a new key into that gap waits. When two
-  enqueues race for one new key and the first rolls back, the second keeps a gap lock until its
-  transaction ends, for which enqueues of new keys of that queue that sort into that gap wait. An
-  enqueue without a key is the insert of the item alone.
+- **The enqueue.** An enqueue is one round trip in the caller's transaction, whose one result set
+  comes after every statement that can wait for a lock, so that MySqlConnector can end it when its
+  token is cancelled. An enqueue of a new key only inserts: the key's row, the item, then the row
+  that names it. One that meets its key locks the key's row through `ON DUPLICATE KEY UPDATE`, the
+  row that names its item and the item's row, each record alone, and writes into the item; the
+  second of two enqueues of one key waits for the first and, once that committed, writes into its
+  item (W10). So no claim, heartbeat or delete waits for the caller's transaction, nor a fenced write
+  of another item; a fenced write of the item that the caller wrote into waits for it, by design.
+  Enqueues of other keys wait for it in two cases. At REPEATABLE READ and SERIALIZABLE, InnoDB may
+  copy the record locks of a coalescing enqueue as gap locks when a page of the key tables splits:
+  enqueues of new keys, of any queue, that sort next to the locked row then wait for the caller's
+  transaction, and concurrent transactions that each add and coalesce many keys may deadlock
+  (1213), which the caller retries as W10 says. When two enqueues race for one new key and the
+  first rolls back, the second keeps a gap lock until its transaction ends, at READ COMMITTED as at
+  REPEATABLE READ, and enqueues of new keys that sort into that gap wait for it, the first keys of
+  the next queue among them. An enqueue without a key is the insert of the item alone.
 - **Errors of an enqueue.** At any isolation an enqueue may fail as a deadlock (1213), or after
   waiting out `innodb_lock_wait_timeout` (1205) for a row that another transaction holds. Both
   errors reach the caller as a `MySqlException`. After a deadlock MySQL has rolled the transaction
   back; after a lock wait timeout it has undone that statement alone, unless
-  `innodb_rollback_on_timeout` is on.
+  `innodb_rollback_on_timeout` is on. So on MySQL a transaction can still commit after a statement
+  failed, and one that commits after its enqueue failed, instead of rolling back as W10 asks, may
+  leave an item that no write can end and a second active item of its key.
 - **Cancellation.** Once the token of any of the store's operations is cancelled, a failure of the
   driver ends the task cancelled, with the driver's exception as its inner one. MySqlConnector
   reports the cancellation of a command it sent as an `OperationCanceledException`, but sometimes
