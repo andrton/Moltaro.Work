@@ -155,7 +155,8 @@ concurrency cases:
 
 Each provider writes the best SQL of its database:
 - the skip-locked claim (`FOR UPDATE SKIP LOCKED`, or `READPAST` in SQL Server);
-- a one-statement claim where the database has `RETURNING` or `OUTPUT`;
+- a claim in one round trip: one statement where the database has `RETURNING`, otherwise one
+  batch or one command;
 - a partial or filtered index where the database has one.
 
 A provider names the isolation its database needs, for example READ COMMITTED SNAPSHOT
