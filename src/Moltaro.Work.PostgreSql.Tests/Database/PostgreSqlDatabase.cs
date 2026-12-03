@@ -142,19 +142,19 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
         return await DataSource.OpenConnectionAsync(cancellationToken);
     }
 
-    // Asks at once, again and again, whether a session of the server waits for a lock of blocker's backend, until one
-    // does: pg_blocking_pids names the backends that hold a lock a session waits for, or are ahead of it in the lock's
+    // Asks at once, again and again, how many sessions of the server wait for a lock of blocker's backend, until count
+    // do: pg_blocking_pids names the backends that hold a lock a session waits for, or are ahead of it in the lock's
     // queue.
-    protected override async Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken cancellationToken)
+    protected override async Task WaitUntilBlockedCoreAsync(int count, DbConnection blocker, CancellationToken cancellationToken)
     {
         int blockerProcessId = ((NpgsqlConnection)blocker).ProcessID;
         await using NpgsqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
         await using var blocked = new NpgsqlCommand(
-            "SELECT EXISTS (SELECT FROM pg_stat_activity WHERE @blocker = ANY (pg_blocking_pids(pid)))",
+            "SELECT COUNT(*) FROM pg_stat_activity WHERE @blocker = ANY (pg_blocking_pids(pid))",
             connection);
         blocked.Parameters.Add(new NpgsqlParameter<int>("blocker", blockerProcessId));
 
-        while (!(bool)(await blocked.ExecuteScalarAsync(cancellationToken))!)
+        while ((long)(await blocked.ExecuteScalarAsync(cancellationToken))! < count)
         {
         }
     }

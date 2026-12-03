@@ -620,13 +620,15 @@ tested in `Moltaro.Work.Tests`; "conformance" is the suite on each real database
 - **Databases.** A provider's test project needs its database and fails, never skips,
   without it. It reads a connection string from `MOLTARO_WORK_POSTGRESQL`,
   `MOLTARO_WORK_SQLSERVER` or `MOLTARO_WORK_MYSQL`, to a server where it may create
-  databases; each run creates a database of its own, applies the provider's schema script
-  and drops it at the end. Every test uses a queue of its own name, so tests share the
-  database. A test moves the database's clock for its queue, never waits for it: the
-  provider's test project shifts every time of the queue's items back through one statement
-  of its own. Locally the databases run in containers of the images CI uses; no connection
-  string is written into the repository except as PQ5 decides. The `windows` job of CI runs
-  only the test projects that need no database.
+  databases: the suite of PostgreSQL and of SQL Server has one database per run, which every
+  test shares, and MySQL's one database per test class, whose cases run one after another
+  (S15); each is created with the provider's schema script and dropped at the end. Every test
+  uses a queue of its own name, so tests share the database. A test moves the database's
+  clock for its queue, never waits for it: the provider's test project shifts every time of
+  the queue's items back through one statement of its own. Locally the databases run in
+  containers of the images CI uses; no connection string is written into the repository
+  except as PQ5 decides. The `windows` job of CI runs only the test projects that need no
+  database.
 - **Samples.** `Moltaro.Work.Samples` runs every sample in order with `dotnet run` and ends.
   From S2 the samples use PostgreSQL through `MOLTARO_WORK_POSTGRESQL`; started without it,
   the program says which variable to set and runs only the samples that need no database. A

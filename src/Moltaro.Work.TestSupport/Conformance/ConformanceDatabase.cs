@@ -2,10 +2,11 @@ using System.Data.Common;
 
 namespace Moltaro.Work.TestSupport.Conformance;
 
-// The real database of one run of a provider's conformance suite, derived once by each provider's test project. The run
-// creates the database, applies the provider's schema script and drops the database at the end. The tests share it,
-// each with queues of its own name, so that no test sees the items of another. It also holds the steps that the cases of
-// several areas share.
+// The real database of a provider's conformance suite, derived once by each provider's test project: the suite of
+// PostgreSQL and of SQL Server has one database per run, which every test shares, and MySQL's one database per test
+// class, whose cases run one after another. The database is created, given the provider's schema script and dropped at
+// the end. Its tests share it, each with queues of its own name, so that no test sees the items of another. It also
+// holds the steps that the cases of several areas share.
 public abstract class ConformanceDatabase : IAsyncDisposable
 {
     // The lease of every claim of the suite, long enough that no lease ends while a test runs unless the test moves the
@@ -17,35 +18,40 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     // a lock.
     public static readonly TimeSpan Deadline = TimeSpan.FromSeconds(30);
 
-    // A new store of the provider over the run's database, as another process would create it.
+    // A new store of the provider over the database, as another process would create it.
     public abstract IWorkStore CreateStore();
 
     // A new store as CreateStore makes one, over a data source of its own whose commands, and no other store's, add to
-    // statements. The run disposes the data source.
+    // statements. The data source is disposed with the database.
     public abstract IWorkStore CreateStore(StatementCount statements);
 
     // A new store of the provider over a data source of a server that cannot be reached: every operation fails with the
-    // driver's DbException, as when the database is down. The run disposes the data source.
+    // driver's DbException, as when the database is down. The data source is disposed with the database.
     public abstract IWorkStore CreateUnreachableStore();
 
-    // A database of its own on the run's server, created empty, without the schema, for a case of the area Schema or one
-    // whose many items would burden the run's database. The case disposes it, which drops it.
+    // A database of its own on the same server, created empty, without the schema, for a case of the area Schema or one
+    // whose many items would burden the database. The case disposes it, which drops it.
     public abstract Task<ConformanceDatabase> CreateEmptyDatabaseAsync(CancellationToken cancellationToken);
 
     // Drops the database.
     public abstract ValueTask DisposeAsync();
 
-    // An open connection to the run's database, for a transaction of the caller. The caller disposes it.
+    // An open connection to the database, for a transaction of the caller. The caller disposes it.
     public abstract Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken);
 
-    // Completes once a session waits for a lock that the transaction of blocker holds, so that a case knows that an
-    // operation it started has reached that lock before the case goes on, at most Deadline after its call.
-    public async Task WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken)
+    // Completes once a session waits for a lock that the transaction of blocker holds, as the overload below.
+    public Task WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(Deadline);
+        return WaitUntilBlockedAsync(1, blocker, cancellationToken);
+    }
 
-        await WaitUntilBlockedCoreAsync(blocker, deadline.Token);
+    // Completes once count sessions wait for a lock that the transaction of blocker holds, so that a case knows that the
+    // operations it started have reached that lock before the case goes on, at most Deadline after its call.
+    public async Task WaitUntilBlockedAsync(int count, DbConnection blocker, CancellationToken cancellationToken)
+    {
+        using CancellationTokenSource deadline = StartDeadline(cancellationToken);
+
+        await WaitUntilBlockedCoreAsync(count, blocker, deadline.Token);
     }
 
     // Moves the database's clock forward for one queue, so that a test never waits for a due time, a lease end or a
@@ -62,7 +68,13 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     // The case disposes it.
     public static CancellationTokenSource StartDeadline()
     {
-        var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+        return StartDeadline(TestContext.Current.CancellationToken);
+    }
+
+    // As above, cancelled by cancellationToken instead of the case's token: the one place that applies Deadline.
+    public static CancellationTokenSource StartDeadline(CancellationToken cancellationToken)
+    {
+        var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(Deadline);
 
         return deadline;
@@ -180,6 +192,6 @@ public abstract class ConformanceDatabase : IAsyncDisposable
         };
     }
 
-    // The provider's part of WaitUntilBlockedAsync: it observes the wait and never sleeps, and the token bounds it.
-    protected abstract Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken cancellationToken);
+    // The provider's part of WaitUntilBlockedAsync: it observes the waits and never sleeps, and the token bounds it.
+    protected abstract Task WaitUntilBlockedCoreAsync(int count, DbConnection blocker, CancellationToken cancellationToken);
 }

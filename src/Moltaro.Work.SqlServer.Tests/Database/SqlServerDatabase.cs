@@ -172,15 +172,14 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         DbConnection? except,
         CancellationToken cancellationToken)
     {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(Deadline);
+        using CancellationTokenSource deadline = StartDeadline(cancellationToken);
 
         await WaitForBlockedRequestsAsync(count, blockers, except, deadline.Token);
     }
 
-    protected override Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken cancellationToken)
+    protected override Task WaitUntilBlockedCoreAsync(int count, DbConnection blocker, CancellationToken cancellationToken)
     {
-        return WaitForBlockedRequestsAsync(1, [blocker], except: null, cancellationToken);
+        return WaitForBlockedRequestsAsync(count, [blocker], except: null, cancellationToken);
     }
 
     // Asks at once, again and again, how many requests of the server wait for a lock of one of the blockers' sessions,

@@ -24,20 +24,21 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
 
     private readonly string _name = "moltaro_work_test_" + Guid.NewGuid().ToString("N");
 
-    // The connection string of the server, to create and drop the database; null until the run has created it.
+    // The connection string of the server, to create and drop the database; null until the database is created.
     private string? _serverConnectionString;
 
     // The connection string of the database, password included, which the data source no longer shows; null until the
-    // run has created it.
+    // database is created.
     private string? _connectionString;
 
     private MySqlDataSource? _dataSource;
 
-    // Guards _storeDataSources, _statements and _listener, which the cases of the run reach at once.
+    // Guards _storeDataSources, _statements and _listener, which several threads reach at once: the listener hears the
+    // commands of every connection of the process.
     private readonly Lock _storeLock = new();
 
     // The data sources of the stores made for one case, which count their statements or reach no server, disposed with
-    // the run.
+    // the database.
     private readonly List<MySqlDataSource> _storeDataSources = [];
 
     // The count of each counting store, by the server's id of each connection that its data source opened: the
@@ -45,15 +46,15 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
     private readonly Dictionary<long, StatementCount> _statements = [];
 
     // Listens to MySqlConnector's ActivitySource, which traces each command, without creating an activity; made with the
-    // first counting store and disposed with the run.
+    // first counting store and disposed with the database.
     private ActivityListener? _listener;
 
     private MySqlDataSource DataSource =>
-        _dataSource ?? throw new InvalidOperationException("The database of the run has not been created.");
+        _dataSource ?? throw new InvalidOperationException("The database has not been created.");
 
     // The connection string of the database, for a test that needs a data source of its own.
     public string ConnectionString =>
-        _connectionString ?? throw new InvalidOperationException("The database of the run has not been created.");
+        _connectionString ?? throw new InvalidOperationException("The database has not been created.");
 
     public async ValueTask InitializeAsync()
     {
@@ -61,7 +62,7 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
         await CreateAsync(cancellationToken);
 
         // MySQL commits every CREATE TABLE at once, so a transaction would not keep a failure from leaving half of the
-        // schema behind; the database is dropped at the end of the run either way.
+        // schema behind; the database is dropped after the cases of its class either way.
         await using MySqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
         await using var apply = new MySqlCommand(MySqlWorkStore.SchemaScript, connection);
         await apply.ExecuteNonQueryAsync(cancellationToken);
@@ -133,7 +134,7 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
         return new MySqlWorkStore(dataSource);
     }
 
-    // The run's server, but on port 1 of the loopback address, where no server listens: every connection is refused.
+    // The database's server, but on port 1 of the loopback address, where no server listens: every connection is refused.
     public override IWorkStore CreateUnreachableStore()
     {
         var builder = new MySqlConnectionStringBuilder(ConnectionString) { Server = "127.0.0.1", Port = 1 };
@@ -152,30 +153,15 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
         return await DataSource.OpenConnectionAsync(cancellationToken);
     }
 
-    // Completes once count transactions of the server wait for a lock that the transaction of blocker holds, or that a
-    // transaction ahead of them in the lock's queue asks for, at most Deadline after its call: a case of this project
-    // that orders several sessions waits for each of them so.
-    public async Task WaitUntilBlockedAsync(int count, DbConnection blocker, CancellationToken cancellationToken)
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        deadline.CancelAfter(Deadline);
-
-        await WaitForBlockedTransactionsAsync(count, blocker, deadline.Token);
-    }
-
-    protected override Task WaitUntilBlockedCoreAsync(DbConnection blocker, CancellationToken cancellationToken)
-    {
-        return WaitForBlockedTransactionsAsync(1, blocker, cancellationToken);
-    }
-
     // Asks at once, again and again, how many transactions of the server wait for a lock of the blocker's transaction,
-    // until count do. data_lock_waits names the transaction that blocks a wait and the one that waits. The blocker's
-    // thread comes from the lock that its transaction holds on the table: a transaction takes it itself, while a lock on
-    // a row that InnoDB converts from an implicit one, as that of an uncommitted insert, carries the thread of the
-    // transaction that converted it, the waiting one. information_schema.innodb_trx would name each transaction's session
-    // as well, but InnoDB refreshes it only once it was not read for 100 ms, so a query that asks again at once would
-    // read it stale for ever. The views of performance_schema take no lock.
-    private async Task WaitForBlockedTransactionsAsync(int count, DbConnection blocker, CancellationToken cancellationToken)
+    // or for one that a transaction ahead of them in the lock's queue asks for, until count do. data_lock_waits names the
+    // transaction that blocks a wait and the one that waits. The blocker's thread comes from the lock that its
+    // transaction holds on the table: a transaction takes it itself, while a lock on a row that InnoDB converts from an
+    // implicit one, as that of an uncommitted insert, carries the thread of the transaction that converted it, the
+    // waiting one. information_schema.innodb_trx would name each transaction's session as well, but InnoDB refreshes it
+    // only once it was not read for 100 ms, so a query that asks again at once would read it stale for ever. The views
+    // of performance_schema take no lock.
+    protected override async Task WaitUntilBlockedCoreAsync(int count, DbConnection blocker, CancellationToken cancellationToken)
     {
         await using MySqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
         await using var blocked = new MySqlCommand(
