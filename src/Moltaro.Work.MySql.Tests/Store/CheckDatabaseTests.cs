@@ -49,7 +49,7 @@ public sealed class CheckDatabaseTests : IClassFixture<MySqlDatabase>
         Assert.Contains("binlog_format", refused.Message, StringComparison.Ordinal);
     }
 
-    // A data source of the run's database whose sessions log in STATEMENT format.
+    // A data source of the database whose sessions log in STATEMENT format.
     private MySqlDataSource CreateStatementLoggingDataSource()
     {
         var builder = new MySqlDataSourceBuilder(_database.ConnectionString);

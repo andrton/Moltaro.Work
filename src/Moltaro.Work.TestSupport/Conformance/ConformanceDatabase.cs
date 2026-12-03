@@ -71,7 +71,8 @@ public abstract class ConformanceDatabase : IAsyncDisposable
         return StartDeadline(TestContext.Current.CancellationToken);
     }
 
-    // As above, cancelled by cancellationToken instead of the case's token: the one place that applies Deadline.
+    // As above, cancelled by cancellationToken instead of the case's token: the one place that makes a token source of
+    // Deadline.
     public static CancellationTokenSource StartDeadline(CancellationToken cancellationToken)
     {
         var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

@@ -6,7 +6,7 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // The store applies its own schema where it is missing (decision D11 of the concept): it creates the version the store
 // needs, changes nothing where that version is in place, refuses another version, and two calls at once both end with
 // the schema in place; the check of the database refuses a database without it. Each case runs on an empty database of
-// its own, because the run's database has the schema.
+// its own, because the database has the schema.
 public abstract class SchemaConformance
 {
     private readonly ConformanceDatabase _database;

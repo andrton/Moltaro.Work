@@ -33,9 +33,11 @@ concurrently.
 - **Errors.** A failure of the database reaches the caller as the driver's `DbException`, through
   the task. An enqueue neither catches nor retries it: the caller rolls its transaction back and
   retries it, as for any write. A refusal of a requeue is a status, never a unique violation.
-- **Cancellation.** Once the token of an operation is cancelled, a failure of the driver ends the
-  task cancelled, with the driver's exception as its inner one, and a requeue that committed
-  completes with its status, as `IWorkStore` states for every store.
+- **Cancellation.** Once the token of an operation is cancelled, the task ends cancelled, and a
+  requeue that committed completes with its status, as `IWorkStore` states for every store. The
+  SQL Server and MySQL stores also end it cancelled where their driver reports the cancellation as
+  a failure of its own, with the driver's exception as its inner one; their sections name those
+  forms.
 - **Statements.** Every operation in a transaction of the store's own, `ApplySchemaAsync` and
   `CheckDatabaseAsync` aside, sends one command or one batch in it: one round trip, however many
   statements it holds. BEGIN and COMMIT count as none. So a worker sends the same statements on every
@@ -347,9 +349,9 @@ and, once it committed, leaves its item out with a warning instead of failing wi
   errors reach the caller as a `MySqlException`. After a deadlock MySQL has rolled the transaction
   back; after a lock wait timeout it has undone that statement alone, unless
   `innodb_rollback_on_timeout` is on. So on MySQL a transaction can still commit after a statement
-  failed, and one that commits after its enqueue failed, instead of rolling back as "Errors" of the
-  provider contract asks, may leave an item that no write can end and a second active item of its
-  key.
+  failed, and one that commits after its enqueue failed, instead of rolling back as "Errors" of
+  [the provider contract](#the-provider-contract) asks, may leave an item that no write can end and
+  a second active item of its key.
 - **Cancellation.** MySqlConnector reports the cancellation of a command it sent as an
   `OperationCanceledException`, but sometimes as a `MySqlException`: of error 1317 (query
   interrupted), of error 1105 when the cancellation interrupted an update of several tables, or of
