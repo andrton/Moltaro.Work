@@ -326,6 +326,26 @@ here for the owner, with the sprint and the reason.
   the library works in the isolation of the transaction that calls it and runs its own at READ
   COMMITTED. The breaker of S14 found it; the owner approved it with S14 on 1 December 2026 and its
   wording as a description, not a requirement, on the same day.
+- **S15A, MySQL's schema script applied as it is.** MySQL's version-1 script creates each table with
+  `CREATE TABLE IF NOT EXISTS` and writes its version row last, after the last table, so that the row proves the tables
+  exist and the script, applied again after a run that failed halfway, completes them; `MySqlWorkStore.ApplySchemaAsync` runs it as it
+  is, and its parser of the script goes. The schema and its version do not change. The owner decided it on 1 December
+  2026, after the architect's review of Stage 4 found that the parser, about 60 lines, cuts at every `;`, so that a later
+  version with a `;` in a comment or a literal would break it. S15A makes it.
+- **S15A, the errors of an enqueue.** The remarks of `IWorkStore.EnqueueAsync`, W10 and "Errors" of `docs/storage.md`
+  say in the same words: "A database error that ends the enqueue reaches the caller through the task, as the driver's
+  `DbException`, and the transaction is as its database leaves it: rolled back, aborted, or with that statement alone
+  undone. The provider retries neither that statement nor the transaction. Inside its statement it may handle one error
+  itself: the duplicate key that a concurrent enqueue of the same key causes once that enqueue committed, which it takes
+  as an enqueue into that item. Each provider documents which errors its enqueue can raise at which isolation." They
+  said that a provider neither catches nor retries a database error, which SQL Server's batch, approved with S14, does
+  not keep: it takes the duplicate key (2601) of a concurrent enqueue of its key that committed as an enqueue into that
+  item. The owner decided it on 1 December 2026, after the architect's review of Stage 4. S15A makes it.
+- **S15A, at most 1,000 claims.** The `count` of `IWorkStore.ClaimAsync` is at most 1,000, and so is the number of the
+  `claims` of `HeartbeatAsync`: the most lanes of a worker (`WorkWorkerOptions.Lanes`), which the core keeps already.
+  Their parameters and the provider contract of `docs/storage.md` say so. SQL Server's heartbeat relies on it: one
+  `VALUES` takes at most 1,000 rows, and its batch then sends 2,002 of SQL Server's 2,100 parameters. The owner decided
+  it on 1 December 2026, after the architect's review of Stage 4. S15A makes it.
 
 ## Open questions
 
@@ -2362,6 +2382,141 @@ MySQL's claim and fenced writes · **Needs:** S15.
   `IWorkStore` and `docs/storage.md`; a probe of PostgreSQL's cancellations. Each changes behavior or the contract's
   text, and goes where the coordinator or the owner decides.
 
+### S15A · MySQL's joins to the tables of scopes and keys, its schema script run as it is, and a probe of PostgreSQL's cancellations
+
+**Track:** full · **Branch:** `epic-1/sprint-15a-joins-and-schema-script` · **Implementer:** Opus 5.5, `xhigh`,
+because the fix of the joins changes the deletes of MySQL's fenced writes and of its retention, in the zone of claiming,
+leases and fencing, and a failed probe changes the cancellation of every operation of PostgreSQL's store ·
+**Needs:** S15R.
+
+- **Goal.** The owner's sprint of 1 December 2026, after the architect's review of Stage 4. No write of MySQL's store
+  that joins its temporary table reads, or waits for, a lock of another item's key or scope, whatever the temporary
+  table's estimate. MySQL's schema script is applied as it is, and `ApplySchemaAsync` ends cancelled once its token is.
+  The provider contract states the errors of an enqueue as every store keeps them, and the bound of 1,000 claims. A
+  breaker probes PostgreSQL's cancellations, and S15A fixes what it finds.
+- **Contract, public,** in the contract commit, each listed under [Changes of the contract](#changes-of-the-contract):
+  - MySQL's version-1 script creates each table with `CREATE TABLE IF NOT EXISTS` and writes its version row last,
+    after the last table. Its head comment, the remarks of `MySqlWorkStore.SchemaScript` and `ApplySchemaAsync`, and the
+    MySQL section of `docs/storage.md` say that the script applied again completes what a run that failed halfway left,
+    and that the version row proves the tables. The schema and its version do not change.
+  - The errors of an enqueue, in the same words in the remarks of `IWorkStore.EnqueueAsync`, in W10 and in "Errors" of
+    `docs/storage.md`: "A database error that ends the enqueue reaches the caller through the task, as the driver's
+    `DbException`, and the transaction is as its database leaves it: rolled back, aborted, or with that statement alone
+    undone. The provider retries neither that statement nor the transaction. Inside its statement it may handle one
+    error itself: the duplicate key that a concurrent enqueue of the same key causes once that enqueue committed, which
+    it takes as an enqueue into that item. Each provider documents which errors its enqueue can raise at which
+    isolation." "Errors" keeps its sentence that the caller rolls back and retries its transaction, and the one on a
+    requeue.
+  - At most 1,000: the parameter `count` of `IWorkStore.ClaimAsync` reads "The most items to claim; at least 1 and at
+    most 1,000, the most lanes of a worker.", the parameter `claims` of `HeartbeatAsync` "The claims whose leases are
+    renewed: each claim once, and at most 1,000, the most lanes of a worker; the core never passes one twice.", and the
+    provider contract of `docs/storage.md` gains the bullet "**Bounds.** A claim is asked for 1 to 1,000 items and a
+    heartbeat gets at most 1,000 claims, as many as a worker has lanes (`WorkWorkerOptions.Lanes`); a provider may rely
+    on it."
+
+  These are the owner's decisions of 1 December 2026, after the architect's review of Stage 4. A probe that fails adds
+  the sentences its fix needs, listed in the same way.
+- **The joins to the tables of scopes and keys.** S15R named the order of every write that joins `moltaro_work_step`
+  to `moltaro_work_item`; the deletes that join it to the other tables were left out as a defect. They are the delete of
+  the scope row that ends a hold (`EndingHold`) and the two deletes of a dead coalescing item's key rows in the delete of
+  expired items (`DeleteExpiredCoalescingSql`).
+  - **What the planner found.** The `EXPLAIN`s of 1 December 2026 on MySQL 8.4 found these deletes driven from the scope
+    or key table, by `ref` on the queue, when the queue has about one row there besides the item's own and the
+    temporary table's estimate is stale. The estimate stays near the most rows the table held, and a connection that the
+    pool does not reset (`ConnectionReset` off, which the store supports) keeps it from an earlier operation. An estimate
+    left by 300 rows flipped the delete of a dead key over a queue of three keys; one of 3,899 flipped the delete of a
+    scope row over two scope rows.
+  - **What goes wrong.** Such a delete reads, and locks, every row of its queue in that table, and waits for any row that
+    another transaction holds. By hand, a delete of expired items waited for a caller's enqueue of a live key of its
+    queue and failed with 1205 after the lock-wait timeout. `docs/storage.md` says that no delete waits for the caller's
+    transaction.
+  - **The fix.** Each of these deletes reads `moltaro_work_step AS step STRAIGHT_JOIN <table> ON …`, and so do the two
+    deletes of `FreeKey`, which read their key's rows by the whole primary key today, so that every `UPDATE` and `DELETE`
+    that joins the temporary table names it first. The comment of `Step` says so of every table. With it, the same
+    `EXPLAIN`s read the temporary table first and the other table by `eq_ref` or `const` on `PRIMARY`.
+- **The schema script run as it is.** `ApplySchemaAsync` reads the version where the version table has its row: its own
+  version changes nothing, and another is refused as today.
+  - **Otherwise** it runs `SchemaScript` as it is, in one command, as `MySqlDatabase` already applies it, and then reads
+    and checks the version. `IF NOT EXISTS` completes what a call, a script or a migration tool that failed halfway left,
+    so S4A's rule on such a call and D11 stay true.
+  - **Two calls at once.** A table that the other call created meanwhile is no error, and the duplicate of the version
+    row (1062) is the other call's: the call goes on and checks the version.
+  - **Cancellation.** Once its token is cancelled, a `MySqlException` ends the task cancelled, with that exception as its
+    inner one (Q4), as for every other operation of the store. Today `ApplySchemaWhereMissingAsync` runs outside the
+    store's one method for its own transactions, without its catch, so such an exception faults the task.
+  - **What goes.** The parser goes: `SplitSchemaScript`, `SchemaStatements`, the matching of the `CREATE TABLE` names,
+    and what only they need.
+  - **The check.** `CheckDatabaseAsync` checks what it checks today. Because the version row proves the tables, it may
+    read the version alone, if that is simpler.
+  - **Forced edit.** The script's change forces one edit of a test, which changes no assertion.
+    `ApplySchemaTests.A_call_after_one_that_failed_halfway_creates_the_missing_tables` cuts the script before
+    `CREATE TABLE IF NOT EXISTS moltaro_work_item`, and its comment says that the version table exists without its row.
+- **New cases,** in the tests commit, skipped with the shared reason until the implementation commit. The pull request
+  shows that each of the first two fails at S15R's head.
+  - MySQL project, `Store/SessionTests`, beside its case of a pool that does not reset its connection:
+    `A_delete_on_a_connection_that_the_pool_did_not_reset_waits_for_no_lock_of_another_key_of_its_queue`.
+    - A store over a data source with `ConnectionReset` off and `MaximumPoolSize` 1 first claims a batch of 1,000 items
+      of another queue. The case keeps that operation large enough to fail before the fix.
+    - A coalescing queue has two dead items whose dead retention has passed, and a waiting item of a third key.
+    - A caller enqueues that third key again in an open transaction.
+    - The store's delete of expired items deletes the two within `Deadline`.
+  - MySQL project, `Store/SessionTests`:
+    `A_completion_on_a_connection_that_the_pool_did_not_reset_waits_for_no_lock_of_another_scope_of_its_queue`. As
+    above, but over a scoped queue with two held items of two scopes. An open transaction locks the second scope's row,
+    as a claim or a fenced write of that item holds it for a moment. The store completes the first item within
+    `Deadline`.
+  - MySQL project, `Store/ApplySchemaTests`: `An_apply_that_waits_for_another_transaction_ends_cancelled_when_its_token_is_cancelled`.
+    - The call waits for an open transaction that holds the version table, for example by inserting the version row. The
+      case observes that wait in `performance_schema`.
+    - The call's token is cancelled, and its task ends cancelled. Once that transaction rolled back, a new call completes
+      the schema.
+    - MySqlConnector reports a cancellation as its own error in about one case in a hundred (S15's breaker), so this
+      case may pass before the fix. The review holds the catch, and the breaker's burst holds the form.
+  - Shared, area `Claims`: `A_claim_of_1000_items_and_a_heartbeat_of_their_1000_claims_succeed`, the bound that the
+    contract now states.
+    - The queue has 1,001 waiting items. A claim of 1,000 takes 1,000 and reports more claimable, and a heartbeat of the
+      1,000 claims renews them all.
+    - On SQL Server it holds the 2,002 parameters of the heartbeat.
+- **Acceptance.**
+  - Every conformance case passes on PostgreSQL, SQL Server and MySQL in CI, with its exact counts and statements per
+    item. So do the cases of each provider's project, `StaleStatisticsTests` among them. The samples run.
+  - The first two new cases fail at S15R's head and pass at S15A's.
+  - `EXPLAIN` of every changed delete reads the temporary table first, in the planner's setups.
+  - The parser is gone, and the cases of the area Schema, `ApplySchemaTests` and `SchemaScriptTests` pass.
+  - The words of the errors and the bound stand, the same, in each of their places.
+- **Breaker's targets, in order.**
+  1. **The joins and their neighbours.** The breaker uses a connection that the pool did not reset, after operations
+     that leave the temporary table's estimate large: a claim of 1,000, a scoped claim over a backlog, a delete of a
+     large batch, a heartbeat of many claims.
+     - No claim, heartbeat, fenced write, requeue or delete waits for a lock of another item, key or scope of its queue.
+     - It tries queues of one, two and three rows in each table, with the caller at READ COMMITTED and at REPEATABLE
+       READ.
+     - Every write that joins the temporary table reads it first.
+  2. **PostgreSQL's cancellations.** The breaker sends bursts of every operation of `PostgreSqlWorkStore`, cancelled
+     0 to 4 ms after the call, beside concurrent claims, writes and enqueues. Each task ends cancelled, or completes once
+     its work is done, as a requeue that committed does; none faults with an error of the driver.
+     - If a probe fails, S15A keeps Q4 in PostgreSQL's store as SQL Server's and MySQL's stores keep it: in its one
+       method for its own transactions, its enqueue and its `ApplySchemaAsync`.
+     - The fix comes with a case of the suite that states it.
+     - The remarks of `PostgreSqlWorkStore`, "Cancellation" and the PostgreSQL section of `docs/storage.md` name the
+       driver's form.
+  3. **MySQL's `ApplySchemaAsync`.**
+     - After a call or a script that failed halfway, at each of its statements, the next call completes the schema.
+     - Two or three calls at once, and a call beside a migration tool's run of the script, all end with the schema in
+       place, never with an error.
+     - A cancellation 0 to 4 ms after the call ends the task cancelled, never faulted, and the next call completes the
+       schema.
+     - Another version is refused.
+- **To read.** The briefs of S15 and S15R; `docs/storage.md`;
+  [Q4](open-questions.md#q4-a-cancellation-that-the-sql-server-driver-reports-as-its-own-error); S4A's entry
+  "`IWorkStore.ApplySchemaAsync`" under [Changes of the contract](#changes-of-the-contract).
+- **Out of scope.**
+  - The index of scoped queues and the scoped claim's seek, which are S16A's.
+  - The scripts of PostgreSQL and SQL Server.
+  - MySQL's limitations that the owner approved.
+  - The shared case of 100,000 waiting items, which is S16's.
+  - Any change of the core's behavior.
+
 ## Stage 5: measured, explained, released
 
 The planner completes these briefs from what the epic taught; they have no public contract.
@@ -2421,7 +2576,7 @@ architect's list after Stage 4 (the owner, 1 December 2026).
     over 5,000 due items took 30, 74 and 61 ms on PostgreSQL, SQL Server and MySQL, about 0.6 to 1.5 s at 100,000. An
     index alone is not enough: the scoped claim and the look then need a seek per scope, a recursive skip scan on
     PostgreSQL and SQL Server and on MySQL an index that also holds `state`. That is the zone of claiming, for the full
-    track with a breaker, which this light sprint does not carry; where it goes is decided before S16 starts;
+    track with a breaker, which this light sprint does not carry; S16A carries it (the owner, 1 December 2026);
   - statements are counted in the three test frames, by Npgsql's tracing filter, by SqlClient's `DiagnosticListener`
     through the Application Name, and by MySqlConnector's `ActivitySource` through the connection's id, and the
     measurement program cannot reference a test project cleanly;
