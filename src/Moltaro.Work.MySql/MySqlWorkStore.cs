@@ -892,9 +892,11 @@ public sealed class MySqlWorkStore : IWorkStore
     // A requeued item is waiting at once, with its attempts at zero and its reason kept (W8), in one command. The dead
     // item's row is locked through the primary key and recorded first, so that a delete skips the item while the requeue
     // waits for its key. A log or run item with a key then takes its key back where no other item holds it: the key's
-    // row is inserted, or, where it exists, locked by ON DUPLICATE KEY UPDATE as an enqueue locks it, waiting for an
-    // enqueue of the key that has not ended, and left as it is; only where the requeue inserted it is the row that names
-    // the item inserted and the item requeued. A coalescing item kept both rows while dead. A requeue is so the one
+    // row is inserted, or, where it exists, locked by ON DUPLICATE KEY UPDATE as an enqueue locks it, and left as it is.
+    // Either waits as an enqueue of the key would: for an enqueue of the key that has not ended, and, as an insert, for a
+    // gap lock on the key's place, such as the one that the second of two enqueues racing for a new key keeps once the
+    // first rolled back (docs/storage.md). Only where the requeue inserted the key's row is the row that names the item
+    // inserted and the item requeued. A coalescing item kept both rows while dead. A requeue is so the one
     // operation that locks an item's row before its key's row, and it cannot deadlock for that: a transaction that holds
     // a key's row never waits for a dead item's row, because no key's row belongs to a dead log or run item and a
     // coalescing requeue locks no key's row. The last statement returns whether the item was dead, and whether it was

@@ -339,16 +339,18 @@ and, once it committed, leaves its item out with a warning instead of failing wi
 - **The enqueue.** An enqueue is one round trip in the caller's transaction. No claim, heartbeat or
   delete waits for the caller's transaction, nor a fenced write of another item; a fenced write of
   the item that the caller wrote into waits for it, by design, and so does a second enqueue of its
-  key, which, once that transaction committed, enqueues into the same item. Enqueues of other keys
-  wait for it in two cases. At REPEATABLE READ and SERIALIZABLE, InnoDB may copy the record locks
-  of an enqueue that meets its key's rows, or deleted rows of its key not purged yet, as gap locks
-  when a page of the key tables splits: enqueues of new keys, of any queue, that sort next to the
-  locked row then wait for the caller's transaction, and concurrent transactions that each make
-  many such enqueues may deadlock (1213), which the caller retries as "Errors" of
-  [the provider contract](#the-provider-contract) says. When two enqueues race for one new key and
-  the first rolls back, the second keeps a gap lock until its transaction ends, at READ COMMITTED
-  as at REPEATABLE READ, and enqueues of new keys that sort into that gap wait for it, the first
-  keys of the next queue among them. An enqueue without a key is the insert of the item alone.
+  key, which, once that transaction committed, enqueues into the same item. A write of a holder
+  whose lease was reclaimed, of a key that a caller enqueued again, waits for that caller's
+  transaction before it is refused. Enqueues of other keys wait for it in two cases. At REPEATABLE
+  READ and SERIALIZABLE, InnoDB may copy the record locks of an enqueue that meets its key's rows,
+  or deleted rows of its key not purged yet, as gap locks when a page of the key tables splits:
+  enqueues of new keys, of any queue, that sort next to the locked row then wait for the caller's
+  transaction, and concurrent transactions that each make many such enqueues may deadlock (1213),
+  which the caller retries as "Errors" of [the provider contract](#the-provider-contract) says. When
+  two enqueues race for one new key and the first rolls back, the second keeps a gap lock until its
+  transaction ends, at READ COMMITTED as at REPEATABLE READ, and enqueues, and requeues, of keys
+  that sort into that gap wait for it, the first keys of the next queue among them. An enqueue
+  without a key is the insert of the item alone.
 - **`LAST_INSERT_ID()`.** An enqueue leaves the session's `LAST_INSERT_ID()` at a value of the
   store's, so an application that needs the id of its own insert reads it before the enqueue. The
   enqueue carries the item it meets through it, as ten times its id plus its state, which
