@@ -1104,8 +1104,10 @@ public sealed class SqlServerWorkStore : IWorkStore
     }
 
     // Runs the enqueue's batch on the caller's connection, in the caller's transaction, at its isolation, and reports
-    // the item's id and status. It neither catches nor retries a database error (W10), and keeps the cancellation rule
-    // (Q4) as InOwnTransactionAsync does.
+    // the item's id and status. A database error that ends the batch reaches the caller as Microsoft.Data.SqlClient
+    // raises it, and neither the batch nor the transaction is retried; inside the batch only the duplicate key of a
+    // concurrent enqueue of its key is handled, as Upsert says (W10). It keeps the cancellation rule (Q4) as
+    // InOwnTransactionAsync does.
     private static async Task<WorkEnqueueResult> EnqueueInTransactionAsync(
         string sql,
         SqlConnection connection,

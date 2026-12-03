@@ -332,8 +332,8 @@ here for the owner, with the sprint and the reason.
   is, and its parser of the script goes. The schema and its version do not change. The owner decided it on 1 December
   2026, after the architect's review of Stage 4 found that the parser, about 60 lines, cuts at every `;`, so that a later
   version with a `;` in a comment or a literal would break it. S15A makes it.
-- **S15A, the errors of an enqueue.** The remarks of `IWorkStore.EnqueueAsync`, W10 and "Errors" of `docs/storage.md`
-  say in the same words: "A database error that ends the enqueue reaches the caller through the task, as the driver's
+- **S15A, the errors of an enqueue.** The remarks of `IWorkStore.EnqueueAsync` and `WorkTransaction.EnqueueAsync`, W10
+  and "Errors" of `docs/storage.md` say in the same words: "A database error that ends the enqueue reaches the caller through the task, as the driver's
   `DbException`, and the transaction is as its database leaves it: rolled back, aborted, or with that statement alone
   undone. The provider retries neither that statement nor the transaction. Inside its statement it may handle one error
   itself: the duplicate key that a concurrent enqueue of the same key causes once that enqueue committed, which it takes

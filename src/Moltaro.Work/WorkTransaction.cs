@@ -111,13 +111,15 @@ public sealed class WorkTransaction
     /// <c>NpgsqlConnection</c> object, which Npgsql may give the same transaction object.
     /// </para>
     /// <para>
-    /// The provider neither catches nor retries a database error here: the driver's <see cref="DbException"/>, a
-    /// serialization failure or a deadlock for example, is reported by the task, and the transaction is as its
-    /// database leaves it: rolled back, aborted, or with that statement alone undone. Each provider documents which
-    /// errors its enqueue can raise at which isolation. The caller then rolls the transaction back and retries it, as
-    /// for any write, and does not call <see cref="WakeAsync"/>. Because the database may have undone that statement
-    /// alone, once an enqueue's task failed or was cancelled the transaction takes no more enqueues: a commit would
-    /// keep the application's write without its item.
+    /// A database error that ends the enqueue reaches the caller through the task, as the driver's
+    /// <see cref="DbException"/>, and the transaction is as its database leaves it: rolled back, aborted, or with that
+    /// statement alone undone. The provider retries neither that statement nor the transaction. Inside its statement
+    /// it may handle one error itself: the duplicate key that a concurrent enqueue of the same key causes once that
+    /// enqueue committed, which it takes as an enqueue into that item. Each provider documents which errors its enqueue
+    /// can raise at which isolation. The caller then rolls the transaction back and retries it, as for any write, and
+    /// does not call <see cref="WakeAsync"/>. Because the database may have undone that statement alone, once an
+    /// enqueue's task failed or was cancelled the transaction takes no more enqueues: a commit would keep the
+    /// application's write without its item.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentNullException">Thrown by the call: <paramref name="queue"/> is <see langword="null"/>.</exception>

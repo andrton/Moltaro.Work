@@ -1107,8 +1107,9 @@ public sealed class MySqlWorkStore : IWorkStore
     private const string ReadVersionSql = "SELECT version, @@log_bin, @@binlog_format FROM moltaro_work_schema";
 
     // The enqueue, in one command in the caller's transaction, at its isolation, as EnqueueKeyedSql says for an item with
-    // a key: one round trip, which locks the rows of its key and the item's row and no other record. It neither catches
-    // nor retries a database error (W10), and keeps the cancellation rule (Q4) as InOwnTransactionAsync does.
+    // a key: one round trip, which locks the rows of its key and the item's row and no other record. A database error
+    // that ends the command reaches the caller as MySqlConnector raises it, and neither the command nor the transaction
+    // is retried (W10). It keeps the cancellation rule (Q4) as InOwnTransactionAsync does.
     private static async Task<WorkEnqueueResult> EnqueueInTransactionAsync(
         MySqlConnection connection,
         MySqlTransaction transaction,
