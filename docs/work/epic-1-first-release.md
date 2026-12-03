@@ -5,7 +5,7 @@ S1 to S4B, done and approved by the owner with its samples on 29 November 2026; 
 of Stage 2, written with the owner's decisions of that day, reviewed and approved by the
 owner on 29 November 2026; S5 to S7 done, which closes Stage 2; the architect's review of Stage 2
 done on 30 November 2026, and S7R, its refactoring sprint, done; the contract of Stage 3
-written, reviewed and approved by the owner on 30 November 2026; S9, S11 and S12 done, which closes Stage 3; the architect's review of Stage 3 done on 30 November 2026, and S12R, its refactoring sprint, done; the contract of Stage 4 written, reviewed and approved by the owner on 30 November 2026; S14 and S15 done, which closes Stage 4; the architect's review of Stage 4 done on 1 December 2026, and S15R, its refactoring sprint, planned.
+written, reviewed and approved by the owner on 30 November 2026; S9, S11 and S12 done, which closes Stage 3; the architect's review of Stage 3 done on 30 November 2026, and S12R, its refactoring sprint, done; the contract of Stage 4 written, reviewed and approved by the owner on 30 November 2026; S14 and S15 done, which closes Stage 4; the architect's review of Stage 4 done on 1 December 2026, and S15R, its refactoring sprint, done.
 
 ## Standing permission
 
@@ -702,7 +702,7 @@ sprint.
 | S13 | Merged into S12 | — | — |
 | S14 | The SQL Server provider | Full | Done, in three review rounds, with a breaker |
 | S15 | The MySQL provider | Full | Done, in three review rounds, with a breaker |
-| S15R | The architect's list after Stage 4 | Refactoring | Not started |
+| S15R | The architect's list after Stage 4 | Refactoring | Done, in one review round |
 | S15A | MySQL's joins to the tables of scopes and keys, its schema script run as it is, and a probe of PostgreSQL's cancellations | Full | Not started |
 | S16 | The measurements and the explanations | Light | Not started |
 | S16A | The index of scoped queues, only where S16's drain triggers the owner's rule | Full | Not started |
