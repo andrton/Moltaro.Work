@@ -2343,7 +2343,8 @@ MySQL's claim and fenced writes · **Needs:** S15.
      Unchanged: every guarantee and limitation it states, and the words of "Errors" on an enqueue, which are not this
      sprint's.
   4. **MySQL's id limit is exception X4.** [Exceptions to the rules](exceptions.md) records under "In force" the
-     departure from principle 10 that the owner approved with S15's limitations on 1 December 2026: the enqueue carries
+     departure from principle 10 that the owner approved with S15's limitations on 1 December 2026, and confirmed as this
+     exception the same day: the enqueue carries
      the item it meets through `LAST_INSERT_ID()` as ten times its id plus its state, a limit that the code fixes and no
      column, so every enqueue that meets its key fails with 1690 above the id 922,337,203,685,477,580. Why: MySQL has no
      `RETURNING`, and the store passes no value through user variables. Kept small: only an `AUTO_INCREMENT` set that
