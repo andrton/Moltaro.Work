@@ -1,6 +1,5 @@
 using System.Data.Common;
 using Moltaro.Work.MySql.Tests.Database;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Conformance;
 using MySqlConnector;
 
@@ -112,7 +111,7 @@ public sealed class SessionTests : IClassFixture<MySqlDatabase>
     // A caller enqueues a new key in a transaction that stays open, which adds an item and locks its row. The heartbeat
     // of the held item reads that item alone, through the primary key, and so waits for no lock of the caller's item,
     // whatever the estimates of a table so small.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_heartbeat_on_a_connection_that_the_pool_did_not_reset_waits_for_no_lock_of_another_item_of_a_small_table()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -139,7 +138,7 @@ public sealed class SessionTests : IClassFixture<MySqlDatabase>
 
     // As above, over an item table of two items: the held item, and a waiting one, which a caller enqueues again in a
     // transaction that stays open, so that it locks that item's row. The retry of the held item reads it alone.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_retry_on_a_connection_that_the_pool_did_not_reset_waits_for_no_lock_of_another_item_of_a_small_table()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

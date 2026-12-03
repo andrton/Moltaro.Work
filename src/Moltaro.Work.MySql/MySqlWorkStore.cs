@@ -408,11 +408,13 @@ public sealed class MySqlWorkStore : IWorkStore
     // their insert; flag marks a row as the operation decides it, as each statement says.
     //
     // Every UPDATE and DELETE that joins it to another table, the item table, the scope table or a table of the active
-    // keys, names it first, moltaro_work_step STRAIGHT_JOIN <table>, so that it reads, and locks, only the rows that it
-    // names, each through that table's primary key. The optimizer's own order follows its estimate of the temporary
-    // table's rows, which stays near the most rows the table held, also on a connection that the pool did not reset:
-    // with a large estimate it read the scope rows or the key rows of the whole queue first, and waited for any of them
-    // that another transaction locked.
+    // keys, names it first and reads the other table through its primary key, moltaro_work_step STRAIGHT_JOIN <table>
+    // FORCE INDEX (PRIMARY), so that it reads, and locks, only the rows that the temporary table names. The optimizer's
+    // own plan follows its estimates, which a connection that the pool did not reset keeps stale: the temporary table's
+    // stays near the most rows it held. With a large estimate of it and a small one of the other table, it read the scope
+    // rows or the key rows of the whole queue first, or scanned the whole item table, and waited for any row that another
+    // transaction locked. The deletes of FreeKey name their key's rows by the whole primary key, which MySQL may read as
+    // constant rows before the temporary table: only the rows of the item's own key, which the write locked first.
     private const string Step =
         """
         CREATE TEMPORARY TABLE IF NOT EXISTS moltaro_work_step (
@@ -598,7 +600,7 @@ public sealed class MySqlWorkStore : IWorkStore
     {
         return $"""
             UPDATE moltaro_work_step AS step
-            STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
+            STRAIGHT_JOIN moltaro_work_item AS item FORCE INDEX (PRIMARY) ON item.id = step.id
             SET item.state = 2,
                 item.fence = item.fence + 1,
                 item.attempts = item.attempts + 1,
@@ -765,7 +767,7 @@ public sealed class MySqlWorkStore : IWorkStore
                 FOR UPDATE SKIP LOCKED);
 
             UPDATE moltaro_work_step AS step
-            STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
+            STRAIGHT_JOIN moltaro_work_item AS item FORCE INDEX (PRIMARY) ON item.id = step.id
             SET item.lease_until = UTC_TIMESTAMP(6) + INTERVAL @lease MICROSECOND
             WHERE step.flag = 2;
 
@@ -784,12 +786,13 @@ public sealed class MySqlWorkStore : IWorkStore
         return $"""
             DELETE held_key
             FROM moltaro_work_step AS step
-            STRAIGHT_JOIN moltaro_work_active_key AS held_key ON held_key.queue = @queue AND held_key.item_key = @key
+            STRAIGHT_JOIN moltaro_work_active_key AS held_key FORCE INDEX (PRIMARY)
+                ON held_key.queue = @queue AND held_key.item_key = @key
             {condition};
 
             DELETE held_item
             FROM moltaro_work_step AS step
-            STRAIGHT_JOIN moltaro_work_key_item AS held_item
+            STRAIGHT_JOIN moltaro_work_key_item AS held_item FORCE INDEX (PRIMARY)
                 ON held_item.queue = @queue AND held_item.item_key = @key AND held_item.item_id = step.id
             {condition};
             """;
@@ -805,11 +808,11 @@ public sealed class MySqlWorkStore : IWorkStore
         $"""
         DELETE item
         FROM moltaro_work_step AS step
-        STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
+        STRAIGHT_JOIN moltaro_work_item AS item FORCE INDEX (PRIMARY) ON item.id = step.id
         WHERE step.at IS NULL;
 
         UPDATE moltaro_work_step AS step
-        STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
+        STRAIGHT_JOIN moltaro_work_item AS item FORCE INDEX (PRIMARY) ON item.id = step.id
         SET item.state = 1,
             item.due_at = step.at,
             item.again_due_at = NULL,
@@ -825,7 +828,7 @@ public sealed class MySqlWorkStore : IWorkStore
         $"""
         DELETE item
         FROM moltaro_work_step AS step
-        STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id;
+        STRAIGHT_JOIN moltaro_work_item AS item FORCE INDEX (PRIMARY) ON item.id = step.id;
 
         {FreeKey("")}
         """;
@@ -834,7 +837,7 @@ public sealed class MySqlWorkStore : IWorkStore
     private static readonly string FinishRun =
         $"""
         UPDATE moltaro_work_step AS step
-        STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
+        STRAIGHT_JOIN moltaro_work_item AS item FORCE INDEX (PRIMARY) ON item.id = step.id
         SET item.state = 3,
             item.lease_until = NULL,
             item.finished_at = UTC_TIMESTAMP(6);
@@ -847,7 +850,7 @@ public sealed class MySqlWorkStore : IWorkStore
     private const string Retry =
         """
         UPDATE moltaro_work_step AS step
-        STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
+        STRAIGHT_JOIN moltaro_work_item AS item FORCE INDEX (PRIMARY) ON item.id = step.id
         SET item.state = 1,
             item.due_at = UTC_TIMESTAMP(6) + INTERVAL @delay MICROSECOND,
             item.lease_until = NULL,
@@ -862,7 +865,7 @@ public sealed class MySqlWorkStore : IWorkStore
     private static readonly string GiveUp =
         $"""
         UPDATE moltaro_work_step AS step
-        STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
+        STRAIGHT_JOIN moltaro_work_item AS item FORCE INDEX (PRIMARY) ON item.id = step.id
         SET item.state = CASE WHEN step.at IS NULL THEN 4 ELSE 1 END,
             item.due_at = COALESCE(step.at, item.due_at),
             item.again_due_at = NULL,
@@ -879,7 +882,7 @@ public sealed class MySqlWorkStore : IWorkStore
     private const string Release =
         """
         UPDATE moltaro_work_step AS step
-        STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
+        STRAIGHT_JOIN moltaro_work_item AS item FORCE INDEX (PRIMARY) ON item.id = step.id
         SET item.state = 1,
             item.due_at = UTC_TIMESTAMP(6),
             item.lease_until = NULL,
@@ -908,7 +911,7 @@ public sealed class MySqlWorkStore : IWorkStore
             {takeKey}
 
             UPDATE moltaro_work_step AS step
-            STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
+            STRAIGHT_JOIN moltaro_work_item AS item FORCE INDEX (PRIMARY) ON item.id = step.id
             SET item.state = 1,
                 item.due_at = UTC_TIMESTAMP(6),
                 item.attempts = 0,
@@ -1003,7 +1006,7 @@ public sealed class MySqlWorkStore : IWorkStore
 
             DELETE item
             FROM moltaro_work_step AS step
-            STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
+            STRAIGHT_JOIN moltaro_work_item AS item FORCE INDEX (PRIMARY) ON item.id = step.id
             WHERE step.flag = 2;
 
             SELECT ROW_COUNT();
@@ -1018,12 +1021,13 @@ public sealed class MySqlWorkStore : IWorkStore
 
         DELETE dead_key
         FROM moltaro_work_step AS step
-        STRAIGHT_JOIN moltaro_work_active_key AS dead_key ON dead_key.queue = @queue AND dead_key.item_key = step.item_key
+        STRAIGHT_JOIN moltaro_work_active_key AS dead_key FORCE INDEX (PRIMARY)
+            ON dead_key.queue = @queue AND dead_key.item_key = step.item_key
         WHERE step.flag = 2;
 
         DELETE dead_item
         FROM moltaro_work_step AS step
-        STRAIGHT_JOIN moltaro_work_key_item AS dead_item
+        STRAIGHT_JOIN moltaro_work_key_item AS dead_item FORCE INDEX (PRIMARY)
             ON dead_item.queue = @queue AND dead_item.item_key = step.item_key AND dead_item.item_id = step.id
         WHERE step.flag = 2;
         """);
@@ -1231,7 +1235,8 @@ public sealed class MySqlWorkStore : IWorkStore
 
             DELETE hold
             FROM moltaro_work_step AS step
-            STRAIGHT_JOIN moltaro_work_scope AS hold ON hold.queue = @queue AND hold.scope = step.scope AND hold.item_id = step.id;
+            STRAIGHT_JOIN moltaro_work_scope AS hold FORCE INDEX (PRIMARY)
+                ON hold.queue = @queue AND hold.scope = step.scope AND hold.item_id = step.id;
 
             SELECT COUNT(*) FROM moltaro_work_step;
             """;

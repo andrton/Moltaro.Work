@@ -2403,8 +2403,8 @@ leases and fencing, and a failed probe changes the cancellation of every operati
     after the last table. Its head comment, the remarks of `MySqlWorkStore.SchemaScript` and `ApplySchemaAsync`, and the
     MySQL section of `docs/storage.md` say that the script applied again completes what a run that failed halfway left,
     and that the version row proves the tables. The schema and its version do not change.
-  - The errors of an enqueue, in the same words in the remarks of `IWorkStore.EnqueueAsync`, in W10 and in "Errors" of
-    `docs/storage.md`: "A database error that ends the enqueue reaches the caller through the task, as the driver's
+  - The errors of an enqueue, in the same words in the remarks of `IWorkStore.EnqueueAsync` and
+    `WorkTransaction.EnqueueAsync`, in W10 and in "Errors" of `docs/storage.md`: "A database error that ends the enqueue reaches the caller through the task, as the driver's
     `DbException`, and the transaction is as its database leaves it: rolled back, aborted, or with that statement alone
     undone. The provider retries neither that statement nor the transaction. Inside its statement it may handle one
     error itself: the duplicate key that a concurrent enqueue of the same key causes once that enqueue committed, which
