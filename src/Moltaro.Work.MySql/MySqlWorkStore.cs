@@ -18,8 +18,10 @@ namespace Moltaro.Work.MySql;
 /// Its tables are those of <see cref="SchemaScript"/>, of version <see cref="SchemaVersion"/>, in the connection's
 /// database. <see cref="ApplySchemaAsync"/> applies the script where it is missing; an application with a migration
 /// tool of its own applies the script with that tool instead. Either is done before a worker runs. MySQL commits every
-/// <c>CREATE TABLE</c> at once, so a call of <see cref="ApplySchemaAsync"/> that fails halfway leaves tables behind,
-/// and the next call completes them.
+/// <c>CREATE TABLE</c> at once, so a call of <see cref="ApplySchemaAsync"/> or a run of the script that fails halfway
+/// leaves tables behind. The script creates each table only where it is missing and writes its version row last, so the
+/// version row proves the tables: where it is missing, <see cref="ApplySchemaAsync"/> runs the script as it is, which
+/// completes what a call, a script or a migration tool that failed halfway left.
 /// </para>
 /// <para>
 /// The transactions of its own operations run at READ COMMITTED, which it sets on each. The caller's transaction of
@@ -104,8 +106,10 @@ public sealed class MySqlWorkStore : IWorkStore
     /// <remarks>
     /// <see cref="ApplySchemaAsync"/> applies it where it is missing; an application with a migration tool of its own
     /// applies it once with that tool instead, before a worker runs. MySQL commits every <c>CREATE TABLE</c> at once,
-    /// also inside a transaction, so a script that fails halfway leaves the tables it created behind. The assembly
-    /// carries it as an embedded resource, made from the source file <c>Schema/version-1.sql</c> of the provider.
+    /// also inside a transaction, so a script that fails halfway leaves the tables it created behind. It creates each
+    /// table only where it is missing and writes its version row last, after the last table, so the version row proves
+    /// the tables, and the script applied again completes what a run that failed halfway left. The assembly carries it
+    /// as an embedded resource, made from the source file <c>Schema/version-1.sql</c> of the provider.
     /// </remarks>
     public static string SchemaScript { get; } = ReadSchemaScript();
 

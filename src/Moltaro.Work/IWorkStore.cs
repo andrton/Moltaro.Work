@@ -116,9 +116,12 @@ public interface IWorkStore
     /// nothing, and the payload of this enqueue is dropped.
     /// </para>
     /// <para>
-    /// It neither catches nor retries a database error: the driver's <see cref="DbException"/> reaches the caller
-    /// through the task, and the transaction is as its database leaves it: rolled back, aborted, or with that
-    /// statement alone undone. Each provider documents which errors its enqueue can raise at which isolation.
+    /// A database error that ends the enqueue reaches the caller through the task, as the driver's
+    /// <see cref="DbException"/>, and the transaction is as its database leaves it: rolled back, aborted, or with that
+    /// statement alone undone. The provider retries neither that statement nor the transaction. Inside its statement
+    /// it may handle one error itself: the duplicate key that a concurrent enqueue of the same key causes once that
+    /// enqueue committed, which it takes as an enqueue into that item. Each provider documents which errors its enqueue
+    /// can raise at which isolation.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentException">
@@ -137,7 +140,7 @@ public interface IWorkStore
     /// Claims at most <paramref name="count"/> of the queue's claimable items and leases them to the caller.
     /// </summary>
     /// <param name="queue">The queue whose items are claimed.</param>
-    /// <param name="count">The most items to claim; at least 1.</param>
+    /// <param name="count">The most items to claim; at least 1 and at most 1,000, the most lanes of a worker.</param>
     /// <param name="lease">The lease of each claim, counted from the database's now.</param>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
     /// <returns>
@@ -165,7 +168,10 @@ public interface IWorkStore
     /// Renews the leases of claims whose items are held with the claim's fence: each such lease ends at the database's
     /// now plus <paramref name="lease"/>.
     /// </summary>
-    /// <param name="claims">The claims whose leases are renewed: each claim once; the core never passes one twice.</param>
+    /// <param name="claims">
+    /// The claims whose leases are renewed: each claim once, and at most 1,000, the most lanes of a worker; the core
+    /// never passes one twice.
+    /// </param>
     /// <param name="lease">The new lease, counted from the database's now.</param>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
     /// <returns>

@@ -2,19 +2,21 @@
 -- The meaning of every table and column is in docs/storage.md. The tables are created in the connection's database,
 -- its default schema; the store applies this script where it is missing, or the application applies it once, with its
 -- own migration tool.
+-- MySQL commits every CREATE TABLE at once, also inside a transaction, so a run that fails halfway leaves the tables it
+-- created behind. Each table is created only where it is missing, and the version row is written last, after the last
+-- table: so the version row proves the tables, and the script applied again completes what a run that failed halfway
+-- left.
 
-CREATE TABLE moltaro_work_schema (
+CREATE TABLE IF NOT EXISTS moltaro_work_schema (
     version int NOT NULL,
     CONSTRAINT moltaro_work_schema_pk PRIMARY KEY (version)
 ) ENGINE = InnoDB;
-
-INSERT INTO moltaro_work_schema (version) VALUES (1);
 
 -- state: 1 waiting, 2 held, 3 finished, 4 dead.
 -- MySQL has no partial index. The waiting, held and ended indexes begin with queue and then state, so that in the ended
 -- one the finished and the dead items each have a range of their own, under the retention of their state; without a
 -- partial index it is updated on every change of state.
-CREATE TABLE moltaro_work_item (
+CREATE TABLE IF NOT EXISTS moltaro_work_item (
     id           bigint       NOT NULL AUTO_INCREMENT,
     queue        varchar(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     state        tinyint      NOT NULL,
@@ -43,7 +45,7 @@ CREATE TABLE moltaro_work_item (
 -- or is held. Its primary key is the one mechanism of one item per key. It is a table of its own, not a unique index of
 -- the item table, because InnoDB checks a unique secondary index for a duplicate under next-key locks, which also lock
 -- the entry after the key, and a primary key under a lock of the key's own record.
-CREATE TABLE moltaro_work_active_key (
+CREATE TABLE IF NOT EXISTS moltaro_work_active_key (
     queue    varchar(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     item_key varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
     CONSTRAINT moltaro_work_active_key_pk PRIMARY KEY (queue, item_key)
@@ -53,7 +55,7 @@ CREATE TABLE moltaro_work_active_key (
 -- table of its own, inserted after the item, so that an enqueue of a new key updates no row it inserted: an update makes
 -- the lock of such a row explicit, and at REPEATABLE READ InnoDB copies an explicit lock as a gap lock when a page
 -- splits.
-CREATE TABLE moltaro_work_key_item (
+CREATE TABLE IF NOT EXISTS moltaro_work_key_item (
     queue    varchar(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     item_key varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
     item_id  bigint       NOT NULL,
@@ -61,9 +63,12 @@ CREATE TABLE moltaro_work_key_item (
 ) ENGINE = InnoDB;
 
 -- A row exists exactly while an item of its scope is held: its primary key is the scope rule.
-CREATE TABLE moltaro_work_scope (
+CREATE TABLE IF NOT EXISTS moltaro_work_scope (
     queue   varchar(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
     scope   varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NOT NULL,
     item_id bigint       NOT NULL,
     CONSTRAINT moltaro_work_scope_pk PRIMARY KEY (queue, scope)
 ) ENGINE = InnoDB;
+
+-- The version row, written last, so that it proves every table above.
+INSERT INTO moltaro_work_schema (version) VALUES (1);

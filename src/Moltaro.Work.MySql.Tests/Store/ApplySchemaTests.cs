@@ -8,7 +8,7 @@ namespace Moltaro.Work.MySql.Tests.Store;
 // ApplySchemaAsync of MySqlWorkStore. As every operation of the store, a token that is already cancelled gives a
 // cancelled task before anything else; nothing listens on port 1 of the loopback address, so a call that opened a
 // connection would fail. MySQL commits every CREATE TABLE at once, so a call that fails halfway leaves the tables it
-// created behind, and the version row alone does not prove that the others exist: the next call creates the tables that
+// created behind; the script writes its version row last, so the next call, which finds no row, creates the tables that
 // are missing. What the call applies otherwise is stated by the conformance cases of the area Schema.
 public sealed class ApplySchemaTests : IClassFixture<MySqlDatabase>
 {
@@ -32,7 +32,7 @@ public sealed class ApplySchemaTests : IClassFixture<MySqlDatabase>
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => apply);
     }
 
-    // The script ran up to its item table: the version table and its row exist, the item and scope tables do not.
+    // The script ran up to its item table: the version table exists without its row, the item and scope tables do not.
     [Fact]
     public async Task A_call_after_one_that_failed_halfway_creates_the_missing_tables()
     {
@@ -43,7 +43,7 @@ public sealed class ApplySchemaTests : IClassFixture<MySqlDatabase>
         await using (DbConnection connection = await empty.OpenConnectionAsync(cancellationToken))
         {
             await using DbCommand half = connection.CreateCommand();
-            half.CommandText = script[..script.IndexOf("CREATE TABLE moltaro_work_item", StringComparison.Ordinal)];
+            half.CommandText = script[..script.IndexOf("CREATE TABLE IF NOT EXISTS moltaro_work_item", StringComparison.Ordinal)];
             await half.ExecuteNonQueryAsync(cancellationToken);
         }
 

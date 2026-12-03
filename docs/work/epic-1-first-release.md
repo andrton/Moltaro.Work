@@ -541,11 +541,15 @@ owner with this plan. Briefs point to these entries; the contract of Stage 1 car
   backoff. After the stop each outcome is written once; a write that fails
   leaves its item to its lease (rule 6).
 - **W10. Errors of an enqueue.** The upsert runs in the caller's transaction at the caller's
-  isolation. A provider neither catches nor retries a database error there: the driver's
-  `DbException` reaches the caller through the task of `EnqueueAsync`, and the transaction
-  is as its database leaves it: rolled back, aborted, or with that statement alone undone.
-  The caller rolls back and retries its transaction, as for any write. Each provider
-  documents which errors its enqueue can raise at which isolation.
+  isolation. A database error that ends the enqueue reaches the caller through the task, as
+  the driver's `DbException`, and the transaction is as its database leaves it: rolled back,
+  aborted, or with that statement alone undone. The provider retries neither that statement
+  nor the transaction. Inside its statement it may handle one error itself: the duplicate key
+  that a concurrent enqueue of the same key causes once that enqueue committed, which it takes
+  as an enqueue into that item. Each provider documents which errors its enqueue can raise at
+  which isolation. The caller rolls back and retries its transaction, as for any write. The
+  owner's decision of 1 December 2026, after the architect's review of Stage 4, in place of
+  the sentence that a provider neither catches nor retries a database error there.
 - **W11. Signals.** A worker of queue `q` is a member of group `moltaro.work` on the key
   `moltaro.work.q`, and `WakeAsync` after a commit sets that key. A queue name has no `.`,
   so a set never reaches another queue's key as an ancestor.
