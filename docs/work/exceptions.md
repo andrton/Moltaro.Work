@@ -42,6 +42,18 @@ An entry is a table:
 | **Since** | Epic 1, S2 |
 | **Until** | Permanent |
 
+### X4. MySQL's limit of the ids of an enqueue
+
+| | |
+| --- | --- |
+| **Rule** | "A timeout or a limit an application can observe … is an option with a default, validated when the queue or worker is created; it is never a constant in the code, unless a column of the schema fixes it" (principle 10) |
+| **Departure** | `EnqueueKeyedSql` of `src/Moltaro.Work.MySql/MySqlWorkStore.cs` carries the item that an enqueue meets through `LAST_INSERT_ID()` as ten times its id plus its state, a bigint, so the code, and no column, fixes a limit of the id: every enqueue that meets its key fails with error 1690 above the id 922,337,203,685,477,580. The MySQL section of `docs/storage.md` states it |
+| **Why** | MySQL has no `RETURNING`, and the store passes no value through user variables, which MySqlConnector refuses unless the application's connection string sets `AllowUserVariables` |
+| **Kept small by** | Only an `AUTO_INCREMENT` set that high by hand reaches it; new keys and items without a key are still added |
+| **Approved** | By the owner, 1 December 2026, with the limitations of S15, and confirmed as this exception the same day |
+| **Since** | Epic 1, S15 |
+| **Until** | Permanent |
+
 ## Approved, not in force yet
 
 None.
