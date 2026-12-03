@@ -4,14 +4,15 @@ using System.Diagnostics;
 namespace Moltaro.Work.TestSupport.Conformance;
 
 // Claims, leases and fences (rules 1, 4, 5, 6 and 9 of concept section 3): a committed item is claimable, one enqueued
-// with a delay once the database's clock passed it, a claim is exclusive and says whether more is claimable, an enqueue
-// moves a waiting item's due time earlier and marks a held one to run once more, a heartbeat keeps a lease, an ended
-// lease makes the item claimable again as another attempt and is taken first, only the current holder writes, a
-// transaction that locks an item delays its completion but no heartbeat, a completion that waits for such a transaction
-// ends cancelled when its token is cancelled and writes nothing (Q4), and the next claimable time is the earliest
-// due time or an ended lease, never a lease end to come; a look also counts the waiting items and says since when the
-// oldest due one is due. Every operation of the store called with a token that is already cancelled ends cancelled and
-// sends no statement.
+// with a delay once the database's clock passed it, a claim is exclusive and says whether more is claimable, a claim of
+// the most items and a heartbeat of the most claims that the provider contract allows succeed, an enqueue moves a
+// waiting item's due time earlier and marks a held one to run once more, a heartbeat keeps a lease, an ended lease
+// makes the item claimable again as another attempt and is taken first, only the current holder writes, a transaction
+// that locks an item delays its completion but no heartbeat, a completion that waits for such a transaction ends
+// cancelled when its token is cancelled and writes nothing (Q4), and the next claimable time is the earliest due time
+// or an ended lease, never a lease end to come; a look also counts the waiting items and says since when the oldest due
+// one is due. Every operation of the store called with a token that is already cancelled ends cancelled and sends no
+// statement.
 public abstract class ClaimsConformance
 {
     private readonly ConformanceDatabase _database;
@@ -121,6 +122,37 @@ public abstract class ClaimsConformance
 
         Assert.Equal(2, claimed.Claims.Count);
         Assert.True(claimed.MoreClaimable);
+    }
+
+    // The bound that the provider contract states: a claim is asked for at most 1,000 items, and a heartbeat gets at
+    // most 1,000 claims, as many as a worker has lanes. The queue has one item more, so the claim reports more claimable.
+    [Fact]
+    public async Task A_claim_of_1000_items_and_a_heartbeat_of_their_1000_claims_succeed()
+    {
+        const int batch = 1000;
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+
+        await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
+        {
+            await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+            for (int invoice = 1; invoice <= batch + 1; invoice++)
+            {
+                await store.EnqueueAsync(transaction, queue, $"invoice-{invoice}", null, null, null, cancellationToken);
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        WorkClaimResult claimed = await store.ClaimAsync(queue, batch, ConformanceDatabase.Lease, cancellationToken);
+        Assert.Equal(batch, claimed.Claims.Count);
+        Assert.True(claimed.MoreClaimable);
+
+        WorkHeartbeatResult heartbeat = await store.HeartbeatAsync(claimed.Claims, ConformanceDatabase.Lease, cancellationToken);
+        Assert.Equal(batch, heartbeat.Renewed.Count);
+        Assert.Empty(heartbeat.Refused);
     }
 
     [Fact]
