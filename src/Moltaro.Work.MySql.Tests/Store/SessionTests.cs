@@ -1,5 +1,6 @@
 using System.Data.Common;
 using Moltaro.Work.MySql.Tests.Database;
+using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Conformance;
 using MySqlConnector;
 
@@ -51,7 +52,7 @@ public sealed class SessionTests : IClassFixture<MySqlDatabase>
     public async Task A_delete_on_a_connection_that_the_pool_did_not_reset_waits_for_no_lock_of_another_key_of_its_queue()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-        await using MySqlDataSource dataSource = CreateDataSourceWithoutReset();
+        await using MySqlDataSource dataSource = CreateDataSourceWithoutReset(_database);
         var store = new MySqlWorkStore(dataSource);
         IWorkStore enqueuing = _database.CreateStore();
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
@@ -78,7 +79,7 @@ public sealed class SessionTests : IClassFixture<MySqlDatabase>
     public async Task A_completion_on_a_connection_that_the_pool_did_not_reset_waits_for_no_lock_of_another_scope_of_its_queue()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-        await using MySqlDataSource dataSource = CreateDataSourceWithoutReset();
+        await using MySqlDataSource dataSource = CreateDataSourceWithoutReset(_database);
         var store = new MySqlWorkStore(dataSource);
         IWorkStore claiming = _database.CreateStore();
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
@@ -104,6 +105,64 @@ public sealed class SessionTests : IClassFixture<MySqlDatabase>
 
         await holder.RollbackAsync(cancellationToken);
         Assert.True(completed);
+    }
+
+    // On a database of its own, whose item table holds the held item alone, the store's one connection keeps its
+    // temporary table from a heartbeat of claims whose items are gone, and with it an estimate of about a thousand rows.
+    // A caller enqueues a new key in a transaction that stays open, which adds an item and locks its row. The heartbeat
+    // of the held item reads that item alone, through the primary key, and so waits for no lock of the caller's item,
+    // whatever the estimates of a table so small.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task A_heartbeat_on_a_connection_that_the_pool_did_not_reset_waits_for_no_lock_of_another_item_of_a_small_table()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        await using MySqlDatabase own = await CreateOwnDatabaseAsync(cancellationToken);
+        await using MySqlDataSource dataSource = CreateDataSourceWithoutReset(own);
+        var store = new MySqlWorkStore(dataSource);
+        IWorkStore enqueuing = own.CreateStore();
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        await own.EnqueueCommittedAsync(enqueuing, queue, "invoice-1", null, cancellationToken);
+        WorkClaim held = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        await RenewGoneClaimsAsync(store, cancellationToken);
+
+        await using DbConnection calling = await own.OpenConnectionAsync(cancellationToken);
+        await using DbTransaction caller = await calling.BeginTransactionAsync(cancellationToken);
+        await enqueuing.EnqueueAsync(caller, queue, "invoice-2", null, null, null, cancellationToken);
+
+        WorkHeartbeatResult heartbeat = await store
+            .HeartbeatAsync([held], ConformanceDatabase.Lease, cancellationToken)
+            .WaitAsync(ConformanceDatabase.Deadline, cancellationToken);
+
+        await caller.CommitAsync(cancellationToken);
+        Assert.Same(held, Assert.Single(heartbeat.Renewed));
+    }
+
+    // As above, over an item table of two items: the held item, and a waiting one, which a caller enqueues again in a
+    // transaction that stays open, so that it locks that item's row. The retry of the held item reads it alone.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task A_retry_on_a_connection_that_the_pool_did_not_reset_waits_for_no_lock_of_another_item_of_a_small_table()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        await using MySqlDatabase own = await CreateOwnDatabaseAsync(cancellationToken);
+        await using MySqlDataSource dataSource = CreateDataSourceWithoutReset(own);
+        var store = new MySqlWorkStore(dataSource);
+        IWorkStore enqueuing = own.CreateStore();
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        await own.EnqueueCommittedAsync(enqueuing, queue, "invoice-1", null, cancellationToken);
+        WorkClaim held = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+        await own.EnqueueCommittedAsync(enqueuing, queue, "invoice-2", null, cancellationToken);
+        await RenewGoneClaimsAsync(store, cancellationToken);
+
+        await using DbConnection calling = await own.OpenConnectionAsync(cancellationToken);
+        await using DbTransaction caller = await calling.BeginTransactionAsync(cancellationToken);
+        await enqueuing.EnqueueAsync(caller, queue, "invoice-2", null, null, null, cancellationToken);
+
+        bool retried = await store
+            .RetryAsync(held, TimeSpan.FromSeconds(10), "The invoice was locked.", cancellationToken)
+            .WaitAsync(ConformanceDatabase.Deadline, cancellationToken);
+
+        await caller.CommitAsync(cancellationToken);
+        Assert.True(retried);
     }
 
     // Every time is UTC_TIMESTAMP(6), which, unlike NOW(), does not follow the session's time zone. Items are enqueued in
@@ -138,11 +197,33 @@ public sealed class SessionTests : IClassFixture<MySqlDatabase>
 
     // A data source of the database with one connection, which its pool does not reset, so that every operation of a
     // store over it runs on that connection and finds its temporary table as the operation before left it.
-    private MySqlDataSource CreateDataSourceWithoutReset()
+    private static MySqlDataSource CreateDataSourceWithoutReset(MySqlDatabase database)
     {
-        var builder = new MySqlConnectionStringBuilder(_database.ConnectionString) { ConnectionReset = false, MaximumPoolSize = 1 };
+        var builder = new MySqlConnectionStringBuilder(database.ConnectionString) { ConnectionReset = false, MaximumPoolSize = 1 };
 
         return new MySqlDataSource(builder.ConnectionString);
+    }
+
+    // A database of its own on the server, with the schema and no item.
+    private async Task<MySqlDatabase> CreateOwnDatabaseAsync(CancellationToken cancellationToken)
+    {
+        var own = (MySqlDatabase)await _database.CreateEmptyDatabaseAsync(cancellationToken);
+        await own.CreateStore().ApplySchemaAsync(cancellationToken);
+
+        return own;
+    }
+
+    // A heartbeat of the most claims a heartbeat gets, whose items are gone, through store. Its temporary table then held
+    // a thousand rows, which the next operation deletes, and MySQL keeps an estimate of about that many.
+    private static async Task RenewGoneClaimsAsync(IWorkStore store, CancellationToken cancellationToken)
+    {
+        WorkQueue gone = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        WorkClaim[] claims =
+        [
+            .. Enumerable.Range(1, Batch).Select(invoice => new WorkClaim(new WorkItem(gone, 1_000_000 + invoice, $"invoice-{invoice}", null, null, 1), 1)),
+        ];
+
+        Assert.Equal(Batch, (await store.HeartbeatAsync(claims, ConformanceDatabase.Lease, cancellationToken)).Refused.Count);
     }
 
     // Claims a batch of the most items a claim is asked for, of a queue of their own, through store. Its temporary table
