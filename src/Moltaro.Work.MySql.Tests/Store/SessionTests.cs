@@ -1,6 +1,5 @@
 using System.Data.Common;
 using Moltaro.Work.MySql.Tests.Database;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Conformance;
 using MySqlConnector;
 
@@ -48,7 +47,7 @@ public sealed class SessionTests : IClassFixture<MySqlDatabase>
     // an estimate of about a thousand rows. The queue has three keys: two of dead items whose dead retention has passed,
     // and one of a waiting item, which a caller enqueues again in a transaction that stays open, so that it locks that
     // key's rows. The delete removes the two dead items with the rows of their keys, and reads no row of the third key.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_delete_on_a_connection_that_the_pool_did_not_reset_waits_for_no_lock_of_another_key_of_its_queue()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -75,7 +74,7 @@ public sealed class SessionTests : IClassFixture<MySqlDatabase>
     // As above, over a scoped queue with two held items of two scopes. A transaction that stays open locks the second
     // scope's row, as a claim or a fenced write of that item holds it for a moment. The completion of the first item
     // deletes the first scope's row, and reads no row of the second scope.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_completion_on_a_connection_that_the_pool_did_not_reset_waits_for_no_lock_of_another_scope_of_its_queue()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

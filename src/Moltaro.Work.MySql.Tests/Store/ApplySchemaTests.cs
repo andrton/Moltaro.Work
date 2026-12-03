@@ -1,6 +1,5 @@
 using System.Data.Common;
 using Moltaro.Work.MySql.Tests.Database;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Conformance;
 using MySqlConnector;
 
@@ -64,7 +63,7 @@ public sealed class ApplySchemaTests : IClassFixture<MySqlDatabase>
     // migration tool does, so the call's insert of the version row waits for that transaction. The call's token is
     // cancelled once it waits, and its task ends cancelled, whatever MySqlConnector reports of the command it cancelled.
     // Once that transaction rolled back, a new call completes the schema.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_apply_that_waits_for_another_transaction_ends_cancelled_when_its_token_is_cancelled()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

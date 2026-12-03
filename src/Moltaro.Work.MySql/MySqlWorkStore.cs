@@ -127,26 +127,8 @@ public sealed class MySqlWorkStore : IWorkStore
     /// <inheritdoc/>
     public async Task CheckDatabaseAsync(CancellationToken cancellationToken)
     {
-        (bool logBin, string binlogFormat, int? version) = await InOwnTransactionAsync(
-            async (connection, transaction) =>
-            {
-                HashSet<string> tables = await ReadTablesAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
-
-                if (tables.Count < Tables.Length)
-                {
-                    return (LogBin: false, BinlogFormat: "", Version: (int?)null);
-                }
-
-                await using var read = new MySqlCommand(ReadVersionSql, connection, transaction);
-                await using MySqlDataReader reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-
-                if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
-                {
-                    return (LogBin: false, BinlogFormat: "", Version: (int?)null);
-                }
-
-                return (LogBin: reader.GetInt64(1) == 1, BinlogFormat: reader.GetString(2), Version: (int?)reader.GetInt32(0));
-            },
+        (int? version, bool logBin, string binlogFormat) = await InOwnTransactionAsync(
+            (connection, transaction) => ReadVersionAsync(connection, transaction, cancellationToken),
             commitWithoutToken: false,
             cancellationToken).ConfigureAwait(false);
 
@@ -414,16 +396,9 @@ public sealed class MySqlWorkStore : IWorkStore
             cancellationToken);
     }
 
-    // The error of an insert of a primary key that another row holds: of the version row of another call of
-    // ApplySchemaAsync.
+    // The error of an insert of a primary key that another row holds: of the version row that another call of
+    // ApplySchemaAsync, or a migration tool, inserted.
     private const int DuplicateEntry = 1062;
-
-    // The error of a CREATE TABLE of a table that exists: of the tables of another call of ApplySchemaAsync.
-    private const int TableExists = 1050;
-
-    // The tables of the schema, in the order in which the script creates them.
-    private static readonly string[] Tables =
-        ["moltaro_work_schema", "moltaro_work_item", "moltaro_work_active_key", "moltaro_work_key_item", "moltaro_work_scope"];
 
     // The temporary table of the session through which the statements of one operation of the store pass the items it
     // works on to each other: the claim's candidates, the heartbeat's claims, the item a fenced write holds, the dead item
@@ -432,9 +407,12 @@ public sealed class MySqlWorkStore : IWorkStore
     // so each command creates it where it is missing and empties it first. position orders its rows, in the order of
     // their insert; flag marks a row as the operation decides it, as each statement says.
     //
-    // An UPDATE or a DELETE that joins it to the item table names it first, moltaro_work_step STRAIGHT_JOIN
-    // moltaro_work_item, so that it reads, and locks, only the rows of the items it names, each through the primary key.
-    // The optimizer chooses that order by itself today, from its estimates; named, the order no longer depends on them.
+    // Every UPDATE and DELETE that joins it to another table, the item table, the scope table or a table of the active
+    // keys, names it first, moltaro_work_step STRAIGHT_JOIN <table>, so that it reads, and locks, only the rows that it
+    // names, each through that table's primary key. The optimizer's own order follows its estimate of the temporary
+    // table's rows, which stays near the most rows the table held, also on a connection that the pool did not reset:
+    // with a large estimate it read the scope rows or the key rows of the whole queue first, and waited for any of them
+    // that another transaction locked.
     private const string Step =
         """
         CREATE TEMPORARY TABLE IF NOT EXISTS moltaro_work_step (
@@ -805,13 +783,14 @@ public sealed class MySqlWorkStore : IWorkStore
     {
         return $"""
             DELETE held_key
-            FROM moltaro_work_active_key AS held_key
-            JOIN moltaro_work_step AS step ON held_key.queue = @queue AND held_key.item_key = @key
+            FROM moltaro_work_step AS step
+            STRAIGHT_JOIN moltaro_work_active_key AS held_key ON held_key.queue = @queue AND held_key.item_key = @key
             {condition};
 
             DELETE held_item
-            FROM moltaro_work_key_item AS held_item
-            JOIN moltaro_work_step AS step ON held_item.queue = @queue AND held_item.item_key = @key AND held_item.item_id = step.id
+            FROM moltaro_work_step AS step
+            STRAIGHT_JOIN moltaro_work_key_item AS held_item
+                ON held_item.queue = @queue AND held_item.item_key = @key AND held_item.item_id = step.id
             {condition};
             """;
     }
@@ -1038,13 +1017,14 @@ public sealed class MySqlWorkStore : IWorkStore
         """
 
         DELETE dead_key
-        FROM moltaro_work_active_key AS dead_key
-        JOIN moltaro_work_step AS step ON dead_key.queue = @queue AND dead_key.item_key = step.item_key
+        FROM moltaro_work_step AS step
+        STRAIGHT_JOIN moltaro_work_active_key AS dead_key ON dead_key.queue = @queue AND dead_key.item_key = step.item_key
         WHERE step.flag = 2;
 
         DELETE dead_item
-        FROM moltaro_work_key_item AS dead_item
-        JOIN moltaro_work_step AS step ON dead_item.queue = @queue AND dead_item.item_key = step.item_key AND dead_item.item_id = step.id
+        FROM moltaro_work_step AS step
+        STRAIGHT_JOIN moltaro_work_key_item AS dead_item
+            ON dead_item.queue = @queue AND dead_item.item_key = step.item_key AND dead_item.item_id = step.id
         WHERE step.flag = 2;
         """);
 
@@ -1119,20 +1099,12 @@ public sealed class MySqlWorkStore : IWorkStore
             ) AS oldest_due_age
         """;
 
-    // The tables of the schema that the connection's database has.
-    private static readonly string ReadTablesSql =
-        $"""
-        SELECT table_name
-        FROM information_schema.tables
-        WHERE table_schema = DATABASE() AND table_name IN ({string.Join(", ", Tables.Select(table => $"'{table}'"))})
-        """;
+    // Whether the connection's database, its default schema, has the version table.
+    private const string FindVersionTableSql =
+        "SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'moltaro_work_schema'";
 
     // The schema's version, with the settings of binary logging of the session in the same statement.
     private const string ReadVersionSql = "SELECT version, @@log_bin, @@binlog_format FROM moltaro_work_schema";
-
-    // The statements of the schema script, as the store applies them one by one where their table or the version row is
-    // missing: its comments, whole lines, left out, and the rest cut at each semicolon.
-    private static readonly string[] SchemaStatements = SplitSchemaScript();
 
     // The enqueue, in one command in the caller's transaction, at its isolation, as EnqueueKeyedSql says for an item with
     // a key: one round trip, which locks the rows of its key and the item's row and no other record. It neither catches
@@ -1257,8 +1229,8 @@ public sealed class MySqlWorkStore : IWorkStore
             {write}
 
             DELETE hold
-            FROM moltaro_work_scope AS hold
-            JOIN moltaro_work_step AS step ON hold.queue = @queue AND hold.scope = step.scope AND hold.item_id = step.id;
+            FROM moltaro_work_step AS step
+            STRAIGHT_JOIN moltaro_work_scope AS hold ON hold.queue = @queue AND hold.scope = step.scope AND hold.item_id = step.id;
 
             SELECT COUNT(*) FROM moltaro_work_step;
             """;
@@ -1304,72 +1276,68 @@ public sealed class MySqlWorkStore : IWorkStore
         return new OperationCanceledException("The operation was cancelled through its token.", exception, cancellationToken);
     }
 
-    // Applies the statements of the schema script whose table, or whose version row, is missing, so that a call that
-    // failed halfway, whose CREATE TABLE statements MySQL committed one by one, is completed. Two calls at once may both
-    // find a table missing: the CREATE TABLE of the later one waits for the earlier one's and fails as a table that
-    // exists, and the insert of the version row fails as a duplicate entry; each means that the other call applied it,
-    // and the call goes on. No advisory lock is needed.
+    // Reads the schema's version and, where there is none, runs the schema script as it is, in one command, then reads
+    // the version again. The script creates each table only where it is missing and writes the version row last, so the
+    // row proves the tables, and the script completes what a call, a script or a migration tool that failed halfway
+    // left, whose CREATE TABLE statements MySQL committed one by one. Two calls at once may both find no version: a
+    // CREATE TABLE of the later one waits for the earlier one's and then finds the table, and its insert of the version
+    // row fails as a duplicate entry, the row that the other call inserted after every table; the call goes on and reads
+    // it. No advisory lock is needed. It runs outside a transaction, which each CREATE TABLE would commit, and keeps the
+    // cancellation rule (Q4) as InOwnTransactionAsync does.
     private async Task ApplySchemaWhereMissingAsync(CancellationToken cancellationToken)
     {
-        await using var connection = (MySqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-
-        HashSet<string> tables = await ReadTablesAsync(connection, null, cancellationToken).ConfigureAwait(false);
-        int? version = tables.Contains(Tables[0]) ? await ReadVersionAsync(connection, cancellationToken).ConfigureAwait(false) : null;
-
-        if (version is not null)
+        try
         {
+            await using var connection = (MySqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+            (int? version, _, _) = await ReadVersionAsync(connection, null, cancellationToken).ConfigureAwait(false);
+
+            if (version is null)
+            {
+                try
+                {
+                    await using var apply = new MySqlCommand(SchemaScript, connection);
+                    await apply.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                }
+                catch (MySqlException exception) when (exception.Number == DuplicateEntry)
+                {
+                    // The other call's version row.
+                }
+
+                (version, _, _) = await ReadVersionAsync(connection, null, cancellationToken).ConfigureAwait(false);
+            }
+
             CheckSchemaVersion(version);
         }
-
-        foreach (string statement in SchemaStatements)
+        catch (MySqlException exception) when (cancellationToken.IsCancellationRequested)
         {
-            string? table = Tables.FirstOrDefault(name => statement.StartsWith($"CREATE TABLE {name} ", StringComparison.Ordinal));
-            bool missing = table is null ? version is null : !tables.Contains(table);
-
-            if (!missing)
-            {
-                continue;
-            }
-
-            try
-            {
-                await using var apply = new MySqlCommand(statement, connection);
-                await apply.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            }
-            catch (MySqlException exception) when (exception.Number is TableExists or DuplicateEntry)
-            {
-                // The other call's table or version row.
-            }
+            throw Cancelled(exception, cancellationToken);
         }
-
-        CheckSchemaVersion(await ReadVersionAsync(connection, cancellationToken).ConfigureAwait(false));
     }
 
-    // The tables of the schema that the connection's database, its default schema, has.
-    private static async Task<HashSet<string>> ReadTablesAsync(
+    // The schema's version, with the settings of binary logging of the session, or no version where the version table or
+    // its row is missing. The row proves the tables, which the script creates before it.
+    private static async Task<(int? Version, bool LogBin, string BinlogFormat)> ReadVersionAsync(
         MySqlConnection connection,
         MySqlTransaction? transaction,
         CancellationToken cancellationToken)
     {
-        await using var read = new MySqlCommand(ReadTablesSql, connection, transaction);
-        await using MySqlDataReader reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        var tables = new HashSet<string>(StringComparer.Ordinal);
-
-        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        await using (var find = new MySqlCommand(FindVersionTableSql, connection, transaction))
         {
-            tables.Add(reader.GetString(0));
+            if (await find.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is null)
+            {
+                return (null, false, "");
+            }
         }
 
-        return tables;
-    }
+        await using var read = new MySqlCommand(ReadVersionSql, connection, transaction);
+        await using MySqlDataReader reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
 
-    // The schema's version, or null where the table holds no row.
-    private static async Task<int?> ReadVersionAsync(MySqlConnection connection, CancellationToken cancellationToken)
-    {
-        await using var read = new MySqlCommand(ReadVersionSql, connection);
-        object? version = await read.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        {
+            return (null, false, "");
+        }
 
-        return version is null ? null : Convert.ToInt32(version, CultureInfo.InvariantCulture);
+        return (reader.GetInt32(0), reader.GetInt64(1) == 1, reader.GetString(2));
     }
 
     // Refuses a schema that is missing or of another version than the one this store needs, naming both.
@@ -1425,19 +1393,6 @@ public sealed class MySqlWorkStore : IWorkStore
     private static long ToMicroseconds(TimeSpan duration)
     {
         return duration.Ticks / TimeSpan.TicksPerMicrosecond;
-    }
-
-    private static string[] SplitSchemaScript()
-    {
-        IEnumerable<string> lines = SchemaScript
-            .Split('\n')
-            .Where(line => !line.TrimStart().StartsWith("--", StringComparison.Ordinal));
-
-        return string.Join('\n', lines)
-            .Split(';')
-            .Select(statement => statement.Trim())
-            .Where(statement => statement.Length > 0)
-            .ToArray();
     }
 
     private static string ReadSchemaScript()
