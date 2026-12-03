@@ -29,11 +29,13 @@ concurrently.
 - **The fence.** A fenced write — heartbeat, complete, retry, give up, release — applies only to an
   item that is held with the claim's fence: held, and its fence is the one the claim was given.
   Otherwise it writes nothing and reports the refusal: `false`, or the claim among those
-  `HeartbeatAsync` refused. A heartbeat reports a claim whose item another transaction locks in
-  neither list.
+  `HeartbeatAsync` refused.
 - **Errors.** A failure of the database reaches the caller as the driver's `DbException`, through
   the task. An enqueue neither catches nor retries it: the caller rolls its transaction back and
   retries it, as for any write. A refusal of a requeue is a status, never a unique violation.
+- **Cancellation.** Once the token of an operation is cancelled, a failure of the driver ends the
+  task cancelled, with the driver's exception as its inner one, and a requeue that committed
+  completes with its status, as `IWorkStore` states for every store.
 - **Statements.** Every operation in a transaction of the store's own, `ApplySchemaAsync` and
   `CheckDatabaseAsync` aside, sends one command or one batch in it: one round trip, however many
   statements it holds. BEGIN and COMMIT count as none. So a worker sends the same statements on every
@@ -283,12 +285,10 @@ bytes.
   Server has then rolled the transaction back. Inside its batch the enqueue handles the duplicate key
   that a concurrent insert of its key causes, once that insert committed, as an enqueue into that
   item; every other error reaches the caller unchanged.
-- **Cancellation.** Once the token of any of the store's operations is cancelled, a failure of the
-  driver ends the task cancelled, with the driver's exception as its inner one.
-  Microsoft.Data.SqlClient reports the cancellation of a command it sent as a `SqlException` of
-  error number 0 or 3980, with "Operation cancelled by user." among its errors, and of a command not
-  yet sent as an `InvalidOperationException`: that is the caller's cancellation, not a database
-  error.
+- **Cancellation.** Microsoft.Data.SqlClient reports the cancellation of a command it sent as a
+  `SqlException` of error number 0 or 3980, with "Operation cancelled by user." among its errors,
+  and of a command not yet sent as an `InvalidOperationException`: that is the caller's
+  cancellation, not a database error.
 
 The filtered indexes stand for PostgreSQL's partial ones, and the checks are spelled out, because
 T-SQL does not compare two conditions. `datetime2(6)` keeps microseconds, in UTC, and the collation
@@ -320,49 +320,41 @@ and, once it committed, leaves its item out with a warning instead of failing wi
   the right CREATE TEMPORARY TABLES; without it they fail with error 1044.
 - **The active keys.** Two tables stand for the item table's `active_key`. A row of
   `moltaro_work_active_key` exists exactly while an item holds its key, and its primary key on
-  `queue` and `item_key` is the one mechanism of one item per key, because InnoDB checks a unique
-  secondary index for a duplicate under next-key locks, which lock the entry after the key as well,
-  and a primary key under a lock of the key's own record. A row of `moltaro_work_key_item`, with the
-  same primary key, names the item that holds the key; it is a table of its own, inserted after the
-  item, because an update of a row that the caller inserted makes its lock explicit, and at
-  REPEATABLE READ InnoDB copies an explicit lock as a gap lock when a page splits. Every operation
-  locks the key's row first, the row that names the item next and the item's row last, but a
-  requeue: it locks the dead item's row first, so that a delete skips the item while the requeue
-  waits for its key, and it cannot deadlock for that, because no key's row belongs to a dead log or
-  run item and a coalescing requeue locks no key's row.
-- **The enqueue.** An enqueue is one round trip in the caller's transaction, whose one result set
-  comes after every statement that can wait for a lock, so that MySqlConnector can end it when its
-  token is cancelled. An enqueue of a new key only inserts: the key's row, the item, then the row
-  that names it. One that meets its key locks the key's row through `ON DUPLICATE KEY UPDATE`, the
-  row that names its item and the item's row, each record alone, and writes into the item; the
-  second of two enqueues of one key waits for the first and, once that committed, writes into its
-  item (W10). So no claim, heartbeat or delete waits for the caller's transaction, nor a fenced write
-  of another item; a fenced write of the item that the caller wrote into waits for it, by design.
-  Enqueues of other keys wait for it in two cases. At REPEATABLE READ and SERIALIZABLE, InnoDB may
-  copy the record locks of an enqueue that meets its key's rows, or deleted rows of its key not
-  purged yet, as gap locks when a page of the key tables splits: enqueues of new keys, of any queue,
-  that sort next to the locked row then wait for the caller's transaction, and concurrent
-  transactions that each make many such enqueues may deadlock (1213), which the caller retries
-  as W10 says. When two enqueues race for one new key and the
-  first rolls back, the second keeps a gap lock until its transaction ends, at READ COMMITTED as at
-  REPEATABLE READ, and enqueues of new keys that sort into that gap wait for it, the first keys of
-  the next queue among them. An enqueue without a key is the insert of the item alone. The enqueue
-  carries the item it meets as ten times its id plus its state, which overflows above the id
-  922,337,203,685,477,580, reached only by an `AUTO_INCREMENT` set that high by hand: every enqueue
-  that meets its key then fails with 1690, while new keys and items without a key are still added.
+  `queue` and `item_key` is the one mechanism of one item per key. A row of
+  `moltaro_work_key_item`, with the same primary key, names the item that holds the key. The
+  script says why each is a table of its own.
+- **The enqueue.** An enqueue is one round trip in the caller's transaction. No claim, heartbeat or
+  delete waits for the caller's transaction, nor a fenced write of another item; a fenced write of
+  the item that the caller wrote into waits for it, by design, and so does a second enqueue of its
+  key, which, once that transaction committed, enqueues into the same item. Enqueues of other keys
+  wait for it in two cases. At REPEATABLE READ and SERIALIZABLE, InnoDB may copy the record locks
+  of an enqueue that meets its key's rows, or deleted rows of its key not purged yet, as gap locks
+  when a page of the key tables splits: enqueues of new keys, of any queue, that sort next to the
+  locked row then wait for the caller's transaction, and concurrent transactions that each make
+  many such enqueues may deadlock (1213), which the caller retries as "Errors" of
+  [the provider contract](#the-provider-contract) says. When two enqueues race for one new key and
+  the first rolls back, the second keeps a gap lock until its transaction ends, at READ COMMITTED
+  as at REPEATABLE READ, and enqueues of new keys that sort into that gap wait for it, the first
+  keys of the next queue among them. An enqueue without a key is the insert of the item alone.
+- **`LAST_INSERT_ID()`.** An enqueue leaves the session's `LAST_INSERT_ID()` at a value of the
+  store's, so an application that needs the id of its own insert reads it before the enqueue. The
+  enqueue carries the item it meets through it, as ten times its id plus its state, which
+  overflows above the id 922,337,203,685,477,580, reached only by an `AUTO_INCREMENT` set that
+  high by hand: every enqueue that meets its key then fails with 1690, while new keys and items
+  without a key are still added.
 - **Errors of an enqueue.** At any isolation an enqueue may fail as a deadlock (1213), or after
   waiting out `innodb_lock_wait_timeout` (1205) for a row that another transaction holds. Both
   errors reach the caller as a `MySqlException`. After a deadlock MySQL has rolled the transaction
   back; after a lock wait timeout it has undone that statement alone, unless
   `innodb_rollback_on_timeout` is on. So on MySQL a transaction can still commit after a statement
-  failed, and one that commits after its enqueue failed, instead of rolling back as W10 asks, may
-  leave an item that no write can end and a second active item of its key.
-- **Cancellation.** Once the token of any of the store's operations is cancelled, a failure of the
-  driver ends the task cancelled, with the driver's exception as its inner one. MySqlConnector
-  reports the cancellation of a command it sent as an `OperationCanceledException`, but sometimes
-  as a `MySqlException`: of error 1317 (query interrupted), of error 1105 when the cancellation
-  interrupted an update of several tables, or of error -1 when the cancellation itself timed out.
-  That is the caller's cancellation, not a database error.
+  failed, and one that commits after its enqueue failed, instead of rolling back as "Errors" of the
+  provider contract asks, may leave an item that no write can end and a second active item of its
+  key.
+- **Cancellation.** MySqlConnector reports the cancellation of a command it sent as an
+  `OperationCanceledException`, but sometimes as a `MySqlException`: of error 1317 (query
+  interrupted), of error 1105 when the cancellation interrupted an update of several tables, or of
+  error -1 when the cancellation itself timed out. That is the caller's cancellation, not a
+  database error.
 - **A claim in a deadlock.** When a claim that inserted the row of a scope rolls back while two
   other claims of the queue wait for that row, InnoDB keeps their locks on it as gap locks, and one
   of the two fails as a deadlock victim (1213), as a `MySqlException`: its worker reports it

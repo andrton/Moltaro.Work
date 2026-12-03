@@ -478,9 +478,9 @@ public sealed class MySqlWorkStore : IWorkStore
     private const string KeyFound = "18446744073709551615";
 
     // The enqueue of a key, in one command in the caller's transaction, at its isolation. It locks the row of its key
-    // first, the row that names the key's item next and the item's row last, as every operation does that locks them,
-    // and no other record. LAST_INSERT_ID() carries what it found from one statement to the next; MySQL reads it once for
-    // a statement, so a condition on it that fails leaves the statement without a read or a lock:
+    // first, as the store's lock order asks (see WriteHeldAsync), the row that names the key's item next and the item's
+    // row last, and no other record. LAST_INSERT_ID() carries what it found from one statement to the next; MySQL reads
+    // it once for a statement, so a condition on it that fails leaves the statement without a read or a lock:
     // - The key's row is inserted, or, where it exists, locked by ON DUPLICATE KEY UPDATE, which locks that record of the
     //   primary key alone, also where a deleted row of the key is not purged yet, and sets LAST_INSERT_ID() to KeyFound;
     //   it is 0 before, and an insert into a table without AUTO_INCREMENT leaves it so. The second of two enqueues of a
@@ -1182,15 +1182,16 @@ public sealed class MySqlWorkStore : IWorkStore
     // A fenced write that ends a hold, in one command of a transaction of the store's own: true when it changed the item
     // held with the claim's fence, false when there is none and nothing was written.
     //
-    // One lock order holds for every operation that locks the rows of an item's key and the item's row, but a requeue:
-    // the key's row first, the row that names the item next, the item's row last. An enqueue locks them in that order,
-    // and a fenced write locks them so as well, then deletes the scope row; a write that locked the item's row first and
-    // then deleted the key's rows, as a completion, a finish and a give-up of a log or run item do, would deadlock with
-    // an enqueue of the key. A delete skips an item where another transaction locks its key's row or its row. An item
-    // without a key has no rows of a key, and is locked through the primary key. The locking read judges the rows by
-    // their latest committed version: the fence and the mark are those that a waiting enqueue left, and an item that is
-    // not held with the claim's fence is left unrecorded, so the write and the deletes of the key's rows and the scope
-    // row change nothing.
+    // One lock order holds for every operation that locks the row of an item's key and the item's row: the key's row
+    // first, but a requeue locks the dead item's row first, as RequeueSql says. Which of the other rows comes next
+    // differs, as a delete locks the item's row before the row that names it, and does not matter once the key's row is
+    // held. A fenced write locks the key's row, the row that names the item and the item's row, in that order, then
+    // deletes the scope row; a write that locked the item's row first and then deleted the key's rows, as a completion,
+    // a finish and a give-up of a log or run item do, would deadlock with an enqueue of the key. An item without a key
+    // has no rows of a key, and is locked through the primary key. The locking read judges the rows by their latest
+    // committed version: the fence and the mark are those that a waiting enqueue left, and an item that is not held with
+    // the claim's fence is left unrecorded, so the write and the deletes of the key's rows and the scope row change
+    // nothing.
     private Task<bool> WriteHeldAsync(
         string write,
         WorkClaim claim,
