@@ -5,7 +5,7 @@ S1 to S4B, done and approved by the owner with its samples on 29 November 2026; 
 of Stage 2, written with the owner's decisions of that day, reviewed and approved by the
 owner on 29 November 2026; S5 to S7 done, which closes Stage 2; the architect's review of Stage 2
 done on 30 November 2026, and S7R, its refactoring sprint, done; the contract of Stage 3
-written, reviewed and approved by the owner on 30 November 2026; S9, S11 and S12 done, which closes Stage 3; the architect's review of Stage 3 done on 30 November 2026, and S12R, its refactoring sprint, done; the contract of Stage 4 written, reviewed and approved by the owner on 30 November 2026; S14 and S15 done, which closes Stage 4.
+written, reviewed and approved by the owner on 30 November 2026; S9, S11 and S12 done, which closes Stage 3; the architect's review of Stage 3 done on 30 November 2026, and S12R, its refactoring sprint, done; the contract of Stage 4 written, reviewed and approved by the owner on 30 November 2026; S14 and S15 done, which closes Stage 4; the architect's review of Stage 4 done on 1 December 2026, and S15R, its refactoring sprint, done.
 
 ## Standing permission
 
@@ -620,13 +620,15 @@ tested in `Moltaro.Work.Tests`; "conformance" is the suite on each real database
 - **Databases.** A provider's test project needs its database and fails, never skips,
   without it. It reads a connection string from `MOLTARO_WORK_POSTGRESQL`,
   `MOLTARO_WORK_SQLSERVER` or `MOLTARO_WORK_MYSQL`, to a server where it may create
-  databases; each run creates a database of its own, applies the provider's schema script
-  and drops it at the end. Every test uses a queue of its own name, so tests share the
-  database. A test moves the database's clock for its queue, never waits for it: the
-  provider's test project shifts every time of the queue's items back through one statement
-  of its own. Locally the databases run in containers of the images CI uses; no connection
-  string is written into the repository except as PQ5 decides. The `windows` job of CI runs
-  only the test projects that need no database.
+  databases: the suite of PostgreSQL and of SQL Server has one database per run, which every
+  test shares, and MySQL's one database per test class, whose cases run one after another
+  (S15); each is created with the provider's schema script and dropped at the end. Every test
+  uses a queue of its own name, so tests share the database. A test moves the database's
+  clock for its queue, never waits for it: the provider's test project shifts every time of
+  the queue's items back through one statement of its own. Locally the databases run in
+  containers of the images CI uses; no connection string is written into the repository
+  except as PQ5 decides. The `windows` job of CI runs only the test projects that need no
+  database.
 - **Samples.** `Moltaro.Work.Samples` runs every sample in order with `dotnet run` and ends.
   From S2 the samples use PostgreSQL through `MOLTARO_WORK_POSTGRESQL`; started without it,
   the program says which variable to set and runs only the samples that need no database. A
@@ -700,7 +702,10 @@ sprint.
 | S13 | Merged into S12 | — | — |
 | S14 | The SQL Server provider | Full | Done, in three review rounds, with a breaker |
 | S15 | The MySQL provider | Full | Done, in three review rounds, with a breaker |
+| S15R | The architect's list after Stage 4 | Refactoring | Done, in one review round |
+| S15A | MySQL's joins to the tables of scopes and keys, its schema script run as it is, and a probe of PostgreSQL's cancellations | Full | Not started |
 | S16 | The measurements and the explanations | Light | Not started |
+| S16A | The index of scoped queues, only where S16's drain triggers the owner's rule | Full | Not started |
 | S17 | Merged into S16 | — | — |
 | S18 | The release of 0.1.0 | Light | Not started |
 
@@ -2271,6 +2276,92 @@ shared case, the scope race among them, which S12R moved from `ScopeRaceTests` i
      that failed halfway, and two calls at once.
 - **Out of scope.** MariaDB; samples on MySQL; any change of the core.
 
+### S15R · The architect's list after Stage 4
+
+**Track:** refactoring · **Branch:** `epic-1/sprint-15r-joins-and-storage` · **Refactorer:** Opus 5.5, `xhigh`,
+raised by the planner because entry 1 is in the zone of claiming, leases and fencing: it fixes the order of the joins of
+MySQL's claim and fenced writes · **Needs:** S15.
+
+- **The review** of 1 December 2026 returned four entries, five questions and five places where the documents and the
+  code disagree. The planner and the coordinator took the architect's entries 2 to 4 and the record of MySQL's id limit
+  as an exception, and with them two of those places: the order of MySQL's locks and the labels that `docs/storage.md`
+  cites. The architect's entry 1, the shared case of 100,000 waiting items, is joined to S16, because a refactoring
+  removes no test; the notes for later sprints are in the briefs of S16 and S18. A heartbeat of no claims keeps the
+  coordinator's decision of 1 December 2026, which a shared case states; the precondition the architect proposed in its
+  place is refused. The application of MySQL's schema, the words of an enqueue's errors and the bound of 1,000 claims in
+  the provider contract, and a probe of PostgreSQL's cancellations change behavior or the contract's text, so they are
+  not S15R's.
+- **KISS** (`AGENTS.md`, "Keep It Simple") holds here as everywhere. A change that makes the code larger, more abstract
+  or more general than today's case needs is not a refactoring.
+- **Entries**, each its own commit, with the build and every test green after it, and no change of behavior, public
+  member or assertion; no test is removed.
+  1. **MySQL's writes that join the temporary table name their order.** Every `UPDATE` and `DELETE` of `MySqlWorkStore`
+     that joins `moltaro_work_step` to `moltaro_work_item` reads `moltaro_work_step AS step STRAIGHT_JOIN
+     moltaro_work_item AS item ON item.id = step.id`, as `LockHeldThroughKeySql` fixes its order: the end of a claim
+     (`Claimed`), the heartbeat's renewal, both statements of a coalescing completion, the delete of a log item, the
+     finish of a run, the retry, the give-up, the release, the requeue and the delete of expired items. Today only the
+     optimizer's choice of the temporary table as the driving table keeps these writes from reading, and locking, the
+     rows of other items. The planner's `EXPLAIN`s of 1 December 2026 on MySQL 8.4 found each of them driven from the
+     temporary table, the item read by `eq_ref` on `PRIMARY`: over 200,000 items with fresh statistics and with
+     statistics taken while the tables were empty, over 1,000 items and over 12, with a temporary table of one row, of
+     1,000 rows, and of one row after 5,000 or 100,000 were deleted, whose estimate stays near the larger number. So the
+     order names the plan that runs today; one comment says why, once. Unchanged: each statement's plan, which the pull
+     request shows by `EXPLAIN`, statements per item and every exact count. Not this entry: the deletes that join the
+     temporary table to `moltaro_work_scope`, `moltaro_work_active_key` or `moltaro_work_key_item`, which the same
+     `EXPLAIN`s found driven from that table where the queue has about one row in it and the temporary table's estimate
+     is stale. That is a defect, reported to the coordinator, and its fix is no refactoring.
+  2. **The shared test frame states both models.** The head comment of `ConformanceDatabase`, "Building" of `README.md`
+     and this plan's rule "Databases" say in one sentence that the suite of PostgreSQL and of SQL Server has one
+     database per run, which every test shares, and MySQL's one database per test class, whose cases run one after
+     another (S15); a comment of the frame that says "the run" where it means that database says "the database".
+     `ConformanceDatabase.WaitUntilBlockedAsync` takes the number of sessions it waits for, one where a case names none
+     (an overload, because the token comes last), and so does its core: `MySqlDatabase`'s own overload goes, and
+     PostgreSQL's core counts the waiting sessions as MySQL's does. `SqlServerDatabase` keeps its form of several
+     blockers and one session left out, and applies `Deadline` through the base, so that one place applies it.
+     Unchanged: what each case waits for, and every assertion.
+  3. **`docs/storage.md` keeps what an application sets up or observes.**
+     - The provider contract gains one bullet, "Cancellation": once the token of an operation is cancelled, a failure
+       of the driver ends the task cancelled, with the driver's exception as its inner one, and a requeue that committed
+       completes, as `IWorkStore` states for every store (Q4). The sections of SQL Server and MySQL keep only the forms
+       in which their driver reports a cancellation.
+     - A heartbeat's claim "in neither list" is said once, not under "The fence" and again below the table.
+     - Each provider's section keeps what an application must set up or will observe: the version, the database and
+       its settings, the script, the rights, the isolation, the errors, what the tables of its schema mean, the
+       limitations the owner approved, and the driver's forms of a cancellation. MySQL's "The active keys" and "The
+       enqueue" lose the mechanics of their locks, which the store's comments and the schema script keep. What its two
+       tables of the active keys mean stays, and each of the four limitations the owner approved on 1 December 2026
+       keeps its substance: the gap locks of a page split, the race of a rollback, the commit after a failed enqueue,
+       and the limit of the enqueue's ids.
+     - The order of MySQL's locks is stated in the store's comments as the one rule that holds: the key's row first,
+       but a requeue locks the dead item's row first. The comments of `WriteHeldAsync` and `EnqueueKeyedSql` say today
+       that every operation locks the key's row, the row that names the item and the item's row in that order, while
+       the delete of expired items locks the item's row before the row that names it: harmless, because the key's row
+       comes first, but a reader who checks it finds the mismatch. The same sentence of `docs/storage.md` goes with the
+       mechanics.
+     - The MySQL section says that an enqueue leaves the session's `LAST_INSERT_ID()` at a value of the store's, so
+       that an application that needs the id of its own insert reads it before the enqueue.
+     - It cites no label of this plan: its three W10 point to the contract's "Errors" instead.
+
+     Unchanged: every guarantee and limitation it states, and the words of "Errors" on an enqueue, which are not this
+     sprint's.
+  4. **MySQL's id limit is exception X4.** [Exceptions to the rules](exceptions.md) records under "In force" the
+     departure from principle 10 that the owner approved with S15's limitations on 1 December 2026, and confirmed as this
+     exception the same day: the enqueue carries
+     the item it meets through `LAST_INSERT_ID()` as ten times its id plus its state, a limit that the code fixes and no
+     column, so every enqueue that meets its key fails with 1690 above the id 922,337,203,685,477,580. Why: MySQL has no
+     `RETURNING`, and the store passes no value through user variables. Kept small: only an `AUTO_INCREMENT` set that
+     high by hand reaches it. Since S15; permanent.
+- **To read.** [The refactoring sprint](process.md#the-refactoring-sprint); S15's brief; `docs/storage.md`;
+  [exceptions to the rules](exceptions.md).
+- **Acceptance.** From `src`, `dotnet build`, `dotnet test` on the three databases and
+  `dotnet format --verify-no-changes` pass after each commit. Every statement figure and exact count of S6 to S15 is
+  unchanged, and so is each plan of entry 1, which keeps the latencies that S15 measured. No other entry touches a
+  measured path.
+- **Out of scope.** The architect's entry 1, joined to S16; the deletes that this sprint's entry 1 leaves out; the
+  application of MySQL's schema and its cancellation; the words of an enqueue's errors and the bound of 1,000 claims in
+  `IWorkStore` and `docs/storage.md`; a probe of PostgreSQL's cancellations. Each changes behavior or the contract's
+  text, and goes where the coordinator or the owner decides.
+
 ## Stage 5: measured, explained, released
 
 The planner completes these briefs from what the epic taught; they have no public contract.
@@ -2278,8 +2369,8 @@ The planner completes these briefs from what the epic taught; they have no publi
 ### S16 · The measurements and the explanations
 
 **Track:** light · **Branch:** `chore/epic-1-measurements-explanations` · **Author:** Opus 5.5,
-`high`, an agent with no other role in the epic · **Needs:** S15, and the architect's review
-of Stage 4 with its refactoring sprint if one is taken.
+`high`, an agent with no other role in the epic · **Needs:** S15A, which follows S15R, the
+architect's list after Stage 4 (the owner, 1 December 2026).
 
 - **Goal.** The figures of concept §9 per provider, from `Moltaro.Work.Measurements`, a
   console program on the public API, not packed and not a test project, started by hand; and
@@ -2301,15 +2392,46 @@ of Stage 4 with its refactoring sprint if one is taken.
   scopes; the index is added where, on any provider, one scoped claim of a batch takes more than
   100 ms or the scoped drain takes more than twice as long as the unscoped one, and otherwise the
   linear cost stays stated in `docs/storage.md`. The coordinator applies the rule and reports the
-  figures and the outcome to the owner.
+  figures and the outcome to the owner. Where the rule adds the index, the work goes into S16A, a
+  sprint on the full track with a breaker after S16: the index in the three version-1 scripts, a
+  scoped claim and look that seek each scope, and the drain measured again (the owner, 1 December
+  2026, after the architect's review of Stage 4). S16 itself adds no index.
   Each figure names the processor, the system and the versions, never a host; the
   coordinator records them in `README.md`.
 - **Hard points,** from the architect's review of Stage 3, decided when this brief is completed:
-  - five conformance cases already write statements per item or the time of a look: where each
-    figure is measured once;
+  - six conformance cases already write statements per item or the time of a look, and four cases of each provider's
+    `StaleStatisticsTests` write times (counted by the architect's review of Stage 4): where each figure is measured
+    once;
   - `StatementCount`, which counts statements, lives in test code;
   - the drain of a scoped backlog needs a way to write a backlog that is the same on every provider;
   - E2 steps through W7, W16, Q10 and the delete pass.
+- **Joined from the architect's review of Stage 4,** by the planner on 1 December 2026: the shared case
+  `The_time_of_a_look_over_100000_waiting_items_is_written_to_the_output` of `ClaimsConformance`. It takes most of each
+  provider project's run, 73.7 of 78.8 s on SQL Server, 21.1 of 27.2 s on MySQL and 10.5 of 14.1 s on PostgreSQL, and
+  under a name that says it measures a look it is also MySQL's only test of 20 transactions that enqueue new keys at once
+  at REPEATABLE READ, on which S15's "passes 10 of 10" rests. S16 measures the look's time in the measurement program,
+  and, with the coordinator's agreement, the case gives way to one named for the guarantee: many new keys, enqueued by
+  concurrent transactions at the caller's default isolation, all commit. It is sized to the least that still fails
+  against S15's form that updated the row of a new key after inserting it. That form was never committed (`92eea75` has
+  the unique index of the item table, `9267a93` already the two tables of the active keys), so S16 shows the failure by
+  hand, against a mutation of today's enqueue that updates a key's row it inserted, which the pull request describes and
+  no commit keeps. Unchanged: no 1213 in 10 of 10 runs on MySQL.
+- **Hard points,** from the architect's review of Stage 4:
+  - the index of scoped queues: the architect expects the owner's rule to trigger, because on its host one scoped claim
+    over 5,000 due items took 30, 74 and 61 ms on PostgreSQL, SQL Server and MySQL, about 0.6 to 1.5 s at 100,000. An
+    index alone is not enough: the scoped claim and the look then need a seek per scope, a recursive skip scan on
+    PostgreSQL and SQL Server and on MySQL an index that also holds `state`. That is the zone of claiming, for the full
+    track with a breaker, which this light sprint does not carry; where it goes is decided before S16 starts;
+  - statements are counted in the three test frames, by Npgsql's tracing filter, by SqlClient's `DiagnosticListener`
+    through the Application Name, and by MySqlConnector's `ActivitySource` through the connection's id, and the
+    measurement program cannot reference a test project cleanly;
+  - writing backlogs is slow on SQL Server: 100,000 items through `EnqueueAsync` in 20 transactions took about 70 s,
+    against about 10 s on PostgreSQL and 20 s on MySQL, for a cause not yet known, and the process's rule on a measured
+    fall applies. The rule of the index needs six backlogs, and the bursts of SQL of `StaleStatisticsTests` leave out
+    MySQL's rows of the active keys;
+  - E1 stays at the level of the provider contract's section; E2 takes each step from the transitions of `WaitState`
+    and cites the test that holds it; E3 and the diagrams of `README.md` draw the same steps four times, in the light
+    and the dark SVG and in E3's Markdown and HTML, and nothing checks that they agree.
 - **Acceptance.** The figures, as "Measured" says. Both forms of each explanation say the
   same and agree with the code; the reviewer checks them against the concept and
   `docs/storage.md`.
@@ -2331,4 +2453,11 @@ of Stage 4 with its refactoring sprint if one is taken.
   coordinator's.
 - **Hard point,** from the architect's review of Stage 3: code comments cite W- and Q-labels of
   this document, which S18 removes.
+- **Hard points,** from the architect's review of Stage 4:
+  - the labels: 111 citations in 11 files of the libraries and 114 in tests and samples; S15R removes the three of
+    `docs/storage.md`. Each rule that stays gets a home first, best in S16 with E2, so that S18's sweep is mechanical and
+    a grep accepts it;
+  - `src/PackageReadme.md`: `Directory.Build.props` (`PackageReadmeFile`) and `Directory.Build.targets`, which packs
+    `../README.md`, both change. Nothing compiles the package README's code, and no sample builds a SQL Server or MySQL
+    store, so its snippet comes from a compiled sample.
 - **Out of scope.** Any change of behavior.

@@ -342,10 +342,12 @@ dotnet test
 
 The tests of each provider need its database: `MOLTARO_WORK_POSTGRESQL` holds a connection
 string to PostgreSQL 15 or later, `MOLTARO_WORK_SQLSERVER` to SQL Server 2019 or later, and
-`MOLTARO_WORK_MYSQL` to MySQL 8.4 or later. Each is used as a server where each run creates a
-database of its own and drops it at the end; without its variable, the tests of that provider
-fail. The samples, run with `dotnet run --project Moltaro.Work.Samples`, use
-`MOLTARO_WORK_POSTGRESQL` as a database where they create their tables and leave them.
+`MOLTARO_WORK_MYSQL` to MySQL 8.4 or later. Each is used as a server where the tests create
+their databases and drop them at the end: the tests of PostgreSQL and of SQL Server have one
+database per run, which every test shares, and those of MySQL one per test class, whose cases
+run one after another. Without its variable, the tests of that provider fail. The samples, run
+with `dotnet run --project Moltaro.Work.Samples`, use `MOLTARO_WORK_POSTGRESQL` as a database
+where they create their tables and leave them.
 
 ## License
 

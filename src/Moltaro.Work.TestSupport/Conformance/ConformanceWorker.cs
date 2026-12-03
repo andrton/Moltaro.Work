@@ -4,7 +4,7 @@ using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.TestSupport.Conformance;
 
-// A worker of one queue that runs for one case of the suite, as an application runs one: over a store of the run's
+// A worker of one queue that runs for one case of the suite, as an application runs one: over a store of the
 // database and a signal host of its own on the system clock, or over a client of the case, whose signal host and
 // FakeClock the case shares with other workers and moves itself. It keeps every attempt that AttemptEnded reports and
 // every failure that Failed reports, in order, so that the case waits for the next one; stopping it stops the worker as

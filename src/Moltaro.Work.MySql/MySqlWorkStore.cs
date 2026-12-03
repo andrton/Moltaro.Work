@@ -425,8 +425,12 @@ public sealed class MySqlWorkStore : IWorkStore
     // works on to each other: the claim's candidates, the heartbeat's claims, the item a fenced write holds, the dead item
     // a requeue puts back, the expired items of a delete. A statement may read it once only (1137). MySQL creates it
     // without committing the transaction, and a pooled connection whose application turned ConnectionReset off keeps it,
-    // so each command creates it where it is missing and empties it first. position orders its rows, in the order of their insert; flag marks a row as the
-    // operation decides it, as each statement says.
+    // so each command creates it where it is missing and empties it first. position orders its rows, in the order of
+    // their insert; flag marks a row as the operation decides it, as each statement says.
+    //
+    // An UPDATE or a DELETE that joins it to the item table names it first, moltaro_work_step STRAIGHT_JOIN
+    // moltaro_work_item, so that it reads, and locks, only the rows of the items it names, each through the primary key.
+    // The optimizer chooses that order by itself today, from its estimates; named, the order no longer depends on them.
     private const string Step =
         """
         CREATE TEMPORARY TABLE IF NOT EXISTS moltaro_work_step (
@@ -474,9 +478,9 @@ public sealed class MySqlWorkStore : IWorkStore
     private const string KeyFound = "18446744073709551615";
 
     // The enqueue of a key, in one command in the caller's transaction, at its isolation. It locks the row of its key
-    // first, the row that names the key's item next and the item's row last, as every operation does that locks them,
-    // and no other record. LAST_INSERT_ID() carries what it found from one statement to the next; MySQL reads it once for
-    // a statement, so a condition on it that fails leaves the statement without a read or a lock:
+    // first, as the store's lock order asks (see WriteHeldAsync), the row that names the key's item next and the item's
+    // row last, and no other record. LAST_INSERT_ID() carries what it found from one statement to the next; MySQL reads
+    // it once for a statement, so a condition on it that fails leaves the statement without a read or a lock:
     // - The key's row is inserted, or, where it exists, locked by ON DUPLICATE KEY UPDATE, which locks that record of the
     //   primary key alone, also where a deleted row of the key is not purged yet, and sets LAST_INSERT_ID() to KeyFound;
     //   it is 0 before, and an insert into a table without AUTO_INCREMENT leaves it so. The second of two enqueues of a
@@ -611,8 +615,8 @@ public sealed class MySqlWorkStore : IWorkStore
     private static string Claimed(string taken)
     {
         return $"""
-            UPDATE moltaro_work_item AS item
-            JOIN moltaro_work_step AS step ON item.id = step.id
+            UPDATE moltaro_work_step AS step
+            STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
             SET item.state = 2,
                 item.fence = item.fence + 1,
                 item.attempts = item.attempts + 1,
@@ -778,8 +782,8 @@ public sealed class MySqlWorkStore : IWorkStore
                 WHERE item.id = step.id
                 FOR UPDATE SKIP LOCKED);
 
-            UPDATE moltaro_work_item AS item
-            JOIN moltaro_work_step AS step ON item.id = step.id
+            UPDATE moltaro_work_step AS step
+            STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
             SET item.lease_until = UTC_TIMESTAMP(6) + INTERVAL @lease MICROSECOND
             WHERE step.flag = 2;
 
@@ -817,12 +821,12 @@ public sealed class MySqlWorkStore : IWorkStore
     private static readonly string CompleteCoalescing =
         $"""
         DELETE item
-        FROM moltaro_work_item AS item
-        JOIN moltaro_work_step AS step ON item.id = step.id
+        FROM moltaro_work_step AS step
+        STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
         WHERE step.at IS NULL;
 
-        UPDATE moltaro_work_item AS item
-        JOIN moltaro_work_step AS step ON item.id = step.id
+        UPDATE moltaro_work_step AS step
+        STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
         SET item.state = 1,
             item.due_at = step.at,
             item.again_due_at = NULL,
@@ -837,8 +841,8 @@ public sealed class MySqlWorkStore : IWorkStore
     private static readonly string DeleteLog =
         $"""
         DELETE item
-        FROM moltaro_work_item AS item
-        JOIN moltaro_work_step AS step ON item.id = step.id;
+        FROM moltaro_work_step AS step
+        STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id;
 
         {FreeKey("")}
         """;
@@ -846,8 +850,8 @@ public sealed class MySqlWorkStore : IWorkStore
     // A completed run is finished, kept with its attempts, times and last reason, and gives up its key.
     private static readonly string FinishRun =
         $"""
-        UPDATE moltaro_work_item AS item
-        JOIN moltaro_work_step AS step ON item.id = step.id
+        UPDATE moltaro_work_step AS step
+        STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
         SET item.state = 3,
             item.lease_until = NULL,
             item.finished_at = UTC_TIMESTAMP(6);
@@ -859,8 +863,8 @@ public sealed class MySqlWorkStore : IWorkStore
     // run again stays for the next attempt (W3).
     private const string Retry =
         """
-        UPDATE moltaro_work_item AS item
-        JOIN moltaro_work_step AS step ON item.id = step.id
+        UPDATE moltaro_work_step AS step
+        STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
         SET item.state = 1,
             item.due_at = UTC_TIMESTAMP(6) + INTERVAL @delay MICROSECOND,
             item.lease_until = NULL,
@@ -874,8 +878,8 @@ public sealed class MySqlWorkStore : IWorkStore
     // promised order, so every assignment reads the record or its own column as it was.
     private static readonly string GiveUp =
         $"""
-        UPDATE moltaro_work_item AS item
-        JOIN moltaro_work_step AS step ON item.id = step.id
+        UPDATE moltaro_work_step AS step
+        STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
         SET item.state = CASE WHEN step.at IS NULL THEN 4 ELSE 1 END,
             item.due_at = COALESCE(step.at, item.due_at),
             item.again_due_at = NULL,
@@ -891,8 +895,8 @@ public sealed class MySqlWorkStore : IWorkStore
     // ended it (PQ7); a mark stays, as with a retry.
     private const string Release =
         """
-        UPDATE moltaro_work_item AS item
-        JOIN moltaro_work_step AS step ON item.id = step.id
+        UPDATE moltaro_work_step AS step
+        STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
         SET item.state = 1,
             item.due_at = UTC_TIMESTAMP(6),
             item.lease_until = NULL,
@@ -920,8 +924,8 @@ public sealed class MySqlWorkStore : IWorkStore
             FOR UPDATE;
             {takeKey}
 
-            UPDATE moltaro_work_item AS item
-            JOIN moltaro_work_step AS step ON item.id = step.id
+            UPDATE moltaro_work_step AS step
+            STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
             SET item.state = 1,
                 item.due_at = UTC_TIMESTAMP(6),
                 item.attempts = 0,
@@ -1015,8 +1019,8 @@ public sealed class MySqlWorkStore : IWorkStore
             {freeKeys}
 
             DELETE item
-            FROM moltaro_work_item AS item
-            JOIN moltaro_work_step AS step ON item.id = step.id
+            FROM moltaro_work_step AS step
+            STRAIGHT_JOIN moltaro_work_item AS item ON item.id = step.id
             WHERE step.flag = 2;
 
             SELECT ROW_COUNT();
@@ -1178,15 +1182,16 @@ public sealed class MySqlWorkStore : IWorkStore
     // A fenced write that ends a hold, in one command of a transaction of the store's own: true when it changed the item
     // held with the claim's fence, false when there is none and nothing was written.
     //
-    // One lock order holds for every operation that locks the rows of an item's key and the item's row, but a requeue:
-    // the key's row first, the row that names the item next, the item's row last. An enqueue locks them in that order,
-    // and a fenced write locks them so as well, then deletes the scope row; a write that locked the item's row first and
-    // then deleted the key's rows, as a completion, a finish and a give-up of a log or run item do, would deadlock with
-    // an enqueue of the key. A delete skips an item where another transaction locks its key's row or its row. An item
-    // without a key has no rows of a key, and is locked through the primary key. The locking read judges the rows by
-    // their latest committed version: the fence and the mark are those that a waiting enqueue left, and an item that is
-    // not held with the claim's fence is left unrecorded, so the write and the deletes of the key's rows and the scope
-    // row change nothing.
+    // One lock order holds for every operation that locks the row of an item's key and the item's row: the key's row
+    // first, but a requeue locks the dead item's row first, as RequeueSql says. Which of the other rows comes next
+    // differs, as a delete locks the item's row before the row that names it, and does not matter once the key's row is
+    // held. A fenced write locks the key's row, the row that names the item and the item's row, in that order, then
+    // deletes the scope row; a write that locked the item's row first and then deleted the key's rows, as a completion,
+    // a finish and a give-up of a log or run item do, would deadlock with an enqueue of the key. An item without a key
+    // has no rows of a key, and is locked through the primary key. The locking read judges the rows by their latest
+    // committed version: the fence and the mark are those that a waiting enqueue left, and an item that is not held with
+    // the claim's fence is left unrecorded, so the write and the deletes of the key's rows and the scope row change
+    // nothing.
     private Task<bool> WriteHeldAsync(
         string write,
         WorkClaim claim,
