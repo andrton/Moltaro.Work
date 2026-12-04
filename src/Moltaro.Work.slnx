@@ -2,6 +2,7 @@
   <Project Path="Moltaro.Work/Moltaro.Work.csproj" />
   <Project Path="Moltaro.Work.Hosting/Moltaro.Work.Hosting.csproj" />
   <Project Path="Moltaro.Work.Hosting.Tests/Moltaro.Work.Hosting.Tests.csproj" />
+  <Project Path="Moltaro.Work.Measurements/Moltaro.Work.Measurements.csproj" />
   <Project Path="Moltaro.Work.MySql/Moltaro.Work.MySql.csproj" />
   <Project Path="Moltaro.Work.MySql.Tests/Moltaro.Work.MySql.Tests.csproj" />
   <Project Path="Moltaro.Work.PostgreSql/Moltaro.Work.PostgreSql.csproj" />
