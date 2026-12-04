@@ -17,6 +17,7 @@ namespace Moltaro.Work.SqlServer.Tests.Store;
 // with AUTO_UPDATE_STATISTICS OFF, and runs each statement once on a small queue before the burst, so that the plan it
 // caches is that of a small queue. The burst is written with SQL of the case, which is faster than as many enqueues and
 // leaves the same rows.
+[Collection<RunAloneCollection>]
 public sealed class StaleStatisticsTests
 {
     // Far more than a bounded statement needs on these rows, and far less than one that scans per row.
