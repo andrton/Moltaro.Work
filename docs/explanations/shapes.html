@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The three shapes — Moltaro.Work</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --panel: #f6f8fa;
+    --link: #0969da; --accent: #0969da; --accent-bg: #ddf4ff; --ok: #1a7f37; --ok-bg: #dafbe1;
+    --no: #cf222e; --no-bg: #ffebe9; --mark: #9a6700; --mark-bg: #fff8c5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1117; --fg: #f0f6fc; --muted: #9198a1; --line: #3d444d; --panel: #151b23;
+      --link: #4493f8; --accent: #4493f8; --accent-bg: #132339; --ok: #3fb950; --ok-bg: #12301c;
+      --no: #f85149; --no-bg: #3c1618; --mark: #d29922; --mark-bg: #2e2410;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 940px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 1.7rem; line-height: 1.25; margin: 0 0 8px; }
+  h2 { font-size: 1.25rem; margin: 40px 0 8px; }
+  h3 { font-size: 1.05rem; margin: 24px 0 6px; }
+  p { margin: 8px 0; }
+  ul, ol { padding-left: 24px; margin: 8px 0; }
+  li { margin: 4px 0; }
+  a { color: var(--link); }
+  code { font: .88em ui-monospace, "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere; }
+  td code { white-space: nowrap; }
+  table { border-collapse: collapse; margin: 12px 0; font-size: .95rem; }
+  th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--panel); }
+  .lead { color: var(--muted); }
+  .status { border-left: 3px solid var(--accent); background: var(--panel); padding: 10px 14px; margin: 18px 0; font-size: .93rem; }
+  blockquote { margin: 16px 0; padding: 10px 16px; border-left: 3px solid var(--ok); background: var(--panel); font-size: 1.05rem; }
+  figure { margin: 20px 0 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  figure svg { display: block; width: 100%; height: auto; background: var(--panel); }
+  .controls { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+  button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--fg); cursor: pointer; }
+  button:hover { border-color: var(--fg); }
+  button:disabled { opacity: .45; cursor: default; }
+  .count { color: var(--muted); font-size: .9rem; margin-left: auto; }
+  .caption { padding: 14px; border-top: 1px solid var(--line); min-height: 132px; }
+  details { margin: 12px 0 0; }
+  summary { cursor: pointer; color: var(--muted); }
+
+  /* the drawings */
+  svg text { fill: var(--fg); font: 13px system-ui, -apple-system, "Segoe UI", sans-serif; }
+  svg .small { font-size: 12px; fill: var(--muted); }
+  svg .head { font-size: 12px; fill: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
+  svg .mono { font: 13px ui-monospace, "Cascadia Mono", Consolas, monospace; }
+  svg .name { font-weight: 700; font-size: 15px; }
+  svg .box { fill: var(--bg); stroke: var(--line); stroke-width: 1.2; }
+  svg .flow { stroke: var(--line); stroke-width: 2; fill: none; }
+  svg .tip { fill: var(--line); }
+  svg .ok { fill: var(--ok); }
+  svg .no { fill: var(--no); }
+  svg text.okt { fill: var(--ok); font-weight: 600; }
+  svg text.not { fill: var(--no); font-weight: 600; }
+  svg .msg { transition: transform .9s ease, opacity .4s ease; }
+  svg .fade { transition: opacity .5s ease; }
+  @media (prefers-reduced-motion: reduce) { svg .msg, svg .fade { transition: none; } }
+    .shape text { font: 16px system-ui, -apple-system, "Segoe UI", sans-serif; fill: var(--fg); }
+    .shape .h { font-size: 20px; font-weight: 600; }
+    .shape .m { font-size: 15px; fill: var(--muted); }
+    .shape .k { font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; }
+    .shape .c { text-anchor: middle; }
+    .shape .e { text-anchor: end; }
+    .shape .line { stroke: var(--line); stroke-width: 2; }
+    .shape .wait { fill: var(--accent-bg); stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 6 4; }
+    .shape .run { fill: var(--ok-bg); stroke: var(--ok); stroke-width: 1.5; }
+    .shape .rt { fill: var(--ok); font-weight: 600; }
+    .shape .enq { fill: var(--accent); }
+    .shape .arr { stroke: var(--accent); stroke-width: 2; }
+    .shape .none { fill: none; stroke: var(--muted); stroke-width: 2; }
+    .shape .stop { stroke: var(--muted); stroke-width: 2; stroke-dasharray: 3 3; }
+    .shape .mark { fill: var(--mark); }
+    .shape .mt { font-size: 15px; font-weight: 600; fill: var(--mark); }
+    .shape .del { fill: none; stroke: var(--muted); stroke-width: 2; }
+    .shape .card { fill: var(--panel); stroke: var(--line); stroke-width: 1.5; }
+    .shape .ok { fill: var(--ok); font-weight: 600; }
+    .shape .st { transition: opacity .6s ease; }
+    @media (prefers-reduced-motion: reduce) { .shape .st { transition: none; } }
+    figure .shape { padding: 16px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>The three shapes</h1>
+
+  <p class="lead">An explanation for a developer who uses the library, not a specification. The rules are <a href="../concept.md#shapes">concept §3, "Shapes"</a>, and what an enqueue and a completion do to an item of each shape is <a href="../storage.md#the-provider-contract">the provider contract</a>. The same text without the animation is in <a href="shapes.md">shapes.md</a>.</p>
+
+  <p class="status"><b>Status.</b> Built, on PostgreSQL, SQL Server and MySQL. The three diagrams of <code>README.md</code> move through the steps below, and every step is held by a case of the conformance suite.</p>
+
+  <h2>The idea</h2>
+
+  <blockquote>Every queue has one of three shapes. They share claims, leases, retries, dead items and retention, and differ in what an item means, what a second enqueue does, and what remains after success.</blockquote>
+
+  <ul>
+    <li><b>Coalescing:</b> one item per key, which names an object that needs attention. The item has no payload; its handler reads the object's current state.</li>
+    <li><b>Log:</b> one item per enqueue, an event to handle, with a payload.</li>
+    <li><b>Run:</b> one item per enqueue, like a log, kept with its outcome after success, so that an application can show its history.</li>
+  </ul>
+
+  <p>A log item and a run may carry a key, which keeps a second item of that key out while one waits or runs.</p>
+
+  <h2>Step by step</h2>
+
+  <p>Each shape follows the diagram that <code>README.md</code> shows for it.</p>
+
+  <figure>
+    <svg id="shape-coalescing" class="shape" viewBox="0 0 840 232" role="img" aria-label="Coalescing: one item per key: the diagram of README.md, which shows the steps below in turn">
+    <text class="h" x="0" y="24">Coalescing</text>
+    <text class="m e" x="840" y="24">key <tspan class="k">invoice-42</tspan></text>
+    <line class="line" x1="1" y1="136" x2="733" y2="136"/>
+    <g class="st" data-s="1">
+      <text class="m c" x="120" y="62">3 enqueues while it waits</text>
+      <circle class="enq" cx="50" cy="82" r="6"/>
+      <line class="arr" x1="50" y1="88" x2="50" y2="105"/>
+      <polygon class="enq" points="45,104 55,104 50,113"/>
+      <circle class="enq" cx="120" cy="82" r="6"/>
+      <line class="arr" x1="120" y1="88" x2="120" y2="105"/>
+      <polygon class="enq" points="115,104 125,104 120,113"/>
+      <circle class="enq" cx="190" cy="82" r="6"/>
+      <line class="arr" x1="190" y1="88" x2="190" y2="105"/>
+      <polygon class="enq" points="185,104 195,104 190,113"/>
+      <rect class="wait" x="1" y="114" width="239" height="44" rx="8"/>
+      <text class="c" x="120.5" y="141">waits</text>
+      <text class="m c" x="120" y="182">one item</text>
+    </g>
+    <g class="st" data-s="2">
+      <rect class="run" x="256" y="114" width="240" height="44" rx="8"/>
+      <text class="rt c" x="376" y="141">run</text>
+    </g>
+    <g class="st" data-s="3">
+      <text class="m c" x="376" y="62">2 enqueues during the run</text>
+      <circle class="enq" cx="336" cy="82" r="6"/>
+      <line class="arr" x1="336" y1="88" x2="336" y2="105"/>
+      <polygon class="enq" points="331,104 341,104 336,113"/>
+      <circle class="enq" cx="416" cy="82" r="6"/>
+      <line class="arr" x1="416" y1="88" x2="416" y2="105"/>
+      <polygon class="enq" points="411,104 421,104 416,113"/>
+      <polygon class="mark" points="520,124 532,136 520,148 508,136"/>
+      <text class="mt c" x="520" y="182">mark: run once more</text>
+    </g>
+    <g class="st" data-s="4">
+      <rect class="run" x="544" y="114" width="176" height="44" rx="8"/>
+      <text class="rt c" x="632" y="141">one more run</text>
+    </g>
+    <g class="st" data-s="5">
+      <circle class="del" cx="746" cy="136" r="13"/>
+      <path class="del" d="M741 131L751 141M751 131L741 141"/>
+      <text x="767" y="141">deleted</text>
+      <text class="m" x="0" y="222">The enqueues during a run cost one more run, not one per enqueue.</text>
+    </g>
+    </svg>
+    <svg id="shape-log" class="shape" viewBox="0 0 840 216" role="img" aria-label="Log: one item per enqueue: the diagram of README.md, which shows the steps below in turn">
+    <text class="h" x="0" y="24">Log</text>
+    <text class="m e" x="840" y="24">one item per enqueue</text>
+    <line class="line" x1="200" y1="74" x2="528" y2="74"/>
+    <line class="line" x1="264" y1="130" x2="592" y2="130"/>
+    <line class="line" x1="328" y1="186" x2="656" y2="186"/>
+    <g class="st" data-s="1">
+      <text class="e" x="184" y="79">mail, order 17</text>
+      <circle class="enq" cx="200" cy="74" r="6"/>
+      <line class="arr" x1="206" y1="74" x2="217" y2="74"/>
+      <polygon class="enq" points="216,69 216,79 225,74"/>
+      <rect class="wait" x="226" y="52" width="120" height="44" rx="8"/>
+      <text class="c" x="286" y="79">waits</text>
+    </g>
+    <g class="st" data-s="2">
+      <text class="e" x="248" y="135">webhook, order 18</text>
+      <circle class="enq" cx="264" cy="130" r="6"/>
+      <line class="arr" x1="270" y1="130" x2="281" y2="130"/>
+      <polygon class="enq" points="280,125 280,135 289,130"/>
+      <rect class="wait" x="290" y="108" width="120" height="44" rx="8"/>
+      <text class="c" x="350" y="135">waits</text>
+      <text class="e" x="312" y="191">mail, order 19</text>
+      <circle class="enq" cx="328" cy="186" r="6"/>
+      <line class="arr" x1="334" y1="186" x2="345" y2="186"/>
+      <polygon class="enq" points="344,181 344,191 353,186"/>
+      <rect class="wait" x="354" y="164" width="120" height="44" rx="8"/>
+      <text class="c" x="414" y="191">waits</text>
+    </g>
+    <g class="st" data-s="3">
+      <rect class="run" x="354" y="52" width="160" height="44" rx="8"/>
+      <text class="rt c" x="434" y="79">run</text>
+      <rect class="run" x="418" y="108" width="160" height="44" rx="8"/>
+      <text class="rt c" x="498" y="135">run</text>
+      <rect class="run" x="482" y="164" width="160" height="44" rx="8"/>
+      <text class="rt c" x="562" y="191">run</text>
+    </g>
+    <g class="st" data-s="4">
+      <circle class="del" cx="541" cy="74" r="13"/>
+      <path class="del" d="M536 69L546 79M546 69L536 79"/>
+      <text x="562" y="79">deleted</text>
+      <circle class="del" cx="605" cy="130" r="13"/>
+      <path class="del" d="M600 125L610 135M610 125L600 135"/>
+      <text x="626" y="135">deleted</text>
+      <circle class="del" cx="669" cy="186" r="13"/>
+      <path class="del" d="M664 181L674 191M674 181L664 191"/>
+      <text x="690" y="191">deleted</text>
+    </g>
+    </svg>
+    <svg id="shape-run" class="shape" viewBox="0 0 840 196" role="img" aria-label="Run: kept with its outcome: the diagram of README.md, which shows the steps below in turn">
+    <text class="h" x="0" y="24">Run</text>
+    <text class="m e" x="840" y="24">optional key <tspan class="k">nightly-import</tspan></text>
+    <line class="line" x1="76" y1="136" x2="440" y2="136"/>
+    <g class="st" data-s="1">
+      <text x="0" y="141">enqueue</text>
+      <circle class="enq" cx="76" cy="136" r="6"/>
+      <line class="arr" x1="82" y1="136" x2="93" y2="136"/>
+      <polygon class="enq" points="92,131 92,141 101,136"/>
+      <rect class="wait" x="102" y="114" width="116" height="44" rx="8"/>
+      <text class="c" x="160" y="141">waits</text>
+    </g>
+    <g class="st" data-s="2">
+      <rect class="run" x="228" y="114" width="190" height="44" rx="8"/>
+      <text class="rt c" x="323" y="141">run</text>
+    </g>
+    <g class="st" data-s="3">
+      <text class="m c" x="323" y="62">same key: adds nothing</text>
+      <circle class="none" cx="323" cy="82" r="6"/>
+      <line class="stop" x1="323" y1="90" x2="323" y2="111"/>
+    </g>
+    <g class="st" data-s="4">
+      <rect class="card" x="440" y="114" width="398" height="44" rx="8"/>
+      <text class="c" x="639" y="141"><tspan class="ok">completed</tspan> · enqueued 10:00 · finished 10:03</text>
+      <text class="m c" x="639" y="182">after success: kept for the finished retention</text>
+    </g>
+    </svg>
+    <div class="controls">
+      <button id="prev" type="button">← Back</button>
+      <button id="play" type="button">Pause</button>
+      <button id="next" type="button">Next →</button>
+      <span class="count" id="count"></span>
+    </div>
+    <div class="caption" id="caption" aria-live="polite"></div>
+  </figure>
+
+  <details>
+    <summary>All steps as text</summary>
+
+    <h3>Coalescing: one item per key</h3>
+
+    <ol id="steps-1">
+      <li><b>Three enqueues are one item.</b> Three enqueues of the key <code>invoice-42</code> while its item waits leave that one item. Held by <code>EnqueueConformance.After_a_committed_enqueue_the_same_key_coalesces_into_its_item</code>.</li>
+      <li><b>The item runs.</b> A worker claims the item, and its handler reads the invoice's current state. Held by <code>WorkerConformance.A_commit_and_its_wake_start_the_handler_without_moving_a_clock</code>.</li>
+      <li><b>Enqueues during the run add one mark.</b> Two enqueues while the handler runs mark the item to run once more. Held by <code>ClaimsConformance.An_enqueue_while_the_item_is_held_makes_it_run_once_more_after_its_completion</code>.</li>
+      <li><b>Exactly one more run.</b> The completion makes the item wait again, and one more run follows, on the latest state. Held by the same case and by <code>WorkerConformance.A_completion_that_applies_a_mark_starts_the_item_again_without_a_signal</code>.</li>
+      <li><b>Then the item is deleted.</b> The enqueues during a run cost one more run, not one per enqueue. Held by <code>ClaimsConformance.An_enqueue_while_the_item_is_held_makes_it_run_once_more_after_its_completion</code>.</li>
+    </ol>
+
+    <h3>Log: one item per enqueue</h3>
+
+    <ol id="steps-2">
+      <li><b>An enqueue is an item.</b> The enqueue of the mail for order 17 adds an item, which waits. Held by <code>ShapesConformance.Two_enqueues_without_a_key_are_two_items</code>.</li>
+      <li><b>Every enqueue is an item of its own.</b> The enqueues of the webhook for order 18 and of the mail for order 19 add two more items. Held by the same case.</li>
+      <li><b>Each item runs.</b> A worker claims each item, and its handler gets the item's payload. Held by <code>ShapesConformance.A_log_items_payload_reaches_its_handler</code>.</li>
+      <li><b>Each item is deleted after its run.</b> A log keeps no history. Held by <code>ShapesConformance.A_log_item_is_deleted_after_success</code>.</li>
+    </ol>
+
+    <h3>Run: kept with its outcome</h3>
+
+    <ol id="steps-3">
+      <li><b>An enqueue adds a run.</b> An enqueue with the key <code>nightly-import</code> adds an item, which waits. Held by <code>EnqueueConformance.An_enqueue_of_a_log_or_run_key_that_an_active_item_has_reports_KeyActive_and_writes_nothing</code>.</li>
+      <li><b>The run runs.</b> A worker claims the item, and its handler gets its payload. Held by <code>ShapesConformance.A_run_is_kept_finished_with_its_attempts_its_times_and_its_last_reason</code>.</li>
+      <li><b>The same key adds nothing.</b> A second enqueue with the key while the item is active adds nothing and reports <code>KeyActive</code>. Held by <code>EnqueueConformance.An_enqueue_of_a_log_or_run_key_that_an_active_item_has_reports_KeyActive_and_writes_nothing</code>.</li>
+      <li><b>The run is kept.</b> After success the item is kept with its outcome, completed, enqueued 10:00, finished 10:03, for the queue's finished retention. Held by <code>ShapesConformance.A_run_is_kept_finished_with_its_attempts_its_times_and_its_last_reason</code>.</li>
+    </ol>
+
+  </details>
+
+  <p>The cases are in <code>src/Moltaro.Work.TestSupport/Conformance</code> and run on each database.</p>
+
+  <h2>What an application can rely on</h2>
+
+  <ul>
+    <li><b>A coalescing item runs on the latest state.</b> Any number of enqueues while it waits are one item, and any number during a run are one more run; none is lost.</li>
+    <li><b>A log item is handled once per enqueue,</b> at least once, and deleted after success.</li>
+    <li><b>A run is kept</b> with its status, attempts, times and last reason for the queue's finished retention, and an application reads that history from the table, as <a href="../storage.md#reading-the-tables">Reading the tables</a> shows.</li>
+    <li><b>A key of a log item or a run is free again</b> once its item finished or died. An item that must be handled at most once, ever, needs the application's own unique row, written in the same transaction.</li>
+  </ul>
+</main>
+<script>
+(function () {
+  // STEPS: 13
+  // One entry per item of the lists "All steps as text", in the same order: the diagram and its step.
+  var steps = [
+    ["coalescing", 1], ["coalescing", 2], ["coalescing", 3], ["coalescing", 4], ["coalescing", 5],
+    ["log", 1], ["log", 2], ["log", 3], ["log", 4],
+    ["run", 1], ["run", 2], ["run", 3], ["run", 4]
+  ];
+
+  function show(at) {
+    var shape = steps[at][0], step = steps[at][1];
+    ["coalescing", "log", "run"].forEach(function (name) {
+      document.getElementById("shape-" + name).style.display = name === shape ? "block" : "none";
+    });
+    document.querySelectorAll("#shape-" + shape + " .st").forEach(function (group) {
+      group.setAttribute("opacity", Number(group.getAttribute("data-s")) <= step ? 1 : 0);
+    });
+  }
+
+  // Steps through the figure: it plays on its own, one step every eight seconds, and stops at the last; the buttons
+  // step back and forth, and Play starts again. The caption of a step is its item of "All steps as text".
+  function player(count, show) {
+    var $ = function (id) { return document.getElementById(id); };
+    var captions = document.querySelectorAll("details ol li");
+    var at = 0, timer = null, STEP_MS = 8000;
+
+    function render(forward) {
+      show(at, forward);
+      $("caption").innerHTML = captions[at].innerHTML;
+      $("count").textContent = "Step " + (at + 1) + " of " + count;
+      $("prev").disabled = at === 0;
+      $("next").disabled = at === count - 1;
+    }
+
+    function stop() { clearTimeout(timer); timer = null; $("play").textContent = "Play"; }
+
+    function play() {
+      $("play").textContent = "Pause";
+      timer = setTimeout(function tick() {
+        if (at === count - 1) { stop(); return; }
+        at++; render(true);
+        timer = setTimeout(tick, STEP_MS);
+      }, STEP_MS);
+    }
+
+    $("prev").onclick = function () { stop(); if (at > 0) { at--; render(false); } };
+    $("next").onclick = function () { stop(); if (at < count - 1) { at++; render(true); } };
+    $("play").onclick = function () {
+      if (timer) { stop(); return; }
+      if (at === count - 1) { at = 0; render(false); }
+      play();
+    };
+
+    render(false);
+    play();
+  }
+
+  player(steps.length, show);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,99 @@
+# The three shapes
+
+An explanation for a developer who uses the library, not a specification. The rules are
+[concept §3, "Shapes"](../concept.md#shapes), and what an enqueue and a completion do to an
+item of each shape is [the provider contract](../storage.md#the-provider-contract). An
+animated version of this page is [shapes.html](shapes.html).
+
+**Status.** Built, on PostgreSQL, SQL Server and MySQL. The three diagrams of `README.md`
+move through the steps below, and every step is held by a case of the conformance suite.
+
+## The idea
+
+> Every queue has one of three shapes. They share claims, leases, retries, dead items and
+> retention, and differ in what an item means, what a second enqueue does, and what remains
+> after success.
+
+- **Coalescing:** one item per key, which names an object that needs attention. The item has
+  no payload; its handler reads the object's current state.
+- **Log:** one item per enqueue, an event to handle, with a payload.
+- **Run:** one item per enqueue, like a log, kept with its outcome after success, so that an
+  application can show its history.
+
+A log item and a run may carry a key, which keeps a second item of that key out while one
+waits or runs.
+
+## Step by step
+
+Each shape follows the diagram that `README.md` shows for it.
+
+### Coalescing: one item per key
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/coalescing-dark.svg">
+  <img alt="Coalescing with the key invoice-42: three enqueues while the item waits leave that one item, which runs; two enqueues during the run add one mark, so exactly one more run follows, and then the item is deleted." src="../images/coalescing-light.svg">
+</picture>
+
+1. **Three enqueues are one item.** Three enqueues of the key `invoice-42` while its item
+   waits leave that one item. Held by
+   `EnqueueConformance.After_a_committed_enqueue_the_same_key_coalesces_into_its_item`.
+2. **The item runs.** A worker claims the item, and its handler reads the invoice's current
+   state. Held by `WorkerConformance.A_commit_and_its_wake_start_the_handler_without_moving_a_clock`.
+3. **Enqueues during the run add one mark.** Two enqueues while the handler runs mark the item
+   to run once more. Held by
+   `ClaimsConformance.An_enqueue_while_the_item_is_held_makes_it_run_once_more_after_its_completion`.
+4. **Exactly one more run.** The completion makes the item wait again, and one more run
+   follows, on the latest state. Held by the same case and by
+   `WorkerConformance.A_completion_that_applies_a_mark_starts_the_item_again_without_a_signal`.
+5. **Then the item is deleted.** The enqueues during a run cost one more run, not one per
+   enqueue. Held by
+   `ClaimsConformance.An_enqueue_while_the_item_is_held_makes_it_run_once_more_after_its_completion`.
+
+### Log: one item per enqueue
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/log-dark.svg">
+  <img alt="Log: three enqueues, mail for order 17, webhook for order 18 and mail for order 19, become three items; each waits, runs and is deleted after its run." src="../images/log-light.svg">
+</picture>
+
+1. **An enqueue is an item.** The enqueue of the mail for order 17 adds an item, which waits.
+   Held by `ShapesConformance.Two_enqueues_without_a_key_are_two_items`.
+2. **Every enqueue is an item of its own.** The enqueues of the webhook for order 18 and of the
+   mail for order 19 add two more items. Held by the same case.
+3. **Each item runs.** A worker claims each item, and its handler gets the item's payload.
+   Held by `ShapesConformance.A_log_items_payload_reaches_its_handler`.
+4. **Each item is deleted after its run.** A log keeps no history. Held by
+   `ShapesConformance.A_log_item_is_deleted_after_success`.
+
+### Run: kept with its outcome
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../images/run-dark.svg">
+  <img alt="Run with the optional key nightly-import: an enqueue creates an item, which waits and then runs; a second enqueue with the same key while the item is active adds nothing; after success the item is kept with its outcome, completed, enqueued 10:00, finished 10:03, for the queue's finished retention." src="../images/run-light.svg">
+</picture>
+
+1. **An enqueue adds a run.** An enqueue with the key `nightly-import` adds an item, which
+   waits. Held by
+   `EnqueueConformance.An_enqueue_of_a_log_or_run_key_that_an_active_item_has_reports_KeyActive_and_writes_nothing`.
+2. **The run runs.** A worker claims the item, and its handler gets its payload. Held by
+   `ShapesConformance.A_run_is_kept_finished_with_its_attempts_its_times_and_its_last_reason`.
+3. **The same key adds nothing.** A second enqueue with the key while the item is active adds
+   nothing and reports `KeyActive`. Held by
+   `EnqueueConformance.An_enqueue_of_a_log_or_run_key_that_an_active_item_has_reports_KeyActive_and_writes_nothing`.
+4. **The run is kept.** After success the item is kept with its outcome, completed, enqueued
+   10:00, finished 10:03, for the queue's finished retention. Held by
+   `ShapesConformance.A_run_is_kept_finished_with_its_attempts_its_times_and_its_last_reason`.
+
+The cases are in `src/Moltaro.Work.TestSupport/Conformance` and run on each database.
+
+## What an application can rely on
+
+- **A coalescing item runs on the latest state.** Any number of enqueues while it waits are
+  one item, and any number during a run are one more run; none is lost.
+- **A log item is handled once per enqueue,** at least once, and deleted after success.
+- **A run is kept** with its status, attempts, times and last reason for the queue's finished
+  retention, and an application reads that history from the table, as
+  [Reading the tables](../storage.md#reading-the-tables) shows.
+- **A key of a log item or a run is free again** once its item finished or died. An item that
+  must be handled at most once, ever, needs the application's own unique row, written in the
+  same transaction.
