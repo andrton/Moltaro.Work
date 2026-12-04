@@ -2659,6 +2659,10 @@ no other role in the epic · **Needs:** S15A, and the light-track change that re
       started with `MEMORY_OPTIMIZED TEMPDB_METADATA = ON`, which SQL Server 2019 offers against this contention. The
       shared container is not restarted.
     - The pull request gives both rates. What follows from them is the owner's.
+    - **The owner's decision** (4 December 2026). On a container of its own, run back to back, SQL Server wrote 1,213
+      and 1,920 enqueues per second with memory-optimized tempdb metadata, and 1,262 and 109 without it, the 109 an
+      outlier of the loaded machine: the setting brought no clear gain. So `docs/storage.md` states the slowness and its
+      cause, and an enqueue without the table variable is planned after the first release, not in this epic.
   - **Time.** A backlog takes about 10 s to write on PostgreSQL, 20 s on MySQL and 60 to 70 s on SQL Server.
 - **The index of scoped queues** (the owner's rule of 1 December 2026). On each provider the index is added where one
   scoped claim of a batch takes more than 100 ms, or where the scoped drain takes more than twice as long as the unscoped
@@ -2768,7 +2772,7 @@ no other role in the epic · **Needs:** S15A, and the light-track change that re
 - **Out of scope.**
   - Tests gated on times.
   - An index or any change of the library's SQL, which is S16A's if the rule triggers.
-  - A change of SQL Server's table variables, which waits for the owner.
+  - A change of SQL Server's table variables, which the owner planned after the first release (4 December 2026).
   - Any change of behavior.
 
 ### S18 · The release of 0.1.0

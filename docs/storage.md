@@ -298,6 +298,11 @@ bytes.
   Server has then rolled the transaction back. Inside its batch the enqueue handles the duplicate key
   that a concurrent insert of its key causes, once that insert committed, as an enqueue into that
   item; every other error reaches the caller unchanged.
+- **Concurrent enqueues.** The batch of an enqueue declares a table variable, which SQL Server
+  creates in tempdb, so enqueues in many transactions at once wait for each other on the pages of
+  tempdb, and they write fewer items per second than on PostgreSQL and MySQL, as the figures of
+  [`README.md`](../README.md) show. `MEMORY_OPTIMIZED TEMPDB_METADATA = ON` brought no clear gain
+  in the measurements. An enqueue without the table variable is planned.
 - **Cancellation.** Microsoft.Data.SqlClient reports the cancellation of a command it sent as a
   `SqlException` of error number 0 or 3980, with "Operation cancelled by user." among its errors,
   and of a command not yet sent as an `InvalidOperationException`: that is the caller's
