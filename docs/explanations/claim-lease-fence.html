@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How an item is claimed, leased and fenced — Moltaro.Work</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --panel: #f6f8fa;
+    --link: #0969da; --accent: #0969da; --accent-bg: #ddf4ff; --ok: #1a7f37; --ok-bg: #dafbe1;
+    --no: #cf222e; --no-bg: #ffebe9; --mark: #9a6700; --mark-bg: #fff8c5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1117; --fg: #f0f6fc; --muted: #9198a1; --line: #3d444d; --panel: #151b23;
+      --link: #4493f8; --accent: #4493f8; --accent-bg: #132339; --ok: #3fb950; --ok-bg: #12301c;
+      --no: #f85149; --no-bg: #3c1618; --mark: #d29922; --mark-bg: #2e2410;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 940px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 1.7rem; line-height: 1.25; margin: 0 0 8px; }
+  h2 { font-size: 1.25rem; margin: 40px 0 8px; }
+  h3 { font-size: 1.05rem; margin: 24px 0 6px; }
+  p { margin: 8px 0; }
+  ul, ol { padding-left: 24px; margin: 8px 0; }
+  li { margin: 4px 0; }
+  a { color: var(--link); }
+  code { font: .88em ui-monospace, "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere; }
+  td code { white-space: nowrap; }
+  table { border-collapse: collapse; margin: 12px 0; font-size: .95rem; }
+  th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--panel); }
+  .lead { color: var(--muted); }
+  .status { border-left: 3px solid var(--accent); background: var(--panel); padding: 10px 14px; margin: 18px 0; font-size: .93rem; }
+  blockquote { margin: 16px 0; padding: 10px 16px; border-left: 3px solid var(--ok); background: var(--panel); font-size: 1.05rem; }
+  figure { margin: 20px 0 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  figure svg { display: block; width: 100%; height: auto; background: var(--panel); }
+  .controls { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+  button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--fg); cursor: pointer; }
+  button:hover { border-color: var(--fg); }
+  button:disabled { opacity: .45; cursor: default; }
+  .count { color: var(--muted); font-size: .9rem; margin-left: auto; }
+  .caption { padding: 14px; border-top: 1px solid var(--line); min-height: 132px; }
+  details { margin: 12px 0 0; }
+  summary { cursor: pointer; color: var(--muted); }
+
+  /* the drawings */
+  svg text { fill: var(--fg); font: 13px system-ui, -apple-system, "Segoe UI", sans-serif; }
+  svg .small { font-size: 12px; fill: var(--muted); }
+  svg .head { font-size: 12px; fill: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
+  svg .mono { font: 13px ui-monospace, "Cascadia Mono", Consolas, monospace; }
+  svg .name { font-weight: 700; font-size: 15px; }
+  svg .box { fill: var(--bg); stroke: var(--line); stroke-width: 1.2; }
+  svg .flow { stroke: var(--line); stroke-width: 2; fill: none; }
+  svg .tip { fill: var(--line); }
+  svg .ok { fill: var(--ok); }
+  svg .no { fill: var(--no); }
+  svg text.okt { fill: var(--ok); font-weight: 600; }
+  svg text.not { fill: var(--no); font-weight: 600; }
+  svg .msg { transition: transform .9s ease, opacity .4s ease; }
+  svg .fade { transition: opacity .5s ease; }
+  @media (prefers-reduced-motion: reduce) { svg .msg, svg .fade { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>How an item is claimed, leased and fenced</h1>
+
+  <p class="lead">An explanation for a developer who uses the library, not a specification. The rules are <a href="../concept.md#rules">concept §3, "Rules"</a> 4, 5, 6, 9 and 10, and what each operation does to an item is <a href="../storage.md#the-provider-contract">the provider contract</a>. The same text without the animation is in <a href="claim-lease-fence.md">claim-lease-fence.md</a>.</p>
+
+  <p class="status"><b>Status.</b> Built, on PostgreSQL, SQL Server and MySQL. Every step below is held by a case of the conformance suite, which each provider passes on its real database.</p>
+
+  <h2>The idea</h2>
+
+  <blockquote>A claim makes an item held by one worker for a lease, and gives it a new fence. Every later write of that holder presents the fence. Once a lease has ended, the next claim takes the item with a new fence, and the old holder's writes are refused.</blockquote>
+
+  <p>Nothing has to free an item whose holder died: its lease ends by the database's clock, and the next claim takes it. A worker that lost its lease may still be running its handler, so the handler may run twice for one item; the fence makes sure that only one of the two completes it.</p>
+
+  <h2>The parts</h2>
+
+  <ul>
+    <li><b>Claim.</b> A worker asks the store for a batch of claimable items: waiting items whose due time has come, and held items whose lease has ended, those first. Each item it takes becomes held, its fence and its attempts grow by one, and its lease ends a lease's length after the database's now. Two claims at once never take the same item.</li>
+    <li><b>Fence.</b> A number of the item that grows by one with every claim and is never reset. The claim hands it to the holder, and with the item's id it names that one claim.</li>
+    <li><b>Lease.</b> How long the item belongs to its holder. The holder keeps it with heartbeats while its handler runs. When it ends, the item is claimable again.</li>
+    <li><b>Fenced write.</b> A heartbeat, a completion, a retry, a give-up or a release. It applies only to an item that is held with the fence that the write presents; otherwise it writes nothing and reports the refusal.</li>
+    <li><b>Scope row.</b> In a scoped queue, a claim also writes a row for the item's scope that names the held item. While that row exists, no other item of the scope is claimed.</li>
+  </ul>
+
+  <p>Every time is the database's, so workers whose clocks disagree still agree on when a lease ends.</p>
+
+  <h2>Step by step</h2>
+
+  <p>The steps follow one coalescing queue and two workers, A and B, each with a store of its own. The lease is 30 seconds. Steps 8 to 10 follow a scoped queue of imports, whose two items belong to one scope, <code>customer-7</code>.</p>
+
+  <figure>
+    <svg viewBox="0 0 900 420" role="img" aria-label="Two workers, A and B, and the database: the items of the queue with their state, fence, attempts and lease end, the rows of the scopes, and the database's clock. A message moves from a worker to the database for each claim, heartbeat or completion, and the worker shows whether the database applied it or refused it.">
+      <defs>
+        <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path class="tip" d="M0 0 L10 5 L0 10 z"/>
+        </marker>
+      </defs>
+
+      <text class="head" x="20" y="38">Workers</text>
+      <rect class="box" x="20" y="50" width="226" height="120" rx="8"/>
+      <text class="name" x="36" y="78">A</text>
+      <text id="a1" x="36" y="106"></text>
+      <text id="a2" x="36" y="130"></text>
+      <rect class="box" x="20" y="240" width="226" height="120" rx="8"/>
+      <text class="name" x="36" y="268">B</text>
+      <text id="b1" x="36" y="296"></text>
+      <text id="b2" x="36" y="320"></text>
+
+      <path class="flow" marker-end="url(#tip)" d="M248 110 L376 110"/>
+      <path class="flow" marker-end="url(#tip)" d="M248 300 L376 300"/>
+
+      <text class="head" x="384" y="38">Database</text>
+      <rect class="box" x="384" y="50" width="496" height="350" rx="10"/>
+      <text id="queue" class="small" x="400" y="76"></text>
+      <text id="clock" class="mono" x="864" y="76" text-anchor="end"></text>
+
+      <text class="small" x="400" y="108">item</text>
+      <text class="small" x="494" y="108">scope</text>
+      <text class="small" x="590" y="108">state</text>
+      <text class="small" x="666" y="108">fence</text>
+      <text class="small" x="716" y="108">attempts</text>
+      <text class="small" x="784" y="108">lease ends</text>
+      <path class="flow" d="M396 118 L868 118"/>
+      <g id="row1" class="fade">
+        <text id="r1item" class="mono" x="400" y="146"></text>
+        <text id="r1scope" class="mono" x="494" y="146"></text>
+        <text id="r1state" x="590" y="146"></text>
+        <text id="r1fence" class="mono" x="666" y="146"></text>
+        <text id="r1attempts" class="mono" x="716" y="146"></text>
+        <text id="r1lease" class="mono" x="784" y="146"></text>
+      </g>
+      <g id="row2" class="fade">
+        <text id="r2item" class="mono" x="400" y="178"></text>
+        <text id="r2scope" class="mono" x="494" y="178"></text>
+        <text id="r2state" x="590" y="178"></text>
+        <text id="r2fence" class="mono" x="666" y="178"></text>
+        <text id="r2attempts" class="mono" x="716" y="178"></text>
+        <text id="r2lease" class="mono" x="784" y="178"></text>
+      </g>
+
+      <text class="small" x="400" y="242">scope rows</text>
+      <path class="flow" d="M396 252 L868 252"/>
+      <text id="scope" class="mono" x="400" y="280"></text>
+
+      <text class="small" x="400" y="352">A write applies only to an item held with the fence it presents.</text>
+      <text class="small" x="400" y="374">A claim takes items whose lease ended before waiting items.</text>
+
+      <g id="ma" class="msg" opacity="0"><circle r="8"/><text id="mat" x="-14" y="-10" text-anchor="end"></text></g>
+      <g id="mb" class="msg" opacity="0"><circle r="8"/><text id="mbt" x="-14" y="-10" text-anchor="end"></text></g>
+    </svg>
+    <div class="controls">
+      <button id="prev" type="button">← Back</button>
+      <button id="play" type="button">Pause</button>
+      <button id="next" type="button">Next →</button>
+      <span class="count" id="count"></span>
+    </div>
+    <div class="caption" id="caption" aria-live="polite"></div>
+  </figure>
+
+  <details>
+    <summary>All steps as text</summary>
+
+    <ol id="steps">
+      <li><b>An item waits.</b> A transaction enqueued <code>invoice-7</code> and committed. The item is waiting and due now, with fence 0 and no attempts. Held by <code>A_committed_item_is_claimable</code>.</li>
+      <li><b>A claim takes it, with a new fence.</b> A and B claim at the same moment. A's claim takes the item: it is held, its fence and its attempts become 1, and its lease ends at 10:00:30 by the database's clock. B's claim does not get it. Held by <code>Many_claimers_at_once_never_return_one_item_twice</code> and <code>Many_claimers_at_once_together_return_every_item</code>.</li>
+      <li><b>A heartbeat moves the lease.</b> A's handler runs. At 10:00:10 A renews its lease with fence 1, and the lease now ends at 10:00:40. Held by <code>A_heartbeat_moves_the_lease</code>.</li>
+      <li><b>The lease ends.</b> A's process stops answering, so no heartbeat comes. At 10:00:40 the lease ends by the database's clock, and the item is claimable again, though it is still marked held: nothing has to free it. Held by <code>The_next_claimable_time_is_never_a_lease_end_and_zero_once_a_lease_ended</code>.</li>
+      <li><b>The claim again, with a new fence.</b> B claims and takes the item before any waiting item: it is held by B with fence 2, attempt 2, and a lease that ends at 10:01:11. Held by <code>An_item_whose_lease_ended_is_claimed_again_as_its_next_attempt_with_a_new_fence</code> and <code>A_claim_takes_an_item_whose_lease_ended_before_a_waiting_item_that_was_due_earlier</code>.</li>
+      <li><b>The old holder is refused.</b> A comes back, its handler done, and completes with fence 1. The item is held with fence 2, so the completion is refused and writes nothing; so is A's heartbeat, and a retry, a give-up or a release would be too. Held by <code>The_heartbeat_and_the_completion_of_a_holder_whose_item_was_claimed_again_are_refused</code> and <code>A_retry_a_give_up_or_a_release_with_a_reclaimed_fence_is_refused_and_writes_nothing</code>.</li>
+      <li><b>The current holder completes.</b> B's handler ends, and B completes with fence 2. The write applies, and the coalescing item is deleted. Held by <code>Of_two_holders_of_one_item_only_the_current_one_completes_it</code>.</li>
+      <li><b>A scope row holds the scope.</b> In the scoped queue, A's claim took <code>import-1</code> with fence 1 and wrote the row of <code>customer-7</code>, which names <code>import-1</code>. <code>import-2</code> of the same scope is due, but B's claim does not take it while that row exists; items of other scopes it would take. Held by <code>No_item_is_claimed_while_another_item_of_its_scope_is_held</code> and <code>Concurrent_claimers_never_hold_two_items_of_one_scope_at_once</code>.</li>
+      <li><b>The write that ends the hold frees the scope.</b> A completes <code>import-1</code> with fence 1: the item is deleted, and so is the row of <code>customer-7</code>. B's next claim takes <code>import-2</code>, with fence 1 and a row of <code>customer-7</code> that names it. Held by <code>A_write_that_ends_a_hold_deletes_its_scope_row_and_the_next_item_of_the_scope_is_claimed</code>.</li>
+      <li><b>A lease that ends keeps the scope.</b> B stops answering, and its lease ends. A's claim takes <code>import-2</code> again, with fence 2, and the row of <code>customer-7</code> still names it, so no other item of the scope is taken meanwhile. B's late completion, with fence 1, is refused and leaves A's row in place. Held by <code>When_a_held_items_lease_ends_that_item_and_no_other_of_its_scope_is_claimed</code> and <code>A_write_with_a_reclaimed_fence_leaves_the_scope_row_of_the_current_holder</code>.</li>
+    </ol>
+
+  </details>
+
+  <p>The cases are in <code>src/Moltaro.Work.TestSupport/Conformance</code>, in <code>ClaimsConformance</code> and <code>ScopesConformance</code>, and run in each provider's test project.</p>
+
+  <h2>What an application can rely on</h2>
+
+  <ul>
+    <li><b>One holder at a time.</b> Two claims never take the same item, and two items of one scope are never held at once.</li>
+    <li><b>A refused write changes nothing.</b> A holder whose lease was reclaimed cannot complete, retry, give up or release the item; the store reports the refusal, and the worker reports it as <code>Refused</code>.</li>
+    <li><b>At least once.</b> A handler may run again for an item, after a lost lease or a stop, so a handler is written to be idempotent.</li>
+    <li><b>A dead holder costs at most a lease and an idle bound.</b> Its item is claimed by the next claim of any worker after its lease ended; <a href="waking.md">How a worker wakes without polling</a> says when that claim comes.</li>
+    <li><b>No lock is held across a handler.</b> A claim and each write are short transactions of the store's own; between them the item is protected by its lease and its fence alone.</li>
+  </ul>
+</main>
+<script>
+(function () {
+  // STEPS: 10
+  var INVOICES = "queue invoices, coalescing, lease 30 s";
+  var IMPORTS = "queue imports, scoped, lease 30 s";
+  var NONE = { item: "", scope: "", state: "", fence: "", attempts: "", lease: "" };
+  var GONE = function (item, scope) { return { item: item, scope: scope, state: "deleted", fence: "", attempts: "", lease: "", gone: true }; };
+  var ROW = function (item, scope, state, fence, attempts, lease, ended) {
+    return { item: item, scope: scope, state: state, fence: fence, attempts: attempts, lease: lease, ended: ended };
+  };
+  var IDLE = ["holds nothing", ""];
+
+  // One entry per item of the list "All steps as text", in the same order. a and b: what each worker holds and the
+  // result of its last write, ok or refused; ma and mb: the message each sends in the step, with its outcome.
+  var steps = [
+    { queue: INVOICES, clock: "10:00:00", a: IDLE, b: IDLE,
+      rows: [ROW("invoice-7", "", "waiting", "0", "0", ""), NONE], scope: "not a scoped queue" },
+    { queue: INVOICES, clock: "10:00:00",
+      a: ["holds invoice-7, fence 1", ["ok", "claim: took it"]], b: ["holds nothing", ["", "claim: did not get it"]],
+      rows: [ROW("invoice-7", "", "held", "1", "1", "10:00:30"), NONE], scope: "not a scoped queue",
+      ma: ["claim", "ok"], mb: ["claim", ""] },
+    { queue: INVOICES, clock: "10:00:10",
+      a: ["holds invoice-7, fence 1", ["ok", "heartbeat, fence 1: applied"]], b: IDLE,
+      rows: [ROW("invoice-7", "", "held", "1", "1", "10:00:40"), NONE], scope: "not a scoped queue",
+      ma: ["heartbeat, fence 1", "ok"] },
+    { queue: INVOICES, clock: "10:00:40",
+      a: ["stopped answering", ["", "no heartbeat"]], b: IDLE,
+      rows: [ROW("invoice-7", "", "held", "1", "1", "10:00:40", true), NONE], scope: "not a scoped queue" },
+    { queue: INVOICES, clock: "10:00:41",
+      a: ["stopped answering", ["", "no heartbeat"]], b: ["holds invoice-7, fence 2", ["ok", "claim: took it"]],
+      rows: [ROW("invoice-7", "", "held", "2", "2", "10:01:11"), NONE], scope: "not a scoped queue",
+      mb: ["claim", "ok"] },
+    { queue: INVOICES, clock: "10:00:45",
+      a: ["holds nothing", ["no", "complete, fence 1: refused"]], b: ["holds invoice-7, fence 2", ["ok", "claim: took it"]],
+      rows: [ROW("invoice-7", "", "held", "2", "2", "10:01:11"), NONE], scope: "not a scoped queue",
+      ma: ["complete, fence 1", "no"] },
+    { queue: INVOICES, clock: "10:00:50",
+      a: ["holds nothing", ["no", "complete, fence 1: refused"]], b: ["holds nothing", ["ok", "complete, fence 2: applied"]],
+      rows: [GONE("invoice-7", ""), NONE], scope: "not a scoped queue",
+      mb: ["complete, fence 2", "ok"] },
+    { queue: IMPORTS, clock: "10:05:00",
+      a: ["holds import-1, fence 1", ["ok", "claim: took it"]], b: ["holds nothing", ["", "claim: took nothing of customer-7"]],
+      rows: [ROW("import-1", "customer-7", "held", "1", "1", "10:05:30"), ROW("import-2", "customer-7", "waiting", "0", "0", "")],
+      scope: "customer-7 → import-1", mb: ["claim", ""] },
+    { queue: IMPORTS, clock: "10:05:10",
+      a: ["holds nothing", ["ok", "complete, fence 1: applied"]], b: ["holds import-2, fence 1", ["ok", "claim: took it"]],
+      rows: [GONE("import-1", "customer-7"), ROW("import-2", "customer-7", "held", "1", "1", "10:05:40")],
+      scope: "customer-7 → import-2", ma: ["complete, fence 1", "ok"], mb: ["claim", "ok"] },
+    { queue: IMPORTS, clock: "10:05:41",
+      a: ["holds import-2, fence 2", ["ok", "claim: took it"]], b: ["holds nothing", ["no", "complete, fence 1: refused"]],
+      rows: [GONE("import-1", "customer-7"), ROW("import-2", "customer-7", "held", "2", "2", "10:06:11")],
+      scope: "customer-7 → import-2", ma: ["claim", "ok"], mb: ["complete, fence 1", "no"] }
+  ];
+
+  var $ = function (id) { return document.getElementById(id); };
+  var FROM = { a: [258, 110], b: [258, 300] };
+  var TO = { a: [364, 110], b: [364, 300] };
+
+  function place(el, xy) { el.style.transform = "translate(" + xy[0] + "px," + xy[1] + "px)"; }
+
+  function text(id, value, cls) {
+    $(id).textContent = value;
+    if (cls !== undefined) { $(id).setAttribute("class", cls); }
+  }
+
+  function message(who, m, forward) {
+    var el = $("m" + who);
+    if (!m) { el.setAttribute("opacity", 0); return; }
+    $("m" + who + "t").textContent = m[0];
+    el.querySelector("circle").setAttribute("class", m[1] === "ok" ? "ok" : m[1] === "no" ? "no" : "tip");
+    // A message of a step that the figure moves forward to travels from its worker; otherwise it is shown where it
+    // arrived.
+    el.style.transition = "none";
+    place(el, forward ? FROM[who] : TO[who]);
+    el.getBoundingClientRect();
+    el.style.transition = "";
+    el.setAttribute("opacity", 1);
+    place(el, TO[who]);
+  }
+
+  function worker(who, w) {
+    text(who + "1", w[0]);
+    var result = w[1];
+    if (typeof result === "string") { text(who + "2", result, "small"); return; }
+    text(who + "2", result[1], result[0] === "ok" ? "okt" : result[0] === "no" ? "not" : "small");
+  }
+
+  function row(n, r) {
+    text("r" + n + "item", r.item, "mono");
+    text("r" + n + "scope", r.scope, "mono");
+    text("r" + n + "state", r.state, r.state === "held" ? "okt" : "");
+    text("r" + n + "fence", r.fence, "mono");
+    text("r" + n + "attempts", r.attempts, "mono");
+    text("r" + n + "lease", r.ended ? r.lease + ", ended" : r.lease, r.ended ? "mono not" : "mono");
+    $("row" + n).setAttribute("opacity", r.gone ? 0.5 : 1);
+  }
+
+  function show(at, forward) {
+    var s = steps[at];
+    text("queue", s.queue);
+    text("clock", "now " + s.clock);
+    worker("a", s.a);
+    worker("b", s.b);
+    row(1, s.rows[0]);
+    row(2, s.rows[1]);
+    text("scope", s.scope, s.scope.indexOf("→") > 0 ? "mono" : "small");
+    message("a", s.ma, forward);
+    message("b", s.mb, forward);
+  }
+
+  // Steps through the figure: it plays on its own, one step every eight seconds, and stops at the last; the buttons
+  // step back and forth, and Play starts again. The caption of a step is its item of "All steps as text".
+  function player(count, show) {
+    var $ = function (id) { return document.getElementById(id); };
+    var captions = document.querySelectorAll("details ol li");
+    var at = 0, timer = null, STEP_MS = 8000;
+
+    function render(forward) {
+      show(at, forward);
+      $("caption").innerHTML = captions[at].innerHTML;
+      $("count").textContent = "Step " + (at + 1) + " of " + count;
+      $("prev").disabled = at === 0;
+      $("next").disabled = at === count - 1;
+    }
+
+    function stop() { clearTimeout(timer); timer = null; $("play").textContent = "Play"; }
+
+    function play() {
+      $("play").textContent = "Pause";
+      timer = setTimeout(function tick() {
+        if (at === count - 1) { stop(); return; }
+        at++; render(true);
+        timer = setTimeout(tick, STEP_MS);
+      }, STEP_MS);
+    }
+
+    $("prev").onclick = function () { stop(); if (at > 0) { at--; render(false); } };
+    $("next").onclick = function () { stop(); if (at < count - 1) { at++; render(true); } };
+    $("play").onclick = function () {
+      if (timer) { stop(); return; }
+      if (at === count - 1) { at = 0; render(false); }
+      play();
+    };
+
+    render(false);
+    play();
+  }
+
+  player(steps.length, show);
+})();
+</script>
+</body>
+</html>
