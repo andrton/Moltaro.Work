@@ -13,6 +13,7 @@ namespace Moltaro.Work.PostgreSql.Tests.Store;
 // bounds its statement by a second. Each case has a database of its own, whose tables autovacuum leaves alone, so that
 // the statistics it takes before the burst are still those of the small queue when the statement runs. The burst is
 // written with SQL of the case, which is faster than as many enqueues and leaves the same rows.
+[Collection<RunAloneCollection>]
 public sealed class StaleStatisticsTests
 {
     // Far more than a bounded statement needs on these rows, and far less than one that scans per row.
