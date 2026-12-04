@@ -900,9 +900,9 @@ public abstract class RetriesConformance
     }
 
     // A store whose statements are counted retries a batch, releases one, gives one up and requeues the dead items, as
-    // workers and an application do.
+    // workers and an application do: each write is one statement, as the rule "Statements" of docs/storage.md fixes it.
     [Fact]
-    public async Task The_statements_per_item_of_a_retry_a_release_a_give_up_and_a_requeue_are_written_to_the_output()
+    public async Task A_retry_a_release_a_give_up_and_a_requeue_each_cost_one_statement_per_item()
     {
         const int batch = 10;
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -943,8 +943,10 @@ public abstract class RetriesConformance
 
         double requeue = (double)(statements.Value - beforeRequeue) / batch;
 
-        TestContext.Current.TestOutputHelper?.WriteLine(FormattableString.Invariant(
-            $"Statements per item in a batch of {batch}: retry {retry}, release {release}, give-up {giveUp}, requeue {requeue}."));
+        Assert.Equal(1, retry);
+        Assert.Equal(1, release);
+        Assert.Equal(1, giveUp);
+        Assert.Equal(1, requeue);
     }
 
     // Has an open transaction enqueue the key of a held item, which marks the item to run again and locks its row, starts

@@ -636,8 +636,6 @@ public abstract class RetentionConformance
         }
 
         int sent = statements.Value - before;
-        TestContext.Current.TestOutputHelper?.WriteLine(FormattableString.Invariant(
-            $"Statements per item of {items} woken items while a transaction locks an expired item: {(double)sent / items}."));
 
         Assert.Equal(items * 4, sent);
         Assert.Equal(4, await ReadStateAsync(dead.ItemId, cancellationToken));

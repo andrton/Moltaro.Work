@@ -114,6 +114,37 @@ public abstract class EnqueueConformance
         Assert.Equal(added.ItemId, later.ItemId);
     }
 
+    // Several transactions at once, each at the isolation its connection gives it, enqueue new keys and commit, as the
+    // concurrent requests of an application do; the keys of the transactions sort among each other. Every item is then
+    // waiting. On MySQL that isolation is REPEATABLE READ, at which InnoDB copies an explicit lock of a row that the
+    // transaction inserted as a gap lock when a page of the key tables splits: an enqueue of a new key that updated a row
+    // it inserted would have these transactions wait for each other and deadlock (1213).
+    [Fact]
+    public async Task Many_new_keys_that_concurrent_transactions_enqueue_at_the_default_isolation_all_commit()
+    {
+        const int transactions = 20;
+        const int items = 7500;
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+
+        await Task.WhenAll(Enumerable.Range(0, transactions).Select(async transaction =>
+        {
+            await using DbConnection connection = await _database.OpenConnectionAsync(cancellationToken);
+            await using DbTransaction enqueuing = await connection.BeginTransactionAsync(cancellationToken);
+
+            for (int invoice = transaction; invoice < items; invoice += transactions)
+            {
+                WorkEnqueueResult enqueued = await store.EnqueueAsync(enqueuing, queue, $"invoice-{invoice}", null, null, null, cancellationToken);
+                Assert.Equal(WorkEnqueueStatusEnum.Added, enqueued.Status);
+            }
+
+            await enqueuing.CommitAsync(cancellationToken);
+        }));
+
+        Assert.Equal(items, (await store.GetNextDueAsync(queue, cancellationToken)).Depth);
+    }
+
     // Q4: the enqueue of a key that another transaction's uncommitted enqueue added waits for that transaction. Its token
     // is cancelled once it waits, and its task ends cancelled, whatever the driver reports of the command it cancelled:
     // that is the caller's cancellation, not a database error.
