@@ -1,4 +1,5 @@
 using System.Data.Common;
+using System.Diagnostics;
 using System.Globalization;
 using Moltaro.Signals;
 using Moltaro.Work.TestSupport.Doubles;
@@ -281,6 +282,7 @@ public abstract class RetentionConformance
         CancellationToken cancellationToken = deadline.Token;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = ShortRetention });
         IWorkStore store = _database.CreateStore();
+        var sinceGiveUp = Stopwatch.StartNew();
         WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "invoice-7", cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
@@ -293,10 +295,14 @@ public abstract class RetentionConformance
         await using var worker = ConformanceWorker.Start(client, queue, handler, options);
 
         // The deadline is the retention that the database counted, less the moments since the give-up, rounded up to a
-        // millisecond: it lies within the last second before the retention, and no timer is armed earlier.
+        // millisecond. Those moments are the arrangement of the case: the rest of the give-up, the start of the signal
+        // host and of the worker, its check of the database and its first claim, up to the database's now at its look,
+        // which a slow moment makes longer than a second. They are shorter than the real time since before the give-up,
+        // read once the worker's timer is armed, so the deadline lies within that time and a millisecond before the
+        // retention, and no timer is armed earlier.
         DateTimeOffset expiresAt = start + ShortRetention;
         await clock.WaitForTimerAsync(expiresAt, cancellationToken);
-        Assert.False(clock.IsTimerDueBy(expiresAt - TimeSpan.FromSeconds(1)));
+        Assert.False(clock.IsTimerDueBy(expiresAt - sinceGiveUp.Elapsed - TimeSpan.FromMilliseconds(1)));
         Assert.Equal(4, await ReadStateAsync(dead.ItemId, cancellationToken));
 
         await _database.MoveClockAsync(queue, ShortRetention, cancellationToken);

@@ -31,8 +31,14 @@ concurrently.
   Otherwise it writes nothing and reports the refusal: `false`, or the claim among those
   `HeartbeatAsync` refused.
 - **Errors.** A failure of the database reaches the caller as the driver's `DbException`, through
-  the task. An enqueue neither catches nor retries it: the caller rolls its transaction back and
-  retries it, as for any write. A refusal of a requeue is a status, never a unique violation.
+  the task. A database error that ends the enqueue reaches the caller through the task, as the
+  driver's `DbException`, and the transaction is as its database leaves it: rolled back, aborted, or
+  with that statement alone undone. The provider retries neither that statement nor the transaction.
+  Inside its statement it may handle one error itself: the duplicate key that a concurrent enqueue of
+  the same key causes once that enqueue committed, which it takes as an enqueue into that item. Each
+  provider documents which errors its enqueue can raise at which isolation. The caller rolls its
+  transaction back and retries it, as for any write. A refusal of a requeue is a status, never a
+  unique violation.
 - **Cancellation.** Once the token of an operation is cancelled, the task ends cancelled, and a
   requeue that committed completes with its status, as `IWorkStore` states for every store. The
   SQL Server and MySQL stores also end it cancelled where their driver reports the cancellation as
@@ -42,6 +48,8 @@ concurrently.
   `CheckDatabaseAsync` aside, sends one command or one batch in it: one round trip, however many
   statements it holds. BEGIN and COMMIT count as none. So a worker sends the same statements on every
   database, and its statements per item compare.
+- **Bounds.** A claim is asked for 1 to 1,000 items and a heartbeat gets at most 1,000 claims, as
+  many as a worker has lanes (`WorkWorkerOptions.Lanes`); a provider may rely on it.
 
 What each operation does to an item, all times by the database's clock:
 
@@ -308,9 +316,12 @@ and, once it committed, leaves its item out with a warning instead of failing wi
   which `MySqlWorkStore.SchemaScript` returns. `ApplySchemaAsync` applies it where it is
   missing; an application with a migration tool of its own applies it once with that tool
   instead. MySQL commits every `CREATE TABLE` at once, also inside a transaction, so a script
-  or a call of `ApplySchemaAsync` that fails halfway leaves the tables it created behind, and
-  the next call of `ApplySchemaAsync` completes them. The tables are created in the
-  connection's database, its default schema, where the store looks for them.
+  or a call of `ApplySchemaAsync` that fails halfway leaves the tables it created behind. The
+  script creates each table only where it is missing and writes its version row last, after the
+  last table, so the version row proves the tables, and the script applied again, by
+  `ApplySchemaAsync` where the row is missing or by the migration tool, completes what a run that
+  failed halfway left. The tables are created in the connection's database, its default schema,
+  where the store looks for them.
 - **Isolation.** The store's own transactions run at READ COMMITTED, which it sets on each. The
   caller's transaction of an enqueue may run at any isolation. MySqlConnector sets the level of
   each transaction it begins for the session, REPEATABLE READ where none is named, so only a
@@ -328,16 +339,18 @@ and, once it committed, leaves its item out with a warning instead of failing wi
 - **The enqueue.** An enqueue is one round trip in the caller's transaction. No claim, heartbeat or
   delete waits for the caller's transaction, nor a fenced write of another item; a fenced write of
   the item that the caller wrote into waits for it, by design, and so does a second enqueue of its
-  key, which, once that transaction committed, enqueues into the same item. Enqueues of other keys
-  wait for it in two cases. At REPEATABLE READ and SERIALIZABLE, InnoDB may copy the record locks
-  of an enqueue that meets its key's rows, or deleted rows of its key not purged yet, as gap locks
-  when a page of the key tables splits: enqueues of new keys, of any queue, that sort next to the
-  locked row then wait for the caller's transaction, and concurrent transactions that each make
-  many such enqueues may deadlock (1213), which the caller retries as "Errors" of
-  [the provider contract](#the-provider-contract) says. When two enqueues race for one new key and
-  the first rolls back, the second keeps a gap lock until its transaction ends, at READ COMMITTED
-  as at REPEATABLE READ, and enqueues of new keys that sort into that gap wait for it, the first
-  keys of the next queue among them. An enqueue without a key is the insert of the item alone.
+  key, which, once that transaction committed, enqueues into the same item. A write of a holder
+  whose lease was reclaimed, of a key that a caller enqueued again, waits for that caller's
+  transaction before it is refused. Enqueues of other keys wait for it in two cases. At REPEATABLE
+  READ and SERIALIZABLE, InnoDB may copy the record locks of an enqueue that meets its key's rows,
+  or deleted rows of its key not purged yet, as gap locks when a page of the key tables splits:
+  enqueues of new keys, of any queue, that sort next to the locked row then wait for the caller's
+  transaction, and concurrent transactions that each make many such enqueues may deadlock (1213),
+  which the caller retries as "Errors" of [the provider contract](#the-provider-contract) says. When
+  two enqueues race for one new key and the first rolls back, the second keeps a gap lock until its
+  transaction ends, at READ COMMITTED as at REPEATABLE READ, and enqueues, and requeues, of keys
+  that sort into that gap wait for it, the first keys of the next queue among them. An enqueue
+  without a key is the insert of the item alone.
 - **`LAST_INSERT_ID()`.** An enqueue leaves the session's `LAST_INSERT_ID()` at a value of the
   store's, so an application that needs the id of its own insert reads it before the enqueue. The
   enqueue carries the item it meets through it, as ten times its id plus its state, which

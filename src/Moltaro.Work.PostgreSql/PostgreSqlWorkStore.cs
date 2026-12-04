@@ -425,7 +425,8 @@ public sealed class PostgreSqlWorkStore : IWorkStore
 
     // The enqueue of a coalescing item, as docs/storage.md says per state of the item of its key: one statement adds the
     // item, or coalesces into it while it waits or is held; a second statement follows only when the item is dead, and
-    // revives it. Both run in the caller's transaction, at its isolation, and neither catches a database error (W10).
+    // revives it. Both run in the caller's transaction, at its isolation: a database error that ends either reaches the
+    // caller as Npgsql raises it, and neither statement nor the transaction is retried (W10).
     private static async Task<WorkEnqueueResult> EnqueueCoalescingAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
@@ -495,8 +496,8 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         RETURNING item.id, item.id = (SELECT id FROM candidate) AS added
         """;
 
-    // The enqueue of a log or run item, in the caller's transaction, at its isolation, in one statement that catches no
-    // database error (W10).
+    // The enqueue of a log or run item, in the caller's transaction, at its isolation, in one statement: a database error
+    // that ends it reaches the caller as Npgsql raises it, and neither the statement nor the transaction is retried (W10).
     private static async Task<WorkEnqueueResult> EnqueueWithPayloadAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
