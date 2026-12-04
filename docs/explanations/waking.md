@@ -95,24 +95,29 @@ second worker of the same queue. Times are by worker 1's clock.
 9. **The look under a backlog.** A backlog keeps every claim of worker 1 filling its lane and
    finding more, so each freed lane claims at once, and no look comes. At 10:07:15 its last
    look, at 10:06:15, is an idle bound old (`IsLookIdleBoundOld`), so the claim that fills its
-   lane is followed by a look. That look finds the backlog still due, which worker 1 hands on
-   at once (`HandOnReached`), and an item that expires at 10:07:30, for which a timer waits
-   (*Expired*). Held by
-   `WaitStateTests.A_claim_that_filled_the_lanes_is_followed_by_a_look_once_the_last_look_is_an_idle_bound_old`
+   lane hands on as in step 6 and is followed by a look. That look finds the backlog still due,
+   which worker 1 hands on again at once (`HandOnReached`), and an item that expires at
+   10:07:30, for which a timer waits (*Expired*). Held by
+   `WaitStateTests.A_claim_that_filled_the_lanes_is_followed_by_a_look_once_the_last_look_is_an_idle_bound_old`,
+   `WaitDeadlineTests.Without_a_free_lane_a_reached_claimable_time_is_handed_on_at_once`
    and `RetentionConformance.A_worker_whose_claims_keep_its_lanes_full_deletes_an_expired_item_at_most_an_idle_bound_late`.
 10. **A full batch of deletes.** At 10:07:30 worker 1 deletes a batch of expired items, 1,000,
     its batch size, and looks. The look finds more expired items, so the next batch follows at
     once (`Deleted` after a full batch), after a hand-on of the backlog that the look finds too
     (`HandOnReached`). Held by
-    `WaitStateTests.After_a_full_batch_the_next_delete_comes_at_the_expiry_its_look_found` and
-    `RetentionConformance.A_worker_deletes_an_expired_item_at_its_expiry_without_a_signal`.
+    `WaitStateTests.After_a_full_batch_the_next_delete_comes_at_the_expiry_its_look_found`,
+    `WaitDeadlineTests.Without_a_free_lane_the_hand_on_wins_a_tie_with_the_expiry`,
+    `RetentionConformance.A_worker_deletes_an_expired_item_at_its_expiry_without_a_signal` and
+    `RetentionConformance.An_item_that_falls_due_during_a_busy_workers_delete_pass_after_a_look_that_found_nothing_claimable_is_handed_on`.
 11. **A batch that took fewer.** The next batch deletes 200, fewer than its size, and the look
     at 10:07:31 still finds an expired item: a transaction keeps it locked. So no delete comes
     before 10:08:31, an idle bound after that look (`Deleted` after a batch that took fewer),
     and a later look does not move that time. The backlog that the look finds is handed on
     again (`HandOnReached`). Held by
-    `WaitStateTests.After_a_delete_that_took_fewer_than_its_batch_the_next_waits_an_idle_bound_from_the_look_that_followed_it`
-    and `RetentionConformance.A_delete_behind_a_reviving_enqueue_costs_no_statement_until_its_commit_and_wake`.
+    `WaitStateTests.After_a_delete_that_took_fewer_than_its_batch_the_next_waits_an_idle_bound_from_the_look_that_followed_it`,
+    `WaitDeadlineTests.Without_a_free_lane_a_reached_expiry_waits_until_the_instant_before_which_no_delete_is_due`,
+    `RetentionConformance.A_delete_behind_a_reviving_enqueue_costs_no_statement_until_its_commit_and_wake`
+    and `RetentionConformance.An_item_that_falls_due_during_a_busy_workers_delete_pass_after_a_look_that_found_nothing_claimable_is_handed_on`.
 
 The tests of the wait state are in `src/Moltaro.Work.Tests/Policy`; the conformance cases are
 in `src/Moltaro.Work.TestSupport/Conformance` and run on each database.
