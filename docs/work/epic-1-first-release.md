@@ -326,6 +326,12 @@ here for the owner, with the sprint and the reason.
   the library works in the isolation of the transaction that calls it and runs its own at READ
   COMMITTED. The breaker of S14 found it; the owner approved it with S14 on 1 December 2026 and its
   wording as a description, not a requirement, on the same day.
+- **S15A, two waits of MySQL's store, stated.** The MySQL section of `docs/storage.md` says that a
+  write of a holder whose lease was reclaimed, of a key that a caller enqueued again, waits for that
+  caller's transaction before it is refused, and that the gap kept by the second of two enqueues
+  that raced for a new key, once the first rolled back, holds back requeues of keys in that gap as
+  well as enqueues. Both waits predate S15A and cost no guarantee; S15A's review and breaker found
+  them. The owner approved both sentences on 4 December 2026.
 - **S15A, MySQL's schema script applied as it is.** MySQL's version-1 script creates each table with
   `CREATE TABLE IF NOT EXISTS` and writes its version row last, after the last table, so that the row proves the tables
   exist and the script, applied again after a run that failed halfway, completes them; `MySqlWorkStore.ApplySchemaAsync` runs it as it
