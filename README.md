@@ -9,11 +9,13 @@ dead items, clean up by retention, wake at once with
 
 In development and not released yet. The first release is planned as version 0.1.0.
 
-It runs on:
+It runs on .NET 10, with one of these databases:
 
-- PostgreSQL 15 or later;
-- SQL Server 2019 or later, with READ_COMMITTED_SNAPSHOT on;
-- MySQL 8.4 or later.
+- PostgreSQL 15 or later, in a UTF8 database;
+- SQL Server 2019 or later, or Azure SQL Database, with READ_COMMITTED_SNAPSHOT on;
+- MySQL 8.4 or later (not MariaDB), with row-based binary logging where binary logging is on.
+
+What each database needs is in [storage](docs/storage.md).
 
 On each of them, an application can today:
 
@@ -23,12 +25,14 @@ On each of them, an application can today:
 - run workers, in a .NET generic host or without one, each with several handlers at once;
 - have failed items retried with a backoff, given up as dead items with their reason, and
   requeue a dead item;
-- run at most one item of a scope at a time, in a scoped queue;
+- run at most one item of a scope (an optional second key, such as a customer) at a time, in
+  a scoped queue;
 - keep finished runs for their history, and have finished runs and dead items deleted after
-  their retention;
+  their retentions;
 - collect the metrics of its workers.
 
-The samples in `src/Moltaro.Work.Samples` show each of these on PostgreSQL. For contributors:
+The samples in `src/Moltaro.Work.Samples` show these on PostgreSQL, all but the deletion
+after retention. For contributors:
 [current work](docs/work/README.md).
 
 ## What it is, and what it is not
@@ -251,7 +255,7 @@ In a deployment:
 - every other process registers `AddSignalClient` to that host, with the same token;
 - a process that only enqueues registers `AddWork` and no worker.
 
-Sample 08 runs both in one run. The process that enqueues registers:
+Sample 08 runs the two processes in one run. The process that enqueues registers:
 
 ```csharp
 webBuilder.Services.AddSignalClient(options =>
@@ -303,16 +307,15 @@ of the package `OpenTelemetry.Extensions.Hosting` does the same.
 
 What to know when reading them:
 
-- `idle_claims` does not tell apart a signal that comes while the worker looks at its idle
-  bound.
+- An item that a signal and the idle bound bring at the same moment counts as an idle claim.
 - `oldest_due_age` includes an item behind a held scope. It rises while a long item holds
   its scope, which is serialization, not a backlog.
-- The gauges are taken at each look of a worker: its question of when the queue next has an
-  item to claim or to delete. They cost no statement more.
-- Each process reports what its workers' last look found: the workers of one queue in one
-  process write one series.
-- A worker whose claims keep finding more items than its lanes take looks once its last look
-  is an idle bound old.
+- The gauges come with the question a worker already asks the database, of when its queue
+  next has an item to claim or to delete, so they cost no statement more.
+- Each process reports what its workers last found: the workers of one queue in one process
+  write one series.
+- Under a steady backlog, while every claim fills the worker's free lanes, the gauges are
+  refreshed about once per idle bound.
 
 ## Packages
 
@@ -326,8 +329,6 @@ What to know when reading them:
 
 Nothing is published yet. The packages will be published on [nuget.org](https://www.nuget.org)
 by the [Publish](.github/workflows/publish.yml) workflow when a version tag is pushed.
-[Branches and releases](docs/work/branches.md) describes how work reaches `main` and how a
-version is released.
 
 ## Documentation
 
@@ -335,7 +336,9 @@ version is released.
   and quality bar.
 - [Storage](docs/storage.md): the provider contract and what the schemas of PostgreSQL, SQL
   Server and MySQL mean, with what each database needs.
-- [Documentation index](docs/README.md) and [current work](docs/work/README.md).
+- [Documentation index](docs/README.md), [current work](docs/work/README.md), and
+  [branches and releases](docs/work/branches.md): how work reaches `main` and how a version
+  is released.
 - [How the project is built](AGENTS.md): architectural principles, code style and working
   rules, for people and coding agents.
 
