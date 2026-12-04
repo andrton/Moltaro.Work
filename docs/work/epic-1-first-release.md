@@ -2669,6 +2669,10 @@ no other role in the epic · **Needs:** S15A, and the light-track change that re
     - The unscoped drain runs to its end and takes U.
     - The scoped drain runs to its end, or stops once it has taken twice U. A drain that stopped meets the second
       criterion, so no drain runs longer than the rule needs. A stopped drain reports how many items it drained.
+    - **Where the claim meets the rule, no drain runs** (the owner, 4 December 2026). Once a provider's scoped claim
+      takes more than 100 ms, the rule's outcome cannot change, so the program runs neither drain there and says so. On
+      the author's machine, loaded by other work, PostgreSQL's drains had taken 47 minutes, and MySQL's unscoped drain
+      ran at about 6 items per second.
   - **The outcome.** The coordinator applies the rule and reports the figures and the outcome to the owner.
   - **Where the rule adds the index,** the work goes into S16A, a sprint on the full track with a breaker after S16:
     - the index in the three version-1 scripts;
