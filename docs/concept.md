@@ -232,12 +232,13 @@ with a delay, as sample 10 of `Moltaro.Work.Samples` shows.
 - every provider passes the conformance suite on its real database in CI;
 - no test sleeps; time is injected through `TimeProvider`.
 
-**Performance targets** (measured by a measurement program, not gating tests):
-- an item that falls due starts within one second;
-- new work starts within a wake-up;
-- statements per processed item, for claim and completion in a batch, are reported per
-  provider;
-- an idle queue sends no statement between its due times.
+**Performance targets.** A target that is exact is asserted by a test; a time is measured by a
+measurement program, never by a gating test:
+- an item that falls due starts within one second (measured);
+- new work starts within a wake-up (measured);
+- statements per processed item, for claim and completion in a batch, are the same on every
+  provider (asserted);
+- an idle queue sends no statement between its due times (asserted).
 
 **Observability.** `System.Diagnostics.Metrics` per queue:
 - depth;

@@ -2567,7 +2567,8 @@ no other role in the epic · **Needs:** S15A, and the light-track change that re
   The coordinator records the figures from its own run of the program.
 - **Where each figure is measured, once.** A statement count is exact: the rule "Statements" of `docs/storage.md` and
   the worker's rules fix it, and no machine changes it. A time is not. So a test asserts each count, the program
-  measures each time, and the program counts no statement.
+  measures each time, and the program counts no statement. Concept §9 says so, in the words the owner chose on 4
+  December 2026.
 
   | Figure | Where | How |
   | --- | --- | --- |
