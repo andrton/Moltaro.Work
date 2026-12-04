@@ -108,9 +108,9 @@ takes them, and the next claimable time still counts the locked item, until that
 A claim of a scoped queue reads every due waiting item of the queue, and its next claimable time
 every waiting item, so their cost grows linearly with the queue's backlog. The measurement program,
 `src/Moltaro.Work.Measurements`, measures on each database one scoped claim of 20 over a backlog of
-100,000 due items in 1,000 scopes, and the drain of that backlog beside the drain of 100,000 items
-without a scope; [`README.md`](../README.md) gives the figures and what they mean for an
-index of scoped queues.
+100,000 due items in 1,000 scopes and, where that claim takes 100 ms or less, the drain of that
+backlog beside the drain of 100,000 items without a scope; [`README.md`](../README.md) gives the
+figures and what they mean for an index of scoped queues.
 
 Three operations change no item. `ApplySchemaAsync` creates the version of the schema that the
 store needs where the schema is missing, changes nothing where that version is in place, and fails

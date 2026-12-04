@@ -3,8 +3,8 @@ using Moltaro.Work.Measurements.Databases;
 
 // "dotnet run -c Release" measures the times of concept section 9 on each provider whose variable names a server: on a
 // database of its own there, which it drops at the end, also after a failure or Ctrl+C. A provider without its variable
-// is named and left out. Each block is plain text. Most of the run is the backlogs and their drains, whose time follows
-// the time each database takes to commit.
+// is named and left out. Each block is plain text. Most of the run is the backlogs, and the drains where they run, whose
+// time follows the time each database takes to commit.
 using var cancellation = new CancellationTokenSource();
 
 Console.CancelKeyPress += (_, pressed) =>

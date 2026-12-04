@@ -124,6 +124,16 @@ internal sealed class ProviderMeasurement
             $"One scoped claim of {ClaimBatch} over that backlog, the median of {Claims}",
             $"{Milliseconds(claim)}, largest {Milliseconds(claims.Max())}");
 
+        // The owner's rule of 1 December 2026: the index is added where one scoped claim of a batch takes more than
+        // 100 ms, or where the scoped drain takes more than twice as long as the unscoped one. A claim that meets the
+        // rule settles it, so the drains, which can take hours, are not run (the owner, 4 December 2026).
+        if (claim > TimeSpan.FromMilliseconds(100))
+        {
+            Write("The drains", "not run, because the scoped claim already meets the owner's rule");
+            Write("The owner's rule on the index of scoped queues", "met by the scoped claim: the index of scoped queues is added");
+            return;
+        }
+
         Drain unscopedDrain = await DrainAsync(unscoped, BacklogItems, stopAfter: null, cancellationToken);
         TimeSpan u = unscopedDrain.Elapsed;
         Write($"The drain of {Count(BacklogItems)} items without a scope, one worker of {DrainLanes} lanes", Seconds(u));
@@ -136,17 +146,11 @@ internal sealed class ProviderMeasurement
                 ? $"stopped at {Seconds(scopedDrain.Elapsed)}, twice the drain without a scope, after {Count(scopedDrain.Drained)} items"
                 : Seconds(scopedDrain.Elapsed));
 
-        // The owner's rule of 1 December 2026: the index is added where one scoped claim of a batch takes more than
-        // 100 ms, or where the scoped drain takes more than twice as long as the unscoped one; a drain that stopped did.
-        bool claimSlow = claim > TimeSpan.FromMilliseconds(100);
+        // A scoped drain that stopped took more than twice as long as the unscoped one.
         bool drainSlow = scopedDrain.Stopped || scopedDrain.Elapsed > 2 * u;
-        string outcome = (claimSlow, drainSlow) switch
-        {
-            (true, true) => "met by both criteria: the index of scoped queues is added",
-            (true, false) => "met by the scoped claim: the index of scoped queues is added",
-            (false, true) => "met by the scoped drain: the index of scoped queues is added",
-            _ => "not met: the linear cost of a scoped claim stays stated",
-        };
+        string outcome = drainSlow
+            ? "met by the scoped drain: the index of scoped queues is added"
+            : "not met: the linear cost of a scoped claim stays stated";
         Write("The owner's rule on the index of scoped queues", outcome);
     }
 
