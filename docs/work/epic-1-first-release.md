@@ -2681,7 +2681,16 @@ no other role in the epic · **Needs:** S15A, and the light-track change that re
   - **Where the rule adds the index,** the work goes into S16A, a sprint on the full track with a breaker after S16:
     - the index in the three version-1 scripts;
     - a scoped claim and a look that seek each scope;
-    - the drain measured again.
+    - the drain measured again;
+    - two cases of `RetriesConformance` that load breaks, fixed in its commit of the tests (the owner, 4 December
+      2026). Both are older than S16, and neither disproves a guarantee:
+      - `A_handler_that_ignores_its_token_after_the_attempt_timeout_loses_the_item_to_the_next_claim` hangs when a
+        statement fails before its `try`, because then nothing ends the handler, and the worker's dispose waits for it.
+        Its `try` starts right after the worker starts; no assertion changes.
+      - `An_item_that_keeps_failing_is_retried_after_a_doubling_backoff_and_is_dead_after_its_attempt_limit_with_its_text`
+        fails when more than a second passes between the retry's write and the next look, because the database's clock
+        runs on while the test's clock stands. Its two margins grow from 1 s to 5 s: a delay that did not double still
+        fails, and `AttemptPolicyTests` holds the exact doubling.
 
     That is the owner's decision of 1 December 2026, after the architect's review of Stage 4. The architect expected the
     rule to trigger: on its host one scoped claim over 5,000 due items took 30, 74 and 61 ms on PostgreSQL, SQL Server
