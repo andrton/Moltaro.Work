@@ -109,8 +109,9 @@ A claim of a scoped queue reads every due waiting item of the queue, and its nex
 every waiting item, so their cost grows linearly with the queue's backlog. The measurement program,
 `src/Moltaro.Work.Measurements`, measures on each database one scoped claim of 20 over a backlog of
 100,000 due items in 1,000 scopes and, where that claim takes 100 ms or less, the drain of that
-backlog beside the drain of 100,000 items without a scope; [`README.md`](../README.md) gives the
-figures and what they mean for an index of scoped queues.
+backlog beside the drain of 100,000 items without a scope.
+[`README.md`](../README.md#performance) gives the figures and what they mean for an index of
+scoped queues.
 
 Three operations change no item. `ApplySchemaAsync` creates the version of the schema that the
 store needs where the schema is missing, changes nothing where that version is in place, and fails
@@ -301,8 +302,8 @@ bytes.
 - **Concurrent enqueues.** The batch of an enqueue declares a table variable, which SQL Server
   creates in tempdb, so enqueues in many transactions at once wait for each other on the pages of
   tempdb, and they write fewer items per second than on PostgreSQL and MySQL, as the figures of
-  [`README.md`](../README.md) show. `MEMORY_OPTIMIZED TEMPDB_METADATA = ON` brought no clear gain
-  in the measurements. An enqueue without the table variable is planned.
+  [`README.md`](../README.md#performance) show. `MEMORY_OPTIMIZED TEMPDB_METADATA = ON` brought no
+  clear gain in the measurements. An enqueue without the table variable is planned.
 - **Cancellation.** Microsoft.Data.SqlClient reports the cancellation of a command it sent as a
   `SqlException` of error number 0 or 3980, with "Operation cancelled by user." among its errors,
   and of a command not yet sent as an `InvalidOperationException`: that is the caller's

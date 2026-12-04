@@ -734,8 +734,8 @@ sprint.
 | S15 | The MySQL provider | Full | Done, in three review rounds, with a breaker |
 | S15R | The architect's list after Stage 4 | Refactoring | Done, in one review round |
 | S15A | MySQL's joins to the tables of scopes and keys, its schema script run as it is, and a probe of PostgreSQL's cancellations | Full | Done, in two review rounds, with a breaker |
-| S16 | The measurements and the explanations | Light | Not started |
-| S16A | The index of scoped queues, only where S16's drain triggers the owner's rule | Full | Not started |
+| S16 | The measurements and the explanations | Light | Done, in three review rounds |
+| S16A | The index of scoped queues, on all three providers, whose scoped claim met the owner's rule in S16 | Full | Not started |
 | S17 | Merged into S16 | — | — |
 | S18 | The release of 0.1.0 | Light | Not started |
 
@@ -2678,6 +2678,10 @@ no other role in the epic · **Needs:** S15A, and the light-track change that re
       the author's machine, loaded by other work, PostgreSQL's drains had taken 47 minutes, and MySQL's unscoped drain
       ran at about 6 items per second.
   - **The outcome.** The coordinator applies the rule and reports the figures and the outcome to the owner.
+    - The coordinator's run of 4 December 2026, on a machine that ran nothing else, measured the median scoped claim
+      at 1,109.6 ms on PostgreSQL, 297.4 ms on SQL Server and 508.2 ms on MySQL. The author's run on the machine
+      loaded by other work had measured 132.3, 326.8 and 626.2 ms.
+    - The rule is met by the scoped claim on all three providers, so S16A adds the index on each, and no drain ran.
   - **Where the rule adds the index,** the work goes into S16A, a sprint on the full track with a breaker after S16:
     - the index in the three version-1 scripts;
     - a scoped claim and a look that seek each scope;
