@@ -1,0 +1,199 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How the library is built — Moltaro.Work</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --panel: #f6f8fa;
+    --link: #0969da; --accent: #0969da; --accent-bg: #ddf4ff; --ok: #1a7f37; --ok-bg: #dafbe1;
+    --no: #cf222e; --no-bg: #ffebe9; --mark: #9a6700; --mark-bg: #fff8c5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1117; --fg: #f0f6fc; --muted: #9198a1; --line: #3d444d; --panel: #151b23;
+      --link: #4493f8; --accent: #4493f8; --accent-bg: #132339; --ok: #3fb950; --ok-bg: #12301c;
+      --no: #f85149; --no-bg: #3c1618; --mark: #d29922; --mark-bg: #2e2410;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 940px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 1.7rem; line-height: 1.25; margin: 0 0 8px; }
+  h2 { font-size: 1.25rem; margin: 40px 0 8px; }
+  h3 { font-size: 1.05rem; margin: 24px 0 6px; }
+  p { margin: 8px 0; }
+  ul, ol { padding-left: 24px; margin: 8px 0; }
+  li { margin: 4px 0; }
+  a { color: var(--link); }
+  code { font: .88em ui-monospace, "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere; }
+  td code { white-space: nowrap; }
+  table { border-collapse: collapse; margin: 12px 0; font-size: .95rem; }
+  th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--panel); }
+  .lead { color: var(--muted); }
+  .status { border-left: 3px solid var(--accent); background: var(--panel); padding: 10px 14px; margin: 18px 0; font-size: .93rem; }
+  blockquote { margin: 16px 0; padding: 10px 16px; border-left: 3px solid var(--ok); background: var(--panel); font-size: 1.05rem; }
+  figure { margin: 20px 0 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  figure svg { display: block; width: 100%; height: auto; background: var(--panel); }
+  .controls { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+  button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--fg); cursor: pointer; }
+  button:hover { border-color: var(--fg); }
+  button:disabled { opacity: .45; cursor: default; }
+  .count { color: var(--muted); font-size: .9rem; margin-left: auto; }
+  .caption { padding: 14px; border-top: 1px solid var(--line); min-height: 132px; }
+  details { margin: 12px 0 0; }
+  summary { cursor: pointer; color: var(--muted); }
+
+  /* the drawings */
+  svg text { fill: var(--fg); font: 13px system-ui, -apple-system, "Segoe UI", sans-serif; }
+  svg .small { font-size: 12px; fill: var(--muted); }
+  svg .head { font-size: 12px; fill: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
+  svg .mono { font: 13px ui-monospace, "Cascadia Mono", Consolas, monospace; }
+  svg .name { font-weight: 700; font-size: 15px; }
+  svg .box { fill: var(--bg); stroke: var(--line); stroke-width: 1.2; }
+  svg .flow { stroke: var(--line); stroke-width: 2; fill: none; }
+  svg .tip { fill: var(--line); }
+  svg .ok { fill: var(--ok); }
+  svg .no { fill: var(--no); }
+  svg text.okt { fill: var(--ok); font-weight: 600; }
+  svg text.not { fill: var(--no); font-weight: 600; }
+  svg .msg { transition: transform .9s ease, opacity .4s ease; }
+  svg .fade { transition: opacity .5s ease; }
+  @media (prefers-reduced-motion: reduce) { svg .msg, svg .fade { transition: none; } }
+    .pkg { fill: var(--bg); stroke: var(--accent); stroke-width: 1.4; }
+    .core { fill: var(--accent-bg); stroke: var(--accent); stroke-width: 1.6; }
+    .part { fill: var(--bg); stroke: var(--line); stroke-width: 1.2; }
+    .ext { fill: none; stroke: var(--muted); stroke-width: 1.2; stroke-dasharray: 5 4; }
+    .app { fill: var(--ok-bg); stroke: var(--ok); stroke-width: 1.4; }
+    .dep { stroke: var(--muted); stroke-width: 1.6; fill: none; }
+    .opt { stroke: var(--muted); stroke-width: 1.4; fill: none; stroke-dasharray: 5 4; }
+    svg .pt { font: 600 12px ui-monospace, "Cascadia Mono", Consolas, monospace; fill: var(--fg); }
+</style>
+</head>
+<body>
+<main>
+  <h1>How the library is built</h1>
+
+  <p class="lead">An explanation for a developer who uses the library, not a specification. The rules are <a href="../concept.md#2-what-it-is">concept §2, "What it is"</a>, <a href="../concept.md#4-providers">§4, "Providers"</a> and <a href="../concept.md#5-hosting">§5, "Hosting"</a>, and principle 12 of <a href="../../AGENTS.md#architectural-principles"><code>AGENTS.md</code></a>. The same text without its figure is in <a href="architecture.md">architecture.md</a>. How the library works at run time is the subject of the other explanations: <a href="claim-lease-fence.md">How an item is claimed, leased and fenced</a>, <a href="waking.md">How a worker wakes without polling</a> and <a href="shapes.md">The three shapes</a>.</p>
+
+  <p class="status"><b>Status.</b> Built. The five packages below exist, and a test of each test project checks the dependencies of its library.</p>
+
+  <h2>The idea</h2>
+
+  <blockquote>A database-neutral core holds the rules. A provider package per database holds its SQL and its schema. A thin hosting package registers queues and workers in a .NET generic host. Dependencies point one way: towards the core, and from it only to .NET and Moltaro.Signals.</blockquote>
+
+  <p>There is nothing else to run: the items live in the application's own database, and the workers run in the application's own processes.</p>
+
+  <h2>At a glance</h2>
+
+  <p>The figure shows the five packages as boxes, with an arrow from a package to each package it depends on. The core in the middle depends on .NET and on Moltaro.Signals. Each provider depends on the core and on the driver of its database. The hosting package depends on the core and on the hosting abstractions of .NET. The application, at the top, depends on the core, on one provider and, in a generic host, on the hosting package; nothing of the library depends on it.</p>
+
+  <figure>
+    <svg viewBox="0 0 900 480" role="img" aria-label="The application depends on the core, Moltaro.Work, on one provider and, in a generic host, on Moltaro.Work.Hosting. Moltaro.Work.Hosting depends on the core and on the hosting abstractions of .NET; Moltaro.Work.PostgreSql on the core and Npgsql; Moltaro.Work.SqlServer on the core and Microsoft.Data.SqlClient; Moltaro.Work.MySql on the core and MySqlConnector. Inside the core, the public contract and the worker use the pure decisions of the folder Policy. The core depends on .NET and on Moltaro.Signals. Nothing of the library depends on the application.">
+      <defs>
+        <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path class="tip" d="M0 0 L10 5 L0 10 z"/>
+        </marker>
+      </defs>
+
+      <rect class="app" x="340" y="16" width="220" height="54" rx="8"/>
+      <text class="name" x="450" y="40" text-anchor="middle">The application</text>
+      <text class="small" x="450" y="60" text-anchor="middle">its queues, handlers and workers</text>
+
+      <path class="opt" marker-end="url(#tip)" d="M340 62 L200 118"/>
+      <text class="small" x="226" y="80" text-anchor="end">in a generic host</text>
+      <path class="opt" marker-end="url(#tip)" d="M400 70 L352 118"/>
+      <text class="small" x="360" y="96" text-anchor="end">one provider</text>
+      <path class="dep" marker-end="url(#tip)" d="M450 70 L450 286"/>
+
+      <rect class="pkg" x="20" y="120" width="200" height="86" rx="8"/>
+      <text class="pt" x="34" y="144">Moltaro.Work.Hosting</text>
+      <text class="small" x="34" y="164">registration in a generic host</text>
+      <rect class="ext" x="34" y="174" width="172" height="24" rx="5"/>
+      <text class="small" x="120" y="191" text-anchor="middle">Hosting.Abstractions</text>
+
+      <rect class="pkg" x="240" y="120" width="196" height="86" rx="8"/>
+      <text class="pt" x="254" y="144">Moltaro.Work.PostgreSql</text>
+      <text class="small" x="254" y="164">store, SQL, schema script</text>
+      <rect class="ext" x="254" y="174" width="168" height="24" rx="5"/>
+      <text class="small" x="338" y="191" text-anchor="middle">Npgsql</text>
+
+      <rect class="pkg" x="464" y="120" width="196" height="86" rx="8"/>
+      <text class="pt" x="478" y="144">Moltaro.Work.SqlServer</text>
+      <text class="small" x="478" y="164">store, SQL, schema script</text>
+      <rect class="ext" x="478" y="174" width="168" height="24" rx="5"/>
+      <text class="small" x="562" y="191" text-anchor="middle">Microsoft.Data.SqlClient</text>
+
+      <rect class="pkg" x="680" y="120" width="200" height="86" rx="8"/>
+      <text class="pt" x="694" y="144">Moltaro.Work.MySql</text>
+      <text class="small" x="694" y="164">store, SQL, schema script</text>
+      <rect class="ext" x="694" y="174" width="172" height="24" rx="5"/>
+      <text class="small" x="780" y="191" text-anchor="middle">MySqlConnector</text>
+
+      <path class="dep" marker-end="url(#tip)" d="M120 206 L280 286"/>
+      <path class="dep" marker-end="url(#tip)" d="M338 206 L360 286"/>
+      <path class="dep" marker-end="url(#tip)" d="M562 206 L540 286"/>
+      <path class="dep" marker-end="url(#tip)" d="M780 206 L620 286"/>
+
+      <rect class="core" x="250" y="288" width="400" height="104" rx="10"/>
+      <text class="pt" x="266" y="312">Moltaro.Work, the core</text>
+      <rect class="part" x="266" y="324" width="208" height="54" rx="6"/>
+      <text x="280" y="346">the public contract</text>
+      <text x="280" y="366">and the worker</text>
+      <path class="dep" marker-end="url(#tip)" d="M476 351 L500 351"/>
+      <rect class="part" x="502" y="324" width="134" height="54" rx="6"/>
+      <text x="516" y="346">Policy</text>
+      <text class="small" x="516" y="366">pure decisions</text>
+
+      <path class="dep" marker-end="url(#tip)" d="M350 392 L350 418"/>
+      <path class="dep" marker-end="url(#tip)" d="M550 392 L550 418"/>
+      <rect class="ext" x="260" y="420" width="180" height="40" rx="6"/>
+      <text x="350" y="445" text-anchor="middle">.NET</text>
+      <rect class="ext" x="460" y="420" width="180" height="40" rx="6"/>
+      <text x="550" y="445" text-anchor="middle">Moltaro.Signals</text>
+
+      <text class="small" x="680" y="330">An arrow points from a part</text>
+      <text class="small" x="680" y="348">to a part it depends on.</text>
+      <text class="small" x="680" y="374">Dashed boxes are outside</text>
+      <text class="small" x="680" y="392">the library.</text>
+    </svg>
+  </figure>
+
+  <h2>The packages</h2>
+
+  <table>
+    <tr><th>Package</th><th>Holds</th><th>Depends on</th></tr>
+    <tr><td><code>Moltaro.Work</code></td><td>The core: the public contract, the worker and the pure decisions</td><td>.NET and Moltaro.Signals</td></tr>
+    <tr><td><code>Moltaro.Work.PostgreSql</code></td><td>The PostgreSQL store, its SQL and its schema script</td><td>The core and Npgsql</td></tr>
+    <tr><td><code>Moltaro.Work.SqlServer</code></td><td>The SQL Server store, its SQL and its schema script</td><td>The core and Microsoft.Data.SqlClient</td></tr>
+    <tr><td><code>Moltaro.Work.MySql</code></td><td>The MySQL store, its SQL and its schema script</td><td>The core and MySqlConnector</td></tr>
+    <tr><td><code>Moltaro.Work.Hosting</code></td><td>Registration in a .NET generic host and its container</td><td>The core and Microsoft.Extensions.Hosting.Abstractions</td></tr>
+  </table>
+
+  <h2>Inside the core</h2>
+
+  <ul>
+    <li><b>The public contract.</b> The queue declaration, <code>WorkQueue</code>; the client, <code>WorkClient</code>, and the transaction it joins, <code>WorkTransaction</code>, for enqueues and the wake; the handler, <code>IWorkHandler</code>, and its result; the options and the results; and the provider contract, <code>IWorkStore</code>.</li>
+    <li><b>The worker.</b> <code>WorkWorker</code> claims, runs handlers on its lanes, keeps their leases, writes their outcomes, deletes expired items and waits for its queue's signal. It sends every statement through <code>IWorkStore</code> and knows no SQL.</li>
+    <li><b>The decisions,</b> in the folder <code>Policy</code>: what becomes of an attempt, when a lease ends and how long the worker waits. They take the time as input, depend on nothing else of the library, and are tested without a database. The worker asks them; they never ask the worker.</li>
+  </ul>
+
+  <h2>The boundary between the core and a provider</h2>
+
+  <p><code>IWorkStore</code> is the provider contract: enqueue, claim, heartbeat, the fenced writes, requeue, the look, the delete of expired items, and applying and checking the schema. <a href="../storage.md#the-provider-contract">Storage</a> says what each operation does to an item. A provider implements it once for its database, with that database's best SQL, and the same conformance suite runs against each provider on its real database. What one provider cannot keep is not a behavior of the library.</p>
+
+  <h2>What an application can rely on</h2>
+
+  <ul>
+    <li><b>One core, three databases.</b> An application changes database by changing the provider package and its store; its queues, handlers and workers stay as they are.</li>
+    <li><b>No dependency on the application.</b> No package of the library references an application, a framework of its own, an ORM or a broker.</li>
+    <li><b>A thin host.</b> Without <code>Moltaro.Work.Hosting</code>, an application creates its client and its workers itself, as sample 03 shows; the hosting package only registers them.</li>
+  </ul>
+</main>
+
+</body>
+</html>

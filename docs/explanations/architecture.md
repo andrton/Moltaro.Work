@@ -1,0 +1,71 @@
+# How the library is built
+
+An explanation for a developer who uses the library, not a specification. The rules are
+[concept §2, "What it is"](../concept.md#2-what-it-is), [§4, "Providers"](../concept.md#4-providers)
+and [§5, "Hosting"](../concept.md#5-hosting), and principle 12 of
+[`AGENTS.md`](../../AGENTS.md#architectural-principles). A version of this page with its figure
+is [architecture.html](architecture.html). How the library works at run time is the subject of
+the other explanations: [How an item is claimed, leased and fenced](claim-lease-fence.md),
+[How a worker wakes without polling](waking.md) and [The three shapes](shapes.md).
+
+**Status.** Built. The five packages below exist, and a test of each test project checks the
+dependencies of its library.
+
+## The idea
+
+> A database-neutral core holds the rules. A provider package per database holds its SQL and
+> its schema. A thin hosting package registers queues and workers in a .NET generic host.
+> Dependencies point one way: towards the core, and from it only to .NET and Moltaro.Signals.
+
+There is nothing else to run: the items live in the application's own database, and the
+workers run in the application's own processes.
+
+## At a glance
+
+The figure, drawn in [architecture.html](architecture.html), shows the five packages as boxes,
+with an arrow from a package to each package it depends on. The core in the middle depends on
+.NET and on Moltaro.Signals. Each provider depends on the core and on the driver of its
+database. The hosting package depends on the core and on the hosting abstractions of .NET. The
+application, at the top, depends on the core, on one provider and, in a generic host, on the
+hosting package; nothing of the library depends on it.
+
+## The packages
+
+| Package | Holds | Depends on |
+| --- | --- | --- |
+| `Moltaro.Work` | The core: the public contract, the worker and the pure decisions | .NET and Moltaro.Signals |
+| `Moltaro.Work.PostgreSql` | The PostgreSQL store, its SQL and its schema script | The core and Npgsql |
+| `Moltaro.Work.SqlServer` | The SQL Server store, its SQL and its schema script | The core and Microsoft.Data.SqlClient |
+| `Moltaro.Work.MySql` | The MySQL store, its SQL and its schema script | The core and MySqlConnector |
+| `Moltaro.Work.Hosting` | Registration in a .NET generic host and its container | The core and Microsoft.Extensions.Hosting.Abstractions |
+
+## Inside the core
+
+- **The public contract.** The queue declaration, `WorkQueue`; the client, `WorkClient`, and
+  the transaction it joins, `WorkTransaction`, for enqueues and the wake; the handler,
+  `IWorkHandler`, and its result; the options and the results; and the provider contract,
+  `IWorkStore`.
+- **The worker.** `WorkWorker` claims, runs handlers on its lanes, keeps their leases, writes
+  their outcomes, deletes expired items and waits for its queue's signal. It sends every
+  statement through `IWorkStore` and knows no SQL.
+- **The decisions,** in the folder `Policy`: what becomes of an attempt, when a lease ends and
+  how long the worker waits. They take the time as input, depend on nothing else of the
+  library, and are tested without a database. The worker asks them; they never ask the worker.
+
+## The boundary between the core and a provider
+
+`IWorkStore` is the provider contract: enqueue, claim, heartbeat, the fenced writes, requeue,
+the look, the delete of expired items, and applying and checking the schema.
+[Storage](../storage.md#the-provider-contract) says what each operation does to an item. A
+provider implements it once for its database, with that database's best SQL, and the same
+conformance suite runs against each provider on its real database. What one provider cannot
+keep is not a behavior of the library.
+
+## What an application can rely on
+
+- **One core, three databases.** An application changes database by changing the provider
+  package and its store; its queues, handlers and workers stay as they are.
+- **No dependency on the application.** No package of the library references an application,
+  a framework of its own, an ORM or a broker.
+- **A thin host.** Without `Moltaro.Work.Hosting`, an application creates its client and its
+  workers itself, as sample 03 shows; the hosting package only registers them.
