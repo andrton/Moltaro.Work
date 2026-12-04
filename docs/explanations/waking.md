@@ -74,8 +74,8 @@ second worker of the same queue. Times are by worker 1's clock.
    after it found nothing more. At 10:02:00 a transaction commits three items and wakes the
    workers once. Worker 1's claim takes one, fills its lane and reports more claimable, so
    worker 1 sets the queue's signal, and worker 2 takes the next. The third goes to the first
-   lane that frees, which claims at once because its last claim found more. Held by
-   `WaitStateTests.A_claim_spends_a_claimable_time_it_reached_and_no_later_one` and
+   lane that frees, which claims at once because its last claim found more. The hand-on is the
+   worker's own: no claimable time is known, so `Claimed` changes nothing. Held by
    `WorkerConformance.Two_workers_of_one_lane_each_share_a_commit_of_three_items_without_waiting_for_an_idle_bound`.
 7. **A due item that a transaction locks.** At 10:05:00 a look finds an item due now, and the
    claim at once after it takes nothing: an application's transaction has enqueued the item's
@@ -96,18 +96,21 @@ second worker of the same queue. Times are by worker 1's clock.
    finding more, so each freed lane claims at once, and no look comes. At 10:07:15 its last
    look, at 10:06:15, is an idle bound old (`IsLookIdleBoundOld`), so the claim that fills its
    lane is followed by a look. That look finds the backlog still due, which worker 1 hands on
-   at once, and an item that expires at 10:07:30, for which a timer waits (*Expired*). Held by
+   at once (`HandOnReached`), and an item that expires at 10:07:30, for which a timer waits
+   (*Expired*). Held by
    `WaitStateTests.A_claim_that_filled_the_lanes_is_followed_by_a_look_once_the_last_look_is_an_idle_bound_old`
    and `RetentionConformance.A_worker_whose_claims_keep_its_lanes_full_deletes_an_expired_item_at_most_an_idle_bound_late`.
 10. **A full batch of deletes.** At 10:07:30 worker 1 deletes a batch of expired items, 1,000,
     its batch size, and looks. The look finds more expired items, so the next batch follows at
-    once (`Deleted` after a full batch). Held by
+    once (`Deleted` after a full batch), after a hand-on of the backlog that the look finds too
+    (`HandOnReached`). Held by
     `WaitStateTests.After_a_full_batch_the_next_delete_comes_at_the_expiry_its_look_found` and
     `RetentionConformance.A_worker_deletes_an_expired_item_at_its_expiry_without_a_signal`.
 11. **A batch that took fewer.** The next batch deletes 200, fewer than its size, and the look
     at 10:07:31 still finds an expired item: a transaction keeps it locked. So no delete comes
     before 10:08:31, an idle bound after that look (`Deleted` after a batch that took fewer),
-    and a later look does not move that time. Held by
+    and a later look does not move that time. The backlog that the look finds is handed on
+    again (`HandOnReached`). Held by
     `WaitStateTests.After_a_delete_that_took_fewer_than_its_batch_the_next_waits_an_idle_bound_from_the_look_that_followed_it`
     and `RetentionConformance.A_delete_behind_a_reviving_enqueue_costs_no_statement_until_its_commit_and_wake`.
 

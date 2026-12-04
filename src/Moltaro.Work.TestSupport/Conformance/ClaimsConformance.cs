@@ -643,7 +643,8 @@ public abstract class ClaimsConformance
 
     // Concept section 9: a store whose statements are counted claims a batch, renews it and completes each item, as one
     // worker does, and every provider sends the same statements for it, as the rule "Statements" of docs/storage.md fixes
-    // them: 1.1 per item of a batch of 10.
+    // them: 1.1 per item of a batch of 10 for the claim and the completions, and one statement more for the heartbeat of
+    // the batch.
     [Fact]
     public async Task A_batch_costs_one_statement_for_its_claim_one_for_its_heartbeat_and_one_for_each_completion()
     {

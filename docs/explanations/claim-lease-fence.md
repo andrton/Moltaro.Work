@@ -41,8 +41,8 @@ ends.
 ## Step by step
 
 The steps follow one coalescing queue and two workers, A and B, each with a store of its own.
-The lease is 30 seconds. Steps 8 to 10 follow a scoped queue of imports, whose two items
-belong to one scope, `customer-7`.
+The lease is 30 seconds. Steps 8 to 10 follow a scoped coalescing queue of imports, whose
+two items belong to one scope, `customer-7`.
 
 1. **An item waits.** A transaction enqueued `invoice-7` and committed. The item is waiting
    and due now, with fence 0 and no attempts. Held by

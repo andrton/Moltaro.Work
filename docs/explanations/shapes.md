@@ -75,7 +75,8 @@ Each shape follows the diagram that `README.md` shows for it.
 1. **An enqueue adds a run.** An enqueue with the key `nightly-import` adds an item, which
    waits. Held by
    `EnqueueConformance.An_enqueue_of_a_log_or_run_key_that_an_active_item_has_reports_KeyActive_and_writes_nothing`.
-2. **The run runs.** A worker claims the item, and its handler gets its payload. Held by
+2. **The run runs.** A claim takes the item as its first attempt, and the item keeps the time
+   of its claim. Held by
    `ShapesConformance.A_run_is_kept_finished_with_its_attempts_its_times_and_its_last_reason`.
 3. **The same key adds nothing.** A second enqueue with the key while the item is active adds
    nothing and reports `KeyActive`. Held by

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 840 196" width="840" height="196" role="img" aria-labelledby="run-title run-desc">
   <title id="run-title">Run: kept with its outcome</title>
-  <desc id="run-desc">In four steps. 1. An enqueue adds a run. An enqueue with the key nightly-import adds an item, which waits. 2. The run runs. A worker claims the item, and its handler gets its payload. 3. The same key adds nothing. A second enqueue with the key while the item is active adds nothing and reports KeyActive. 4. The run is kept. After success the item is kept with its outcome, completed, enqueued 10:00, finished 10:03, for the queue's finished retention.</desc>
+  <desc id="run-desc">In four steps. 1. An enqueue adds a run. An enqueue with the key nightly-import adds an item, which waits. 2. The run runs. A claim takes the item as its first attempt, and the item keeps the time of its claim. 3. The same key adds nothing. A second enqueue with the key while the item is active adds nothing and reports KeyActive. 4. The run is kept. After success the item is kept with its outcome, completed, enqueued 10:00, finished 10:03, for the queue's finished retention.</desc>
   <style>
     text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", Helvetica, Arial, sans-serif; font-size: 16px; fill: #f0f6fc; }
     .h { font-size: 20px; font-weight: 600; }

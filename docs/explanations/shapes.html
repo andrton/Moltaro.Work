@@ -268,7 +268,7 @@
 
     <ol id="steps-3">
       <li><b>An enqueue adds a run.</b> An enqueue with the key <code>nightly-import</code> adds an item, which waits. Held by <code>EnqueueConformance.An_enqueue_of_a_log_or_run_key_that_an_active_item_has_reports_KeyActive_and_writes_nothing</code>.</li>
-      <li><b>The run runs.</b> A worker claims the item, and its handler gets its payload. Held by <code>ShapesConformance.A_run_is_kept_finished_with_its_attempts_its_times_and_its_last_reason</code>.</li>
+      <li><b>The run runs.</b> A claim takes the item as its first attempt, and the item keeps the time of its claim. Held by <code>ShapesConformance.A_run_is_kept_finished_with_its_attempts_its_times_and_its_last_reason</code>.</li>
       <li><b>The same key adds nothing.</b> A second enqueue with the key while the item is active adds nothing and reports <code>KeyActive</code>. Held by <code>EnqueueConformance.An_enqueue_of_a_log_or_run_key_that_an_active_item_has_reports_KeyActive_and_writes_nothing</code>.</li>
       <li><b>The run is kept.</b> After success the item is kept with its outcome, completed, enqueued 10:00, finished 10:03, for the queue's finished retention. Held by <code>ShapesConformance.A_run_is_kept_finished_with_its_attempts_its_times_and_its_last_reason</code>.</li>
     </ol>

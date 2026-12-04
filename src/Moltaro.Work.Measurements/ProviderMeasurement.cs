@@ -156,7 +156,8 @@ internal sealed class ProviderMeasurement
 
     // Each item due DueDelay after its enqueue, committed and woken while the worker is idle: the time from its due time
     // to the start of its handler. Its due time is the database's now at the enqueue plus the delay; the program takes
-    // the instant before the enqueue, so a figure is at most the enqueue's round trip too long.
+    // the instant before it opens the connection and begins the transaction of the enqueue, so a figure is too long by
+    // at most the time to open that connection, begin that transaction and send the enqueue.
     private async Task<List<TimeSpan>> MeasureDueTimesAsync(CancellationToken cancellationToken)
     {
         var queue = new WorkQueue(NewQueueName("due"), WorkShapeEnum.Coalescing);
@@ -168,11 +169,11 @@ internal sealed class ProviderMeasurement
 
         for (int item = 1; item <= Items; item++)
         {
-            long enqueuedAt = Stopwatch.GetTimestamp();
+            long beforeOpen = Stopwatch.GetTimestamp();
             await CommitAsync(queue, $"invoice-{item}", DueDelay, wake: true, cancellationToken);
             long startedAt = await handler.NextStartAsync(cancellationToken).AsTask().WaitAsync(Bound, cancellationToken);
 
-            delays.Add(Stopwatch.GetElapsedTime(enqueuedAt, startedAt) - DueDelay);
+            delays.Add(Stopwatch.GetElapsedTime(beforeOpen, startedAt) - DueDelay);
             await SettleAsync(worker, item, cancellationToken);
         }
 
