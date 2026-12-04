@@ -106,8 +106,11 @@ scope, the one whose row came second leaves its item out, never with a unique vi
 fewer. A due item that another transaction locks holds back the other items of its scope: no claim
 takes them, and the next claimable time still counts the locked item, until that transaction ends.
 A claim of a scoped queue reads every due waiting item of the queue, and its next claimable time
-every waiting item, so their cost grows linearly with the queue's backlog; a measurement of draining
-such a backlog is planned.
+every waiting item, so their cost grows linearly with the queue's backlog. The measurement program,
+`src/Moltaro.Work.Measurements`, measures on each database one scoped claim of 20 over a backlog of
+100,000 due items in 1,000 scopes, and the drain of that backlog beside the drain of 100,000 items
+without a scope; [`README.md`](../README.md) gives the figures and what they mean for an
+index of scoped queues.
 
 Three operations change no item. `ApplySchemaAsync` creates the version of the schema that the
 store needs where the schema is missing, changes nothing where that version is in place, and fails

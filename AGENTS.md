@@ -31,7 +31,7 @@ of its modules, tables or customers, in code, tests, samples or documents.
 | `src` | The solution, every project and the build settings. Run `dotnet` from here. The solution holds the projects created so far |
 | `docs/concept.md` | Where the library comes from, its semantics, decisions, non-goals and quality bar |
 | `docs/storage.md` | The provider contract and what the schema of each database means, written with the sprint that introduces them; the schema itself is the provider's script |
-| `docs/explanations` | (planned) Explanations of the architecture and of how the library works, each as Markdown and as HTML |
+| `docs/explanations` | Explanations of the architecture and of how the library works, each as Markdown and as HTML |
 | `docs/images` | Pictures that the documents show |
 | `docs/work` | Working documents: the epics in progress, the development process, branches and releases, exceptions to the rules, open questions |
 

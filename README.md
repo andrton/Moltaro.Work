@@ -336,6 +336,11 @@ by the [Publish](.github/workflows/publish.yml) workflow when a version tag is p
   and quality bar.
 - [Storage](docs/storage.md): the provider contract and what the schemas of PostgreSQL, SQL
   Server and MySQL mean, with what each database needs.
+- Explanations, each also as an HTML page that opens in a browser, the first three animated:
+  - [How an item is claimed, leased and fenced](docs/explanations/claim-lease-fence.md)
+  - [How a worker wakes without polling](docs/explanations/waking.md)
+  - [The three shapes](docs/explanations/shapes.md)
+  - [How the library is built](docs/explanations/architecture.md)
 - [Documentation index](docs/README.md), [current work](docs/work/README.md), and
   [branches and releases](docs/work/branches.md): how work reaches `main` and how a version
   is released.
