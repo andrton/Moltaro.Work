@@ -46,10 +46,6 @@ internal sealed class ProviderMeasurement
     // The lanes of the worker of each drain.
     private const int DrainLanes = 20;
 
-    // The pause after an attempt has ended, in which the worker's look after it returns, so that the next item meets an
-    // idle worker that waits for its signal.
-    private static readonly TimeSpan Settle = TimeSpan.FromMilliseconds(250);
-
     // The longest that one wait of the program takes, so that a measurement that goes wrong ends with a TimeoutException
     // instead of holding the run. A drain of the unscoped backlog needs the most: its worker claims for each lane that
     // an attempt freed, one transaction of the store's own per claim, so the drain takes as long as 100,000 such commits
@@ -164,7 +160,7 @@ internal sealed class ProviderMeasurement
         var delays = new List<TimeSpan>();
 
         await using RunningWorker worker = RunningWorker.Start(_client, queue, handler, options: null);
-        await Task.Delay(Settle, cancellationToken);
+        await worker.WaitForFirstLookAsync(cancellationToken).WaitAsync(Bound, cancellationToken);
 
         for (int item = 1; item <= Items; item++)
         {
@@ -188,7 +184,7 @@ internal sealed class ProviderMeasurement
         var times = new List<TimeSpan>();
 
         await using RunningWorker worker = RunningWorker.Start(_client, queue, handler, options: null);
-        await Task.Delay(Settle, cancellationToken);
+        await worker.WaitForFirstLookAsync(cancellationToken).WaitAsync(Bound, cancellationToken);
 
         for (int item = 1; item <= Items; item++)
         {
@@ -213,7 +209,7 @@ internal sealed class ProviderMeasurement
         var options = new WorkWorkerOptions { IdleBound = DeadIdleBound };
 
         await using RunningWorker worker = RunningWorker.Start(_client, queue, handler, options);
-        await Task.Delay(Settle, cancellationToken);
+        await worker.WaitForFirstLookAsync(cancellationToken).WaitAsync(Bound, cancellationToken);
 
         await CommitAsync(queue, "invoice-1", delay: null, wake: false, cancellationToken);
         long claimedAt = Stopwatch.GetTimestamp();
@@ -345,11 +341,11 @@ internal sealed class ProviderMeasurement
         return committedAt;
     }
 
-    // Waits until the worker has completed its completed-th attempt, then until the look after it has returned.
-    private static async Task SettleAsync(RunningWorker worker, int completed, CancellationToken cancellationToken)
+    // Waits until the worker has completed its completed-th attempt and the look after it has returned, so that the next
+    // item meets an idle worker that waits for its signal.
+    private static Task SettleAsync(RunningWorker worker, int completed, CancellationToken cancellationToken)
     {
-        await worker.WaitForCompletedAsync(completed, cancellationToken).WaitAsync(Bound, cancellationToken);
-        await Task.Delay(Settle, cancellationToken);
+        return worker.WaitForLookAfterCompletedAsync(completed, cancellationToken).WaitAsync(Bound, cancellationToken);
     }
 
     private static string NewQueueName(string figure)
