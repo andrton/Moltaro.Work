@@ -1,0 +1,27 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    The program that measures the times of concept section 9 on each provider's real database, started by hand with
+    "dotnet run -c Release". Never shipped, and no test project: the statement counts are asserted by the conformance
+    suite, and this program counts none.
+  -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Moltaro.Work\Moltaro.Work.csproj" />
+    <ProjectReference Include="..\Moltaro.Work.MySql\Moltaro.Work.MySql.csproj" />
+    <ProjectReference Include="..\Moltaro.Work.PostgreSql\Moltaro.Work.PostgreSql.csproj" />
+    <ProjectReference Include="..\Moltaro.Work.SqlServer\Moltaro.Work.SqlServer.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Data.SqlClient" />
+    <PackageReference Include="Moltaro.Signals" />
+    <PackageReference Include="MySqlConnector" />
+    <PackageReference Include="Npgsql" />
+  </ItemGroup>
+
+</Project>

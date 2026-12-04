@@ -317,6 +317,46 @@ What to know when reading them:
 - Under a steady backlog, while every claim fills the worker's free lanes, the gauges are
   refreshed about once per idle bound.
 
+## Performance
+
+Tests assert the exact counts on every database:
+
+- a batch of 10 items costs one statement for its claim, one for its heartbeat and one for
+  each completion;
+- an idle worker sends one statement per idle bound and none in between.
+
+Times depend on the machine. The program in `src/Moltaro.Work.Measurements` measures them:
+
+| Database | After a due time | After a commit | After a lost lease | A look | Enqueues per second | A scoped claim |
+| --- | --- | --- | --- | --- | --- | --- |
+| PostgreSQL | 15.9 ms, at most 28.2 ms | 3.2 ms, at most 5.3 ms | 8.01 s | 23.3 ms | 13,203 and 12,627 | 1,109.6 ms |
+| SQL Server | 25.5 ms, at most 66.7 ms | 8.2 ms, at most 9.2 ms | 8.20 s | 14.4 ms | 1,758 and 1,585 | 297.4 ms |
+| MySQL | 27.6 ms, at most 38.9 ms | 8.3 ms, at most 13.9 ms | 8.04 s | 18.1 ms | 6,815 and 6,793 | 508.2 ms |
+
+Measured on 4 December 2026 on an Intel Core i9-13900H with 20 logical processors, Windows
+10.0.26300 and .NET 10.0.15, with PostgreSQL 15.20, SQL Server 2019 CU32 (15.0.4510.2) and
+MySQL 8.4.13 in Docker on the same machine, through Npgsql 11.0.0, Microsoft.Data.SqlClient
+8.0.0 and MySqlConnector 3.0.0.
+
+- **After a due time:** from the due time of an item to the start of its handler in an idle
+  worker, the median and the largest of 20. The target is one second.
+- **After a commit:** from the commit of an enqueue and its wake to the start of the handler,
+  the median and the largest of 20. The target is one wake-up.
+- **After a lost lease:** a holder died with a lease of 2 seconds; the time from the end of
+  its lease to the start of the handler in an idle worker, at most its idle bound of 10
+  seconds.
+- **A look:** the question of a worker for its next due time, over 100,000 waiting items, the
+  mean of 10.
+- **Enqueues per second:** 20 transactions at once, each enqueuing 5,000 new keys, without a
+  scope and in 1,000 scopes. On SQL Server concurrent enqueues wait for each other in tempdb,
+  as [storage](docs/storage.md#sql-server) says.
+- **A scoped claim:** one claim of 20 items from a scoped queue with 100,000 due items in
+  1,000 scopes, the median of 10. It reads every due item of the queue, so it grows with the
+  backlog; an index that keeps it small is planned.
+
+To measure on another machine, run `dotnet run --project Moltaro.Work.Measurements -c Release`
+from `src`, with the variables of [Building](#building).
+
 ## Packages
 
 | Package | Contents |
@@ -336,6 +376,11 @@ by the [Publish](.github/workflows/publish.yml) workflow when a version tag is p
   and quality bar.
 - [Storage](docs/storage.md): the provider contract and what the schemas of PostgreSQL, SQL
   Server and MySQL mean, with what each database needs.
+- Explanations, each also as an HTML page that opens in a browser, the first three animated:
+  - [How an item is claimed, leased and fenced](docs/explanations/claim-lease-fence.md)
+  - [How a worker wakes without polling](docs/explanations/waking.md)
+  - [The three shapes](docs/explanations/shapes.md)
+  - [How the library is built](docs/explanations/architecture.md)
 - [Documentation index](docs/README.md), [current work](docs/work/README.md), and
   [branches and releases](docs/work/branches.md): how work reaches `main` and how a version
   is released.

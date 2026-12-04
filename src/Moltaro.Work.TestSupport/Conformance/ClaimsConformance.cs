@@ -1,5 +1,4 @@
 using System.Data.Common;
-using System.Diagnostics;
 
 namespace Moltaro.Work.TestSupport.Conformance;
 
@@ -642,49 +641,12 @@ public abstract class ClaimsConformance
         Assert.Equal(0, (await enqueuing.GetNextDueAsync(queue, cancellationToken)).Depth);
     }
 
-    // Every look counts the waiting items for the depth, so its time grows with them. The items are enqueued by
-    // several transactions at once into a database of the case's own, which the case drops; the time of a look is the
-    // mean of ten, after one that warms the connection.
+    // Concept section 9: a store whose statements are counted claims a batch, renews it and completes each item, as one
+    // worker does, and every provider sends the same statements for it, as the rule "Statements" of docs/storage.md fixes
+    // them: 1.1 per item of a batch of 10 for the claim and the completions, and one statement more for the heartbeat of
+    // the batch.
     [Fact]
-    public async Task The_time_of_a_look_over_100000_waiting_items_is_written_to_the_output()
-    {
-        const int items = 100_000;
-        const int transactions = 20;
-        const int looks = 10;
-        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
-        await using ConformanceDatabase database = await _database.CreateEmptyDatabaseAsync(cancellationToken);
-        IWorkStore store = database.CreateStore();
-        await store.ApplySchemaAsync(cancellationToken);
-        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
-
-        await Task.WhenAll(Enumerable.Range(0, transactions).Select(async transaction =>
-        {
-            await using DbConnection connection = await database.OpenConnectionAsync(cancellationToken);
-            await using DbTransaction enqueuing = await connection.BeginTransactionAsync(cancellationToken);
-
-            for (int invoice = transaction; invoice < items; invoice += transactions)
-            {
-                await store.EnqueueAsync(enqueuing, queue, $"invoice-{invoice}", null, null, null, cancellationToken);
-            }
-
-            await enqueuing.CommitAsync(cancellationToken);
-        }));
-
-        Assert.Equal(items, (await store.GetNextDueAsync(queue, cancellationToken)).Depth);
-        var watch = Stopwatch.StartNew();
-
-        for (int look = 0; look < looks; look++)
-        {
-            await store.GetNextDueAsync(queue, cancellationToken);
-        }
-
-        TestContext.Current.TestOutputHelper?.WriteLine(FormattableString.Invariant(
-            $"The time of a look over {items} waiting items: {watch.Elapsed.TotalMilliseconds / looks:F1} ms."));
-    }
-
-    // A store whose statements are counted claims a batch, renews it and completes each item, as one worker does.
-    [Fact]
-    public async Task The_statements_per_item_of_the_claim_the_heartbeat_and_the_completion_of_a_batch_are_written_to_the_output()
+    public async Task A_batch_costs_one_statement_for_its_claim_one_for_its_heartbeat_and_one_for_each_completion()
     {
         const int batch = 10;
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -714,8 +676,9 @@ public abstract class ClaimsConformance
 
         int completion = statements.Value - claim - heartbeat;
 
-        TestContext.Current.TestOutputHelper?.WriteLine(FormattableString.Invariant(
-            $"Statements per item in a batch of {batch}: claim {(double)claim / batch}, heartbeat {(double)heartbeat / batch}, completion {(double)completion / batch}."));
+        Assert.Equal(1, claim);
+        Assert.Equal(1, heartbeat);
+        Assert.Equal(batch, completion);
     }
 
     private static async Task<List<WorkClaim>> ClaimUntilNothingAsync(

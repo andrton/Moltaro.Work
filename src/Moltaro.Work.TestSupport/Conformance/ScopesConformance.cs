@@ -804,9 +804,10 @@ public abstract class ScopesConformance
 
     // A store whose statements are counted claims batches of one item of each of ten scopes and ends each hold with one
     // of the four writes, as one worker does: the first batch is completed, the second retried, the third released and
-    // the fourth given up. Each batch finds one claimable item of each scope, so each claim takes ten.
+    // the fourth given up. Each batch finds one claimable item of each scope, so each claim takes ten. The claim of a batch
+    // is one statement and each write one, as the rule "Statements" of docs/storage.md fixes them.
     [Fact]
-    public async Task The_statements_per_item_of_a_scoped_claim_and_of_the_writes_that_end_its_holds_are_written_to_the_output()
+    public async Task A_scoped_claim_of_a_batch_costs_one_statement_and_each_write_that_ends_a_hold_one()
     {
         const int batch = 10;
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -828,27 +829,30 @@ public abstract class ScopesConformance
 
         var statements = new StatementCount();
         IWorkStore store = _database.CreateStore(statements);
-        var claimPerItem = new List<double>();
+        var claimStatements = new List<int>();
 
         double complete = await ConformanceDatabase.CountPerItemAsync(
             statements,
-            await ClaimScopedBatchAsync(statements, claimPerItem, store, queue, batch, cancellationToken),
+            await ClaimScopedBatchAsync(statements, claimStatements, store, queue, batch, cancellationToken),
             claim => store.CompleteAsync(claim, cancellationToken));
         double retry = await ConformanceDatabase.CountPerItemAsync(
             statements,
-            await ClaimScopedBatchAsync(statements, claimPerItem, store, queue, batch, cancellationToken),
+            await ClaimScopedBatchAsync(statements, claimStatements, store, queue, batch, cancellationToken),
             claim => store.RetryAsync(claim, TimeSpan.FromSeconds(10), "The import was locked.", cancellationToken));
         double release = await ConformanceDatabase.CountPerItemAsync(
             statements,
-            await ClaimScopedBatchAsync(statements, claimPerItem, store, queue, batch, cancellationToken),
+            await ClaimScopedBatchAsync(statements, claimStatements, store, queue, batch, cancellationToken),
             claim => store.ReleaseAsync(claim, cancellationToken));
         double giveUp = await ConformanceDatabase.CountPerItemAsync(
             statements,
-            await ClaimScopedBatchAsync(statements, claimPerItem, store, queue, batch, cancellationToken),
+            await ClaimScopedBatchAsync(statements, claimStatements, store, queue, batch, cancellationToken),
             claim => store.GiveUpAsync(claim, "The file is gone.", cancellationToken));
 
-        TestContext.Current.TestOutputHelper?.WriteLine(FormattableString.Invariant(
-            $"Statements per item in a scoped batch of {batch}: claim {claimPerItem.Average()}, completion {complete}, retry {retry}, release {release}, give-up {giveUp}."));
+        Assert.Equal([1, 1, 1, 1], claimStatements);
+        Assert.Equal(1, complete);
+        Assert.Equal(1, retry);
+        Assert.Equal(1, release);
+        Assert.Equal(1, giveUp);
     }
 
     // Has another store claim an item of the scope with a lease that no move of a case's clock ends, so that the scope is
@@ -946,11 +950,11 @@ public abstract class ScopesConformance
         return [.. rows.OrderBy(row => row.Scope, StringComparer.Ordinal)];
     }
 
-    // Claims a batch, which takes the count it asks for, one item of each scope, and adds the statements it sent per item
-    // to perItem.
+    // Claims a batch, which takes the count it asks for, one item of each scope, and adds the statements it sent to
+    // sent.
     private static async Task<IReadOnlyList<WorkClaim>> ClaimScopedBatchAsync(
         StatementCount statements,
-        List<double> perItem,
+        List<int> sent,
         IWorkStore store,
         WorkQueue queue,
         int batch,
@@ -960,7 +964,7 @@ public abstract class ScopesConformance
         IReadOnlyList<WorkClaim> claims = await ConformanceDatabase.ClaimBatchAsync(store, queue, batch, cancellationToken);
 
         Assert.Equal(batch, claims.Select(claim => claim.Item.Scope).Distinct().Count());
-        perItem.Add((double)(statements.Value - before) / batch);
+        sent.Add(statements.Value - before);
 
         return claims;
     }

@@ -734,8 +734,8 @@ sprint.
 | S15 | The MySQL provider | Full | Done, in three review rounds, with a breaker |
 | S15R | The architect's list after Stage 4 | Refactoring | Done, in one review round |
 | S15A | MySQL's joins to the tables of scopes and keys, its schema script run as it is, and a probe of PostgreSQL's cancellations | Full | Done, in two review rounds, with a breaker |
-| S16 | The measurements and the explanations | Light | Not started |
-| S16A | The index of scoped queues, only where S16's drain triggers the owner's rule | Full | Not started |
+| S16 | The measurements and the explanations | Light | Done, in three review rounds |
+| S16A | The index of scoped queues, on all three providers, whose scoped claim met the owner's rule in S16 | Full | Not started |
 | S17 | Merged into S16 | — | — |
 | S18 | The release of 0.1.0 | Light | Not started |
 
@@ -2533,74 +2533,260 @@ The planner completes these briefs from what the epic taught; they have no publi
 
 ### S16 · The measurements and the explanations
 
-**Track:** light · **Branch:** `chore/epic-1-measurements-explanations` · **Author:** Opus 5.5,
-`high`, an agent with no other role in the epic · **Needs:** S15A, which follows S15R, the
-architect's list after Stage 4 (the owner, 1 December 2026).
+**Track:** light · **Branch:** `chore/epic-1-measurements-explanations` · **Author:** Opus 5.5, `high`, an agent with
+no other role in the epic · **Needs:** S15A, and the light-track change that reworks `README.md` for its readers
+(`docs/readme-for-users`), merged first, so that the two do not conflict.
 
-- **Goal.** The figures of concept §9 per provider, from `Moltaro.Work.Measurements`, a
-  console program on the public API, not packed and not a test project, started by hand; and
-  in `docs/explanations`, as Markdown and as a self-contained HTML page each: E1 "How an item
-  is claimed, leased and fenced" and E2 "How a worker wakes without polling" and E3 "The
-  three shapes", animated, playing on their own and stepped through with a caption per step;
-  E4 "How the library is built", a still figure of the packages and their dependencies. It
-  carries S17, which the owner merged into it on 29 November 2026. The three diagrams of the
-  shapes in `README.md`, light and dark, are animated inside their SVG with CSS, as the diagrams
-  of Moltaro.Signals' README are, from the same steps as E3 (the owner, 1 December 2026).
-- **Measured.** Statements per item for claim and completion in a batch, through the
-  drivers' tracing; from a due time, and from a commit and its `WakeAsync`, to the start of
-  the handler (targets: one second, one wake-up); statements of an idle queue (target: one
-  per idle bound); an item whose holder died starts within an idle bound, not a second (W7); the
-  drain of a backlog of a scoped queue, whose claim and look read every due or waiting item of the
-  queue (S11), the number with which the owner decides on an index `(queue, scope, due_at)` of
-  scoped queues while schema 1 is a draft. The owner's rule of 1 December 2026: S16 drains a
-  backlog of 100,000 due items in 1,000 scopes on each provider, and the same backlog without
-  scopes; the index is added where, on any provider, one scoped claim of a batch takes more than
-  100 ms or the scoped drain takes more than twice as long as the unscoped one, and otherwise the
-  linear cost stays stated in `docs/storage.md`. The coordinator applies the rule and reports the
-  figures and the outcome to the owner. Where the rule adds the index, the work goes into S16A, a
-  sprint on the full track with a breaker after S16: the index in the three version-1 scripts, a
-  scoped claim and look that seek each scope, and the drain measured again (the owner, 1 December
-  2026, after the architect's review of Stage 4). S16 itself adds no index.
-  Each figure names the processor, the system and the versions, never a host; the
-  coordinator records them in `README.md`.
-- **Hard points,** from the architect's review of Stage 3, decided when this brief is completed:
-  - six conformance cases already write statements per item or the time of a look, and four cases of each provider's
-    `StaleStatisticsTests` write times (counted by the architect's review of Stage 4): where each figure is measured
-    once;
-  - `StatementCount`, which counts statements, lives in test code;
-  - the drain of a scoped backlog needs a way to write a backlog that is the same on every provider;
-  - E2 steps through W7, W16, Q10 and the delete pass.
-- **Joined from the architect's review of Stage 4,** by the planner on 1 December 2026: the shared case
-  `The_time_of_a_look_over_100000_waiting_items_is_written_to_the_output` of `ClaimsConformance`. It takes most of each
-  provider project's run, 73.7 of 78.8 s on SQL Server, 21.1 of 27.2 s on MySQL and 10.5 of 14.1 s on PostgreSQL, and
-  under a name that says it measures a look it is also MySQL's only test of 20 transactions that enqueue new keys at once
-  at REPEATABLE READ, on which S15's "passes 10 of 10" rests. S16 measures the look's time in the measurement program,
-  and, with the coordinator's agreement, the case gives way to one named for the guarantee: many new keys, enqueued by
-  concurrent transactions at the caller's default isolation, all commit. It is sized to the least that still fails
-  against S15's form that updated the row of a new key after inserting it. That form was never committed (`92eea75` has
-  the unique index of the item table, `9267a93` already the two tables of the active keys), so S16 shows the failure by
-  hand, against a mutation of today's enqueue that updates a key's row it inserted, which the pull request describes and
-  no commit keeps. Unchanged: no 1213 in 10 of 10 runs on MySQL.
-- **Hard points,** from the architect's review of Stage 4:
-  - the index of scoped queues: the architect expects the owner's rule to trigger, because on its host one scoped claim
-    over 5,000 due items took 30, 74 and 61 ms on PostgreSQL, SQL Server and MySQL, about 0.6 to 1.5 s at 100,000. An
-    index alone is not enough: the scoped claim and the look then need a seek per scope, a recursive skip scan on
-    PostgreSQL and SQL Server and on MySQL an index that also holds `state`. That is the zone of claiming, for the full
-    track with a breaker, which this light sprint does not carry; S16A carries it (the owner, 1 December 2026);
-  - statements are counted in the three test frames, by Npgsql's tracing filter, by SqlClient's `DiagnosticListener`
-    through the Application Name, and by MySqlConnector's `ActivitySource` through the connection's id, and the
-    measurement program cannot reference a test project cleanly;
-  - writing backlogs is slow on SQL Server: 100,000 items through `EnqueueAsync` in 20 transactions took about 70 s,
-    against about 10 s on PostgreSQL and 20 s on MySQL, for a cause not yet known, and the process's rule on a measured
-    fall applies. The rule of the index needs six backlogs, and the bursts of SQL of `StaleStatisticsTests` leave out
-    MySQL's rows of the active keys;
-  - E1 stays at the level of the provider contract's section; E2 takes each step from the transitions of `WaitState`
-    and cites the test that holds it; E3 and the diagrams of `README.md` draw the same steps four times, in the light
-    and the dark SVG and in E3's Markdown and HTML, and nothing checks that they agree.
-- **Acceptance.** The figures, as "Measured" says. Both forms of each explanation say the
-  same and agree with the code; the reviewer checks them against the concept and
-  `docs/storage.md`.
-- **Out of scope.** Gating tests on figures.
+- **Goal.** Three things, from what the epic taught (the planner, 4 December 2026).
+  - **The figures.** The figures of concept §9 per provider, and the numbers of the owner's rule on the index of scoped
+    queues.
+  - **The program.** `Moltaro.Work.Measurements`, a console program on the public API that measures times. It is not
+    packed and not a test project, and it is started by hand.
+  - **The explanations.** In `docs/explanations`, as Markdown and as a self-contained HTML page each:
+    - E1 "How an item is claimed, leased and fenced", animated;
+    - E2 "How a worker wakes without polling", animated;
+    - E3 "The three shapes", animated;
+    - E4 "How the library is built", a still figure of the packages and their dependencies.
+
+    Each animated page plays on its own, and the reader steps through it with a caption for each step.
+  - **The README diagrams.** The six diagrams of the shapes in `docs/images`, light and dark, which `README.md` shows,
+    are animated inside their SVG with CSS, as the diagrams of Moltaro.Signals' README are, from the same steps as E3
+    (the owner, 1 December 2026).
+  - **S17.** The sprint carries S17, which the owner merged into it on 29 November 2026.
+- **The owner's rule on `README.md`** (4 December 2026). The owner struck out its section "Status", one paragraph of
+  about 3,200 characters, as internal information nobody could read. Every text that S16 adds to `README.md` follows
+  that rule:
+  - short paragraphs or lists;
+  - nothing about stages, sprints or the process.
+
+  S16 adds two things there and nothing else:
+  - a short section of the figures: a table of one row per provider, with one line naming the processor, the system
+    and the versions, never a host;
+  - a link to each explanation, in the list of documents.
+
+  The coordinator records the figures from its own run of the program.
+- **Where each figure is measured, once.** A statement count is exact: the rule "Statements" of `docs/storage.md` and
+  the worker's rules fix it, and no machine changes it. A time is not. So a test asserts each count, the program
+  measures each time, and the program counts no statement. Concept §9 says so, in the words the owner chose on 4
+  December 2026.
+
+  | Figure | Where | How |
+  | --- | --- | --- |
+  | Statements per item of the claim and the completion of a batch (concept §9) | `ClaimsConformance`, asserted | One for the claim of a batch of 10, one for its heartbeat, one for each completion: 1.1 per item on every provider |
+  | Statements of an idle queue (concept §9) | `WorkerConformance.An_idle_worker_sends_no_statement_before_its_idle_bound_and_one_then`, asserted | One look per idle bound and none between, as principle 5 asks |
+  | From a due time to the start of the handler (target: one second) | The program | 20 items, each due 2 s after its enqueue, to an idle worker: the median and the largest delay after the due time |
+  | From a commit and its `WakeAsync` to the start of the handler (target: one wake-up) | The program | 20 commits to an idle worker: the median and the largest time from the commit to the start |
+  | An item whose holder died (W7) | The program | A claim with a lease of 2 s that is never completed, beside an idle worker whose idle bound is 10 s: the time from the lease's end to the start, at most that idle bound |
+  | A look over 100,000 waiting items | The program | The mean of ten looks at the unscoped backlog after one more, as the shared case measured it until now |
+  | Enqueues per second | The program | The rate at which each backlog was written |
+  | The owner's rule on the index | The program | As "The index of scoped queues" says |
+
+- **The cases of the suite that write figures.** They become tests of what they show, or go. With these changes, which
+  this brief records, the coordinator agrees to the change of their assertions; each commit says why.
+  - `ClaimsConformance.The_time_of_a_look_over_100000_waiting_items_is_written_to_the_output` goes. The program
+    measures the look, and the case named for its guarantee replaces it, as "The case of many new keys" says.
+  - `ClaimsConformance.The_statements_per_item_of_the_claim_the_heartbeat_and_the_completion_of_a_batch_are_written_to_the_output`
+    asserts the counts it writes today: one statement for the claim of the batch, one for its heartbeat, one for each
+    completion. It is named for that, for example
+    `A_batch_costs_one_statement_for_its_claim_one_for_its_heartbeat_and_one_for_each_completion`.
+  - `RetriesConformance.The_statements_per_item_of_a_retry_a_release_a_give_up_and_a_requeue_are_written_to_the_output`
+    and `ScopesConformance.The_statements_per_item_of_a_scoped_claim_and_of_the_writes_that_end_its_holds_are_written_to_the_output`
+    assert their counts in the same way: one statement for each write, and one for the scoped claim of a batch. Each
+    is named for what it asserts.
+  - `RetentionConformance.A_locked_expired_item_while_woken_items_run_costs_no_delete_between_idle_bounds` keeps its
+    name. It asserts the count it writes today, four statements per woken item: a claim, a completion and two looks.
+    Without that assertion, nothing holds the "no delete" of its name.
+  - `WorkerConformance.The_statements_per_item_of_one_worker_of_one_lane_and_of_two_workers_that_share_a_burst_are_written_to_the_output`
+    goes.
+    - Its guarantee is held by `Two_workers_of_one_lane_each_share_a_commit_of_three_items_without_waiting_for_an_idle_bound`
+      and by the exact counts of the cases of W16.
+    - Neither of its figures is one of concept §9's.
+    - Two workers' count varies with which of them wakes: 2.5 and 2.6 in three runs on PostgreSQL.
+  - The four cases of each provider's `StaleStatisticsTests` stay as they are, as tests of their bound of one second.
+    The time they write is the diagnosis of a failure, not a figure, and no document cites it.
+  - The planner ran the cases on PostgreSQL on 4 December 2026, three times, and the counts did not vary: 0.1, 0.1
+    and 1; 1, 1, 1 and 1; 0.1, 1, 1, 1 and 1; and 4.
+
+    Before a count becomes an assertion, the author shows it the same in 10 runs on each provider. A count that differs
+    between runs or providers stays a figure the case writes, and the author reports it.
+- **Counting statements.** `StatementCount` and the three frames' ways of counting stay where they are:
+  - Npgsql's tracing filter;
+  - SqlClient's `DiagnosticListener` through the Application Name;
+  - MySqlConnector's `ActivitySource` through the connection's id.
+
+  The program counts nothing, so it needs none of them. Moving them into `Moltaro.Work.TestSupport` would give every
+  test project the three drivers and the program a dependency on xUnit. Copying them would keep about 150 lines twice.
+- **The program.**
+  - **The project.** `src/Moltaro.Work.Measurements`, in the solution, `IsPackable` false. It references the core, the
+    three providers and the package Moltaro.Signals, and its worker waits on an in-process `SignalHost`, as sample 03
+    does. One file
+    per type, as everywhere; it follows the zone "Hosting, samples, tests, measurements" of `AGENTS.md`.
+  - **How it runs.** `dotnet run --project Moltaro.Work.Measurements -c Release` measures each provider whose variable
+    is set: `MOLTARO_WORK_POSTGRESQL`, `MOLTARO_WORK_SQLSERVER`, `MOLTARO_WORK_MYSQL`. It names each variable that is
+    missing and goes on without that provider.
+  - **Databases.** On each server it creates a database of its own, applies the schema with `ApplySchemaAsync`, and
+    drops the database at the end, also after a failure.
+  - **Output.** Plain text, one block per provider. A head names the processor, the system, the .NET runtime, the
+    database server's version and the driver's version, never a host. Then one line per figure of the table above, and
+    the outcome of the owner's rule.
+  - **Bound.** No wait is without a bound. The run takes about half an hour for the three providers on the planner's
+    host, most of it the backlogs and the drains.
+- **The backlogs.** Six of them: on each provider, 100,000 due items without a scope, and 100,000 in 1,000 scopes,
+  100 per scope.
+  - **The writer.** Each backlog is written through the public API, as an application writes it: 20 transactions at
+    once, each joining a `WorkClient` and enqueuing 5,000 items of new keys, due at once, then committing. So it is the
+    same on every provider, MySQL's rows of the active keys included, and no SQL of the program writes a table of the
+    store. The rate is a figure, enqueues per second.
+  - **SQL Server's slowness: the cause.** The planner found it on 4 December 2026 by the process's rule on a measured
+    fall, on SQL Server 2019 CU (15.0.4510) in a container with 20 processors and 8 files of tempdb.
+    - Every enqueue's batch declares a table variable, and concurrent batches wait for each other on the pages of
+      tempdb that create it.
+
+      | Measure | SQL Server | PostgreSQL | MySQL |
+      | --- | --- | --- | --- |
+      | One enqueue on one connection | 2.2 ms | 1.1 ms | 1.2 ms |
+      | `SELECT 1` on one connection | 0.9 ms | 0.7 ms | 0.7 ms |
+      | One enqueue in each of 20 transactions at once | 12.3 ms | 1.6 ms | 3.4 ms |
+
+    - The waits during the concurrent run: page latches, 154 s of the run's 250 s of session time. Nearly all of them
+      were on pages of tempdb (database 2): about 5,300 samples there against 18 in the probe's database.
+    - The control: 20 sessions that each ran 1,000 batches declaring a table variable took 11.0 ms per batch per
+      session. Without the table variable they took 1.7 ms.
+  - **SQL Server's slowness: what follows.**
+    - The cause is known, and no requirement of the concept is missed, because the targets of §9 name no enqueue rate.
+      So the process asks no stop: the fall is reported.
+    - The author measures SQL Server's backlog writer once more, on a SQL Server container of its own. That container is
+      started with `MEMORY_OPTIMIZED TEMPDB_METADATA = ON`, which SQL Server 2019 offers against this contention. The
+      shared container is not restarted.
+    - The pull request gives both rates. What follows from them is the owner's.
+    - **The owner's decision** (4 December 2026). On a container of its own, run back to back, SQL Server wrote 1,213
+      and 1,920 enqueues per second with memory-optimized tempdb metadata, and 1,262 and 109 without it, the 109 an
+      outlier of the loaded machine: the setting brought no clear gain. So `docs/storage.md` states the slowness and its
+      cause, and an enqueue without the table variable is planned after the first release, not in this epic.
+  - **Time.** A backlog takes about 10 s to write on PostgreSQL, 20 s on MySQL and 60 to 70 s on SQL Server.
+- **The index of scoped queues** (the owner's rule of 1 December 2026). On each provider the index is added where one
+  scoped claim of a batch takes more than 100 ms, or where the scoped drain takes more than twice as long as the unscoped
+  one; otherwise the linear cost stays stated in `docs/storage.md`.
+  - **One scoped claim of a batch.** On the full scoped backlog, ten claims of 20 through the store, each batch
+    completed before the next claim: the median.
+  - **The drains.** One worker of 20 lanes, whose handler completes at once, from its start to the last completion.
+    - The unscoped drain runs to its end and takes U.
+    - The scoped drain runs to its end, or stops once it has taken twice U. A drain that stopped meets the second
+      criterion, so no drain runs longer than the rule needs. A stopped drain reports how many items it drained.
+    - **Where the claim meets the rule, no drain runs** (the owner, 4 December 2026). Once a provider's scoped claim
+      takes more than 100 ms, the rule's outcome cannot change, so the program runs neither drain there and says so. On
+      the author's machine, loaded by other work, PostgreSQL's drains had taken 47 minutes, and MySQL's unscoped drain
+      ran at about 6 items per second.
+  - **The outcome.** The coordinator applies the rule and reports the figures and the outcome to the owner.
+    - The coordinator's run of 4 December 2026, on a machine that ran nothing else, measured the median scoped claim
+      at 1,109.6 ms on PostgreSQL, 297.4 ms on SQL Server and 508.2 ms on MySQL. The author's run on the machine
+      loaded by other work had measured 132.3, 326.8 and 626.2 ms.
+    - The rule is met by the scoped claim on all three providers, so S16A adds the index on each, and no drain ran.
+  - **Where the rule adds the index,** the work goes into S16A, a sprint on the full track with a breaker after S16:
+    - the index in the three version-1 scripts;
+    - a scoped claim and a look that seek each scope;
+    - the drain measured again;
+    - two cases of `RetriesConformance` that load breaks, fixed in its commit of the tests (the owner, 4 December
+      2026). Both are older than S16, and neither disproves a guarantee:
+      - `A_handler_that_ignores_its_token_after_the_attempt_timeout_loses_the_item_to_the_next_claim` hangs when a
+        statement fails before its `try`, because then nothing ends the handler, and the worker's dispose waits for it.
+        Its `try` starts right after the worker starts; no assertion changes.
+      - `An_item_that_keeps_failing_is_retried_after_a_doubling_backoff_and_is_dead_after_its_attempt_limit_with_its_text`
+        fails when more than a second passes between the retry's write and the next look, because the database's clock
+        runs on while the test's clock stands. Its two margins grow from 1 s to 5 s: a delay that did not double still
+        fails, and `AttemptPolicyTests` holds the exact doubling.
+
+    That is the owner's decision of 1 December 2026, after the architect's review of Stage 4. The architect expected the
+    rule to trigger: on its host one scoped claim over 5,000 due items took 30, 74 and 61 ms on PostgreSQL, SQL Server
+    and MySQL, about 0.6 to 1.5 s at 100,000. S16 itself adds no index.
+- **The case of many new keys,** which replaces the shared case of 100,000 waiting items. The planner joined it from the
+  architect's review of Stage 4 on 1 December 2026.
+  - **Why it is needed.** That case took most of each provider project's run: 73.7 of 78.8 s on SQL Server, 21.1 of
+    27.2 s on MySQL, 10.5 of 14.1 s on PostgreSQL. It is also MySQL's only test of 20 transactions that enqueue new keys
+    at once at REPEATABLE READ, on which S15's "passes 10 of 10" rests.
+  - **The new case.** In `EnqueueConformance`:
+    `Many_new_keys_that_concurrent_transactions_enqueue_at_the_default_isolation_all_commit`. Several transactions at
+    once, each at the isolation its connection gives it, each enqueue new keys and commit; every item is then waiting.
+  - **Its size.** The case has the fewest transactions and keys at which both hold:
+    - a mutation of today's MySQL enqueue fails with 1213 in each of 10 runs;
+    - today's enqueue passes 10 of 10 on each provider, with no 1213 on MySQL.
+  - **The mutation.** S15's form updated the row of a new key that the caller had inserted, before its item. That form
+    was never committed: `92eea75` has the unique index of the item table, and `9267a93` already the two tables of the
+    active keys.
+    - So the mutation inserts the row of `moltaro_work_key_item` before the item, with a placeholder, and sets the
+      item's id into it after the item's insert.
+    - The pull request describes the mutation and its 10 runs. No commit keeps it.
+- **The explanations.** Each is written for a reader who knows the concept, not the code, and Moltaro.Signals'
+  `docs/explanations` are their model.
+  - **Each animated HTML page** plays on its own, steps back and forth with buttons, shows the step's caption, and lists
+    every step as text under "All steps as text". The captions are that list.
+  - **E1** stays at the level of the provider contract of `docs/storage.md`: the claim, the fence, the lease, the
+    heartbeat, a lease that ends, the claim again with a new fence, the refused write of the old holder, and the scope's
+    row. It shows no SQL. Each step names the conformance case that holds it.
+  - **E2** takes each of its steps from one transition of the internal `WaitState`: `Looked`, `Claimed`, `Retried`,
+    `HandOnReached`, `Deleted`, `IsLookIdleBoundOld` and the kinds of deadline of `GetDeadline`. It shows them in its
+    main cases: an idle worker, a commit and its wake, a due time, a claim that fills the lanes and hands on (W16), a
+    due item that a transaction locks (W7), the look under a backlog (Q10) and the delete pass. Each step cites the test
+    of `Moltaro.Work.Tests/Policy` that holds it, and the worker's conformance case where one does.
+  - **E3** has the steps of the three diagrams as `README.md` shows them when S16 starts, so that neither their
+    alternative texts nor `README.md` change.
+  - **E4** is the still figure of principle 12: the five packages, their dependencies on .NET, Moltaro.Signals and the
+    three drivers, and nothing that depends on an application.
+- **The six diagrams** keep what they show and gain only motion: CSS `@keyframes` inside each SVG, with
+  `prefers-reduced-motion: reduce` showing the still figure.
+  - **The rule that keeps them in agreement.** E3's Markdown words the steps. E3's HTML lists the same sentences, in the
+    same order, under "All steps as text". Each diagram moves through the same steps, and its `<desc>` names them.
+  - **Light and dark.** The light and the dark file of a diagram differ in nothing but their `<style>` blocks.
+
+  No build checks this, because the HTML opens from disk without one; the acceptance makes it checkable by hand.
+- **Documents.**
+  - **`docs/storage.md`.** Its sentence that "a measurement of draining such a backlog is planned" says instead what
+    was measured and that the rule's outcome is in `README.md`. Where the rule adds no index, the linear cost stays
+    stated.
+  - **The lists of documents.** `docs/README.md` and `AGENTS.md` drop "planned" from `docs/explanations`.
+- **Track and commits.** Light: no library code changes.
+  - **Tests.** The changes of tests state behavior that exists and is already tested, so the full track's order of
+    contract, tests and implementation has nothing to order. The case of many new keys is committed after its check
+    against the mutation.
+  - **Commits.** One per area, so that the review can follow them:
+    - the cases of the suite;
+    - the program;
+    - each explanation;
+    - the diagrams;
+    - the documents.
+  - **Review.** One independent reviewer at `xhigh`, and no breaker.
+- **To read.** Concept §9; `docs/storage.md`, "Statements" and "What waiting costs"; `Moltaro.Work/Policy/WaitState.cs`
+  and its tests; S15's brief on the case of 100,000 items; Moltaro.Signals' `docs/explanations` and `docs/images`.
+- **Acceptance.**
+  - From `src`, `dotnet build`, `dotnet test` on the three databases and `dotnet format --verify-no-changes` pass. The
+    samples run.
+  - **The cases of the suite.**
+    - No case's name ends in `_written_to_the_output`.
+    - Each count that became an assertion was shown the same in 10 runs on each provider.
+    - The case of many new keys passes 10 of 10 on each provider, with no 1213 on MySQL. The pull request shows the
+      mutation failing with 1213 in each of 10 runs at the case's size.
+  - **The program.**
+    - `dotnet run --project Moltaro.Work.Measurements -c Release` with the three variables ends, drops its databases,
+      and prints every figure of the table for each provider, with the rule's outcome. Without a variable it names that
+      variable.
+    - The coordinator runs it once itself, and records the figures in `README.md` under the owner's rule of 4 December
+      2026.
+    - SQL Server's backlog writer is measured once more on a container with memory-optimized tempdb metadata, and the
+      pull request gives both rates.
+  - **The explanations.** Four explanations, each as a `.md` and a self-contained `.html` that opens from disk with
+    nothing loaded from elsewhere. E1 to E3 play on their own and step back and forth. Each step names the test that
+    holds it.
+  - **Agreement.**
+    - With their tags taken out, E3's "All steps as text" and E3's Markdown steps compare equal.
+    - The light and the dark file of each diagram compare equal once their `<style>` blocks are taken out.
+    - The reviewer checks both forms of each explanation against the code, the concept and `docs/storage.md`.
+  - **`README.md`** gains only the section of the figures and the links. Both are short lists or a table, and neither
+    names a stage, a sprint or the process.
+- **Out of scope.**
+  - Tests gated on times.
+  - An index or any change of the library's SQL, which is S16A's if the rule triggers.
+  - A change of SQL Server's table variables, which the owner planned after the first release (4 December 2026).
+  - Any change of behavior.
 
 ### S18 · The release of 0.1.0
 
