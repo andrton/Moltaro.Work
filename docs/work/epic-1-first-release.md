@@ -3078,9 +3078,7 @@ provider's `StaleStatisticsTests` alone (#29), both merged.
   the epic delivered moves into the product documentation, and this document is removed;
   `<Version>` is `0.1.1-dev`; the packages carry `src/PackageReadme.md`, a short README of their own
   without pictures, as the owner answered Q9 on 1 December 2026; the open questions are gone through
-  with the owner. The owner
-  keeps the Trusted Publishing policy active and tags `v0.1.0`; the tag is never the
-  coordinator's.
+  with the owner. The coordinator tags `v0.1.0` on the owner's word, as decision 5 below records.
 - **Hard point,** from the architect's review of Stage 3: code comments cite W- and Q-labels of
   this document, which S18 removes.
 - **Hard points,** from the architect's review of Stage 4:
@@ -3101,4 +3099,38 @@ provider's `StaleStatisticsTests` alone (#29), both merged.
 
   Then a planner completes this brief from the writer's findings and the hard points above, the author
   carries it out, and the review repeats as [Review](process.md#review) says.
+- **The owner's decisions of 5 December 2026** on the findings of the writer's first pass, which needed
+  the owner:
+  1. **Configuration and operation** get a product document of their own, `docs/guide.md`: the options
+     and their defaults, the handler's rules, the log lines, the metrics, a checklist per database and
+     the full list of limitations. `README.md` stays the front page: what the library is and why, how
+     mature it is, the install, the quick start, the shapes, the samples, a short list of limitations
+     that links the guide, and the figures. The metrics move to the guide. The layout of `AGENTS.md`
+     names the new document.
+  2. **GitHub Pages** serves `docs` from `main`, so that a visitor opens the animated explanations.
+     S18 adds `docs/.nojekyll`; `README.md` and the Markdown explanations link the served pages; the
+     links of the HTML explanations to the concept and to `docs/storage.md` go to github.com. The
+     coordinator turns the setting on once S18 is merged.
+  3. **The comparison** of the concept's section 8 states facts about this library, not verdicts on
+     others, and `README.md` links it in one line.
+  4. **How the repository and the packages are found.** The coordinator sets the repository's About,
+     its topics, its website and turns its wiki off once S18 is merged. About: "Durable background work
+     for .NET in your own PostgreSQL, SQL Server or MySQL database: enqueue in your transaction,
+     coalesce per key, leases with fencing, retries and dead items, retention, no polling loop." Topics:
+     `dotnet`, `csharp`, `background-jobs`, `job-queue`, `work-queue`, `postgresql`, `sql-server`,
+     `mysql`. Website: the core's page on nuget.org once it is published. In S18: the packages' tags
+     (`background-jobs`, `job-queue`, `work-queue` for all, and each provider its database), shorter
+     descriptions, and the hosting package's description corrected.
+  5. **Releases are automated, as in Moltaro.OnecOutpost.** A tag pushed from `main` publishes the
+     packages to nuget.org and then creates the GitHub Release of the tag, from `publish.yml`, with
+     `contents: write` only where the Release is created. Its notes link the packages on nuget.org and
+     the documentation at the tag, not a list of pull requests. An agent creates a release tag when
+     the owner tells it to, for that version. The coordinator created the nuget.org Trusted Publishing
+     policy `Moltaro.Work` the same day, at the owner's request: repository `andrton/Moltaro.Work`,
+     workflow `publish.yml`, the packages `Moltaro.Work` and `Moltaro.Work.*`. It is active.
+     The README of the packages is focused and technical and leads to GitHub; the writer's second pass
+     reviews it by name.
+  6. **The process stays public as it is.** `docs/work/README.md` opens by saying that it holds the
+     maintainers' working documents and that nothing in it is needed to use the library; the link of
+     `README.md` to `AGENTS.md` reads "Contributing: how the project is built and reviewed".
 - **Out of scope.** Any change of behavior.
