@@ -79,6 +79,10 @@ jobs:
           global-json-file: src/global.json
       - name: Take the version from the tag
         run: echo "PACKAGE_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
+      # Before anything is built or pushed, so that no package reaches nuget.org without the
+      # notes of its Release.
+      - name: Refuse a version that has no section in CHANGELOG.md
+        run: grep -qxF "## $PACKAGE_VERSION" ../CHANGELOG.md
       - run: dotnet build --configuration Release -p:Version=$PACKAGE_VERSION
       - run: dotnet test --configuration Release --no-build
       - run: dotnet pack --configuration Release --no-build -p:Version=$PACKAGE_VERSION --output ../artifacts
@@ -102,12 +106,16 @@ jobs:
     permissions:
       contents: write
     steps:
+      - uses: actions/checkout@v7
+      # The notes start with the section of the version in CHANGELOG.md: the lines between its
+      # heading and the next one.
       - name: Write the notes of the release
         run: |
           version="${GITHUB_REF_NAME#v}"
           docs="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
           {
-            printf 'Moltaro.Work %s, on nuget.org:\n\n' "$version"
+            awk -v heading="## $version" '$0 == heading { found = 1; next } found && /^## / { exit } found' CHANGELOG.md
+            printf '\nMoltaro.Work %s, on nuget.org:\n\n' "$version"
             for package in Moltaro.Work Moltaro.Work.PostgreSql Moltaro.Work.SqlServer Moltaro.Work.MySql Moltaro.Work.Hosting; do
               printf -- '- [%s %s](https://www.nuget.org/packages/%s/%s)\n' "$package" "$version" "$package" "$version"
             done
