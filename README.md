@@ -35,6 +35,8 @@ database an application can:
 - run workers, in a .NET generic host or without one, each with several handlers at once;
 - have failed items retried with a backoff, given up as dead items with their reason, and
   requeue a dead item;
+- defer an item that cannot run yet, without counting an attempt, each deferral counted in the
+  metric `moltaro.work.deferrals`;
 - run at most one item of a scope, such as a customer, at a time;
 - keep finished runs for their history, and have finished runs and dead items deleted after
   their retentions;
@@ -104,10 +106,11 @@ internal static class Queues
 ```
 
 Write the handler of its items. It may run more than once for an item, so it is idempotent.
-Besides `Completed` it can return `WorkHandlerResult.Retry(reason)` or
-`WorkHandlerResult.GiveUp(reason)`, as [the guide](docs/guide.md#handlers) says. The container
-creates it for every item, so it takes the application's services in its constructor; this one
-takes the application's lifetime and stops the application, because the sample ends there:
+Besides `Completed` it can return `WorkHandlerResult.Retry(reason)`,
+`WorkHandlerResult.GiveUp(reason)` or `WorkHandlerResult.Defer(delay)`, as
+[the guide](docs/guide.md#handlers) says. The container creates it for every item, so it takes
+the application's services in its constructor; this one takes the application's lifetime and
+stops the application, because the sample ends there:
 
 ```csharp
 internal sealed class PriceListHandler(IHostApplicationLifetime lifetime) : IWorkHandler
@@ -265,6 +268,7 @@ order. `dotnet run --project Moltaro.Work.Samples`, from `src`, runs them all on
 | [`09-EfCore`](src/Moltaro.Work.Samples/09-EfCore) | An EF Core `DbContext` with an execution strategy: one `WorkTransaction` per unit of work, passed along, then the commit and the wake |
 | [`10-Recurring`](src/Moltaro.Work.Samples/10-Recurring) | Recurring work: a coalescing handler that enqueues its own key with a delay |
 | [`11-Metrics`](src/Moltaro.Work.Samples/11-Metrics) | The metrics of a worker, collected with OpenTelemetry |
+| [`12-Defer`](src/Moltaro.Work.Samples/12-Defer) | A build deferred while an apply of the same application runs, completed at its first attempt |
 
 ## Performance
 

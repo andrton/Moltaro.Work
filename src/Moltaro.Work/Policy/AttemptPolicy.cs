@@ -24,7 +24,7 @@ internal static class AttemptPolicy
 
         if (end == AttemptEndEnum.Defer)
         {
-            throw new NotSupportedException("Defer is not implemented yet.");
+            return AttemptWriteEnum.Defer;
         }
 
         if (stopping)

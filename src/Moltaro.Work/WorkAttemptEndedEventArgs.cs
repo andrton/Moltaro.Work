@@ -48,7 +48,8 @@ public sealed class WorkAttemptEndedEventArgs : EventArgs
     /// </summary>
     public Exception? Exception { get; }
 
-    // The delay that the attempt wrote, counted from the database's now: the backoff of a retry; null for every other
-    // outcome. The worker's wait reads it, so that the delay is computed once, by the attempt that writes it.
+    // The delay that the attempt wrote, counted from the database's now: the backoff of a retry, the handler's delay of
+    // a defer; null for every other outcome. The worker's wait reads it, so that the delay is computed once, by the
+    // attempt that writes it.
     internal TimeSpan? Delay { get; }
 }

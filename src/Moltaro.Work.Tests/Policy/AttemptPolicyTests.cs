@@ -1,5 +1,4 @@
 using Moltaro.Work.Policy;
-using Moltaro.Work.TestSupport;
 
 namespace Moltaro.Work.Tests.Policy;
 
@@ -69,7 +68,7 @@ public sealed class AttemptPolicyTests
 
     // A defer is not a failure: it has no limit, so a deferred item is never given up, and the stop does not change
     // it, so a defer during a stop keeps its delay.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(1, false)]
     [InlineData(10, false)]
     [InlineData(1, true)]

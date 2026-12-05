@@ -98,6 +98,7 @@ internal sealed class WorkAttempt : IDisposable
             AttemptWriteEnum.Retry => await RetryAsync(ReasonOf(result, failure), failure).ConfigureAwait(false),
             AttemptWriteEnum.GiveUp => await GiveUpAsync(ReasonOf(result, failure), failure).ConfigureAwait(false),
             AttemptWriteEnum.Release => await ReleaseAsync(failure).ConfigureAwait(false),
+            AttemptWriteEnum.Defer => await DeferAsync(result!.Delay!.Value).ConfigureAwait(false),
             _ => throw new UnreachableException(),
         };
     }
@@ -173,6 +174,16 @@ internal sealed class WorkAttempt : IDisposable
         bool released = await _worker.Client.Store.ReleaseAsync(Claim, TimeSpan.Zero, CancellationToken.None).ConfigureAwait(false);
 
         return Ended(released ? WorkAttemptOutcomeEnum.Released : WorkAttemptOutcomeEnum.Refused, reason: null, failure);
+    }
+
+    // A defer is a release with the handler's delay, counted from the database's now; it writes no reason.
+    private async Task<WorkAttemptEndedEventArgs> DeferAsync(TimeSpan delay)
+    {
+        bool deferred = await _worker.Client.Store.ReleaseAsync(Claim, delay, CancellationToken.None).ConfigureAwait(false);
+
+        return deferred
+            ? Ended(WorkAttemptOutcomeEnum.Deferred, reason: null, exception: null, delay)
+            : Ended(WorkAttemptOutcomeEnum.Refused, reason: null, exception: null);
     }
 
     // The arguments of AttemptEnded, with the delay that the write of the outcome counted, if any.

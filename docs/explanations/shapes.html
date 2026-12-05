@@ -282,7 +282,7 @@
   <h3>Coalescing</h3>
 
   <ul>
-    <li><b>An enqueue while the item waits</b> adds nothing, and the item's due time becomes the earlier of the two. The exception is an item that waits for a retry: it keeps its due time, so that its backoff holds.</li>
+    <li><b>An enqueue while the item waits</b> adds nothing, and the item's due time becomes the earlier of the two. The exception is an item with a failed attempt counted, which waits for a retry or was deferred after one: it keeps its due time, so that its backoff holds.</li>
     <li><b>An enqueue while the handler runs</b> marks the item to run once more after the current run, because the handler may have read the state before that change. Any number of changes during a run add one mark: one more run, not one per change, and none is lost.</li>
     <li><b>After success</b> the item is deleted, unless it is marked to run once more. So the last run reads the latest state.</li>
     <li><b>A dead item</b> is revived by the next enqueue, with its attempts counted from zero. After a fix, the next change of the object processes it again.</li>

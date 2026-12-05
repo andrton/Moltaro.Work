@@ -89,6 +89,8 @@ dashboard.
   application's own unique row, written in the same transaction.
 - A run keeps its status, attempts, outcome and times, so that an application can show its
   history.
+- A deferred or released item keeps the attempts it had before its claim: the claim's attempt is
+  given back.
 
 ### Rules
 
@@ -113,7 +115,9 @@ dashboard.
 7. **Failure is retried, then given up.** A handler that fails, or asks for a retry, makes its
    item due again after a backoff. After the queue's attempt limit, or when the handler gives
    up, the item becomes dead, with its reason. A dead item can be put back by an explicit
-   requeue.
+   requeue. A handler whose item cannot run yet may defer it instead: the item is due again
+   after the handler's delay, with the attempt given back, so a defer is no failure and never
+   makes an item dead.
 8. **Retry state lives in the item**, never in memory, so a restart loses nothing.
 9. **At least once.** A handler may run more than once for an item, for example when its
    lease is lost after its effect. Handlers are written to be idempotent. The library never
@@ -134,7 +138,7 @@ A provider implements the store operations of the core for one database:
 - enqueue, including the coalescing upsert;
 - claim a batch;
 - heartbeat;
-- complete, retry, give up and release, all fenced;
+- complete, retry, give up and release with a delay, all fenced;
 - requeue;
 - the earliest due time;
 - apply the schema where it is missing;
@@ -167,8 +171,8 @@ advisory locks, so that every provider can keep them.
 
 A hosting package registers queues, handlers and workers in a .NET generic host and
 connects them to a Moltaro.Signals client or host. A worker runs a number of lanes per
-queue, an option. It stops gracefully: claimed items are completed or released when the host
-stops.
+queue, an option. It stops gracefully: claimed items are completed, deferred or released when
+the host stops.
 
 ## 6. Decisions
 
@@ -241,7 +245,7 @@ which each provider's test project runs on its real database.
 | 4. A claim is exclusive | Conformance, `ClaimsConformance`: many claimers at once never return one item twice |
 | 5. Every write of a holder is fenced | Conformance, `ClaimsConformance` and `RetriesConformance`: every write with a reclaimed fence is refused |
 | 6. A lease is kept alive while the handler runs | Conformance, `ClaimsConformance`: a heartbeat moves the lease, and an ended lease makes the item claimable and counts the attempt; `WorkerConformance`: heartbeats keep the item of a long handler until its attempt timeout; policy, `LeasePolicyTests`: the lease's end |
-| 7. Failure is retried, then given up | Policy, `AttemptPolicyTests`: the delay of each attempt, giving up after the limit; conformance, `RetriesConformance`: retry, dead with its reason, requeue |
+| 7. Failure is retried, then given up | Policy, `AttemptPolicyTests`: the delay of each attempt, giving up after the limit, a defer at any attempt; conformance, `RetriesConformance`: retry, dead with its reason, requeue; `DeferConformance`: a defer gives its attempt back and never makes an item dead |
 | 8. Retry state lives in the item | Conformance, `RetriesConformance`: a new store and a new worker continue the attempts |
 | 9. At least once | Conformance, `ClaimsConformance`: of two holders of one item, only the current one completes it |
 | 10. Scope serializes | Conformance, `ScopesConformance`: no claim while an item of the scope is held, also under concurrent claimers |
@@ -259,4 +263,4 @@ measurement program, never by a gating test:
 **Observability.** `System.Diagnostics.Metrics` per queue:
 - depth;
 - the age of the oldest due item;
-- claims, completions, retries and dead items.
+- claims, completions, retries, deferrals and dead items.

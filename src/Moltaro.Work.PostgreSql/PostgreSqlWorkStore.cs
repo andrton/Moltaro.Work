@@ -295,13 +295,9 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     /// <inheritdoc/>
     public Task<bool> ReleaseAsync(WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
     {
-        // A release with a delay, which a defer writes, is not implemented yet; one at once is the release of a stop.
-        if (delay != TimeSpan.Zero)
-        {
-            throw new NotSupportedException("Defer is not implemented yet.");
-        }
+        NpgsqlParameter[] parameters = [new NpgsqlParameter<long>("delay", ToMicroseconds(delay))];
 
-        return WriteHeldAsync(ReleaseSql, claim, [], cancellationToken);
+        return WriteHeldAsync(ReleaseSql, claim, parameters, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -801,13 +797,14 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         WHERE id = @id AND state = 2 AND fence = @fence
         """);
 
-    // A released item is waiting at once, with the attempt of this claim given back, because the stop, not the item,
-    // ended it; a mark stays, as with a retry.
+    // A released item is waiting after the delay, zero for a stop and the handler's for a defer, with the attempt of
+    // this claim given back, because the stop or the defer, not the item, ended it; the reason and a mark stay, as with
+    // a retry.
     private static readonly string ReleaseSql = EndingHold(
         """
         UPDATE moltaro_work_item
         SET state = 1,
-            due_at = statement_timestamp(),
+            due_at = statement_timestamp() + @delay * interval '1 microsecond',
             lease_until = NULL,
             attempts = attempts - 1
         WHERE id = @id AND state = 2 AND fence = @fence

@@ -4,7 +4,6 @@ using Microsoft.Extensions.Logging;
 using Moltaro.Signals;
 using Moltaro.Signals.Hosting;
 using Moltaro.Work.Hosting.Tests.Doubles;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Hosting.Tests.Registration;
@@ -189,7 +188,7 @@ public sealed class AddWorkWorkerTests
 
     // The worker claims item 7, whose handler defers it, and then item 8, whose handler fails: the first line of the
     // worker at any level is the warning of item 8's retry, so the defer of item 7 wrote none.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_deferred_attempt_writes_no_log_line()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

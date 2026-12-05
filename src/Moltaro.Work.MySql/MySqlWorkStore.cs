@@ -317,13 +317,9 @@ public sealed class MySqlWorkStore : IWorkStore
     /// <inheritdoc/>
     public Task<bool> ReleaseAsync(WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
     {
-        // A release with a delay, which a defer writes, is not implemented yet; one at once is the release of a stop.
-        if (delay != TimeSpan.Zero)
-        {
-            throw new NotSupportedException("Defer is not implemented yet.");
-        }
+        MySqlParameter[] parameters = [new MySqlParameter("@delay", MySqlDbType.Int64) { Value = ToMicroseconds(delay) }];
 
-        return WriteHeldAsync(Release, claim, [], cancellationToken);
+        return WriteHeldAsync(Release, claim, parameters, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -880,14 +876,15 @@ public sealed class MySqlWorkStore : IWorkStore
         {FreeKey("WHERE NOT @coalescing")}
         """;
 
-    // A released item is waiting at once, with the attempt of this claim given back, because the stop, not the item,
-    // ended it; a mark stays, as with a retry.
+    // A released item is waiting after the delay, zero for a stop and the handler's for a defer, with the attempt of
+    // this claim given back, because the stop or the defer, not the item, ended it; the reason and a mark stay, as with
+    // a retry.
     private const string Release =
         """
         UPDATE moltaro_work_step AS step
         STRAIGHT_JOIN moltaro_work_item AS item FORCE INDEX (PRIMARY) ON item.id = step.id
         SET item.state = 1,
-            item.due_at = UTC_TIMESTAMP(6),
+            item.due_at = UTC_TIMESTAMP(6) + INTERVAL @delay MICROSECOND,
             item.lease_until = NULL,
             item.attempts = item.attempts - 1;
         """;

@@ -14,21 +14,13 @@ internal static class DeferringWork
     {
         await using NpgsqlDataSource dataSource = NpgsqlDataSource.Create(connectionString);
 
-        try
-        {
-            await WorkerWithoutHost.RunWorkerAsync(
-                dataSource,
-                Queues.Builds,
-                _ => new BuildHandler(dataSource),
-                options: null,
-                BuildAsync,
-                cancellationToken);
-        }
-        catch (NotSupportedException exception)
-        {
-            // Until Defer is implemented, the worker cannot write the handler's defer.
-            Console.WriteLine($"Stops here: {exception.Message}");
-        }
+        await WorkerWithoutHost.RunWorkerAsync(
+            dataSource,
+            Queues.Builds,
+            _ => new BuildHandler(dataSource),
+            options: null,
+            BuildAsync,
+            cancellationToken);
 
         // While the worker runs: an apply of shop starts, a commit sends a build of shop, and the sample ends the apply
         // once the handler deferred the build.
@@ -49,15 +41,6 @@ internal static class DeferringWork
                 else if (ended.Outcome == WorkAttemptOutcomeEnum.Completed)
                 {
                     completed.TrySetResult(ended.Item);
-                }
-            };
-
-            // Until Defer is implemented, the write of the defer fails, and the worker reports it here.
-            worker.Failed += (_, failed) =>
-            {
-                if (failed.Exception is NotSupportedException notSupported)
-                {
-                    deferred.TrySetException(notSupported);
                 }
             };
 

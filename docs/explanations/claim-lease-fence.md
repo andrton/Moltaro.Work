@@ -30,9 +30,9 @@ completes it.
   claim hands it to the holder, and with the item's id it names that one claim.
 - **Lease.** How long the item belongs to its holder. The holder keeps it with heartbeats
   while its handler runs. When it ends, the item is claimable again.
-- **Fenced write.** A heartbeat, a completion, a retry, a give-up or a release. It applies
-  only to an item that is held with the fence that the write presents; otherwise it writes
-  nothing and reports the refusal.
+- **Fenced write.** A heartbeat, a completion, a retry, a give-up or a release, with which the
+  worker also writes a handler's defer. It applies only to an item that is held with the fence
+  that the write presents; otherwise it writes nothing and reports the refusal.
 - **Scope row.** In a scoped queue, a claim also writes a row for the item's scope that names
   the held item. While that row exists, no other item of the scope is claimed.
 
@@ -65,7 +65,7 @@ two items belong to one scope, `customer-7`.
    `A_claim_takes_an_item_whose_lease_ended_before_a_waiting_item_that_was_due_earlier`.
 6. **The old holder is refused.** A comes back, its handler done, and completes with fence 1.
    The item is held with fence 2, so the completion is refused and writes nothing; so is A's
-   heartbeat, and a retry, a give-up or a release would be too. Held by
+   heartbeat, and a retry, a give-up, a release or a defer would be too. Held by
    `The_heartbeat_and_the_completion_of_a_holder_whose_item_was_claimed_again_are_refused` and
    `A_retry_a_give_up_or_a_release_with_a_reclaimed_fence_is_refused_and_writes_nothing`.
 7. **The current holder completes.** B's handler ends, and B completes with fence 2. The
@@ -95,8 +95,8 @@ The cases are in `src/Moltaro.Work.TestSupport/Conformance`, in `ClaimsConforman
 - **One holder at a time.** Two claims never take the same item, and two items of one scope
   are never held at once.
 - **A refused write changes nothing.** A holder whose lease was reclaimed cannot complete,
-  retry, give up or release the item; the store reports the refusal, and the worker reports
-  it as `Refused`.
+  retry, give up, release or defer the item; the store reports the refusal, and the worker
+  reports it as `Refused`.
 - **At least once.** A handler may run again for an item, after a lost lease or a stop, so a
   handler is written to be idempotent.
 - **A dead holder costs at most a lease and an idle bound.** Its item is claimed by the next

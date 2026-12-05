@@ -299,13 +299,7 @@ public sealed class SqlServerWorkStore : IWorkStore
     /// <inheritdoc/>
     public Task<bool> ReleaseAsync(WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
     {
-        // A release with a delay, which a defer writes, is not implemented yet; one at once is the release of a stop.
-        if (delay != TimeSpan.Zero)
-        {
-            throw new NotSupportedException("Defer is not implemented yet.");
-        }
-
-        return WriteHeldAsync(ReleaseSql, claim, [], cancellationToken);
+        return WriteHeldAsync(ReleaseSql, claim, DurationParameters("delay", delay), cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -856,13 +850,14 @@ public sealed class SqlServerWorkStore : IWorkStore
             reason = @reason
         """);
 
-    // A released item is waiting at once, with the attempt of this claim given back, because the stop, not the item,
-    // ended it; a mark stays, as with a retry.
+    // A released item is waiting after the delay, zero for a stop and the handler's for a defer, with the attempt of
+    // this claim given back, because the stop or the defer, not the item, ended it; the reason and a mark stay, as
+    // with a retry.
     private static readonly string ReleaseSql = EndingHold(
         """
         UPDATE moltaro_work_item
         SET state = 1,
-            due_at = @now,
+            due_at = DATEADD(microsecond, @delay_microseconds, DATEADD(second, @delay_seconds, @now)),
             lease_until = NULL,
             attempts = attempts - 1
         """);

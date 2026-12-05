@@ -11,10 +11,10 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // then without a signal or hands it on while its lanes are busy, at that time however long a collector of its metric
 // takes; after the attempt limit, or a give-up, an item is dead with its reason until a requeue; a lease lost on the
 // last attempt makes the item dead without its handler; a stop releases what runs and wakes another worker; that state
-// lives in the item, not in a store or a worker; every write is fenced, a defer too, and with the current fence it waits
-// for a lock and keeps or applies a mark; a dead coalescing item is revived by an enqueue; and the longest durations end
-// at their whole length. The worker reports a retry, a give-up and a release of each attempt, a failure after an attempt's
-// timeout is recorded as the timeout, and a handler that outlives its lease loses the item.
+// lives in the item, not in a store or a worker; every write is fenced, a defer too, and with the current fence it
+// waits for a lock and keeps or applies a mark; a dead coalescing item is revived by an enqueue; and the longest
+// durations end at their whole length. The worker reports a retry, a give-up and a release of each attempt, a failure
+// after an attempt's timeout is recorded as the timeout, and a handler that outlives its lease loses the item.
 public abstract class RetriesConformance
 {
     // How far before the end of a long duration the database's clock is moved first, where the duration has not ended.
@@ -694,7 +694,7 @@ public abstract class RetriesConformance
     [InlineData("retry")]
     [InlineData("give-up")]
     [InlineData("release")]
-    [InlineData("defer", Skip = SkipReason.NotImplemented)]
+    [InlineData("defer")]
     public async Task A_retry_a_give_up_or_a_release_with_a_reclaimed_fence_is_refused_and_writes_nothing(string write)
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -906,7 +906,7 @@ public abstract class RetriesConformance
     // A store whose statements are counted retries a batch, releases one, defers one, gives one up and requeues the dead
     // items, as workers and an application do: each write is one statement, as the rule "Statements" of docs/storage.md
     // fixes it. A defer is a release with a delay.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_retry_a_release_a_give_up_and_a_requeue_each_cost_one_statement_per_item()
     {
         const int batch = 10;

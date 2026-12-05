@@ -5,15 +5,15 @@ using Moltaro.Work.TestSupport.Doubles;
 namespace Moltaro.Work.TestSupport.Conformance;
 
 // Defer (rule 7 and "Shapes" of concept section 3, WorkHandlerResult.Defer, IWorkStore.ReleaseAsync and the table of
-// operations of docs/storage.md): a deferred item waits until its due time by the database's clock, the longest delay to
-// its whole length, and is claimed again with the number of the attempt that deferred; deferring never makes an item
+// operations of docs/storage.md): a deferred item waits until its due time by the database's clock, the longest delay
+// to its whole length, and is claimed again with the number of the attempt that deferred; deferring never makes an item
 // dead, at the attempt limit or more often than it; a defer frees the item's scope; while the item waits, a coalescing
 // enqueue moves its due time earlier only while its attempts are at zero, a mark to run again stays, a log or run key
 // stays active, and the reason stays as it was. Through a worker a defer is reported as Deferred and counted in
 // deferrals, not in retries; the worker sends no statement until the due time and claims the item then without a
 // signal; a defer after the stop began is written as a defer, and that of a scoped item hands on once. That a holder
-// whose lease was reclaimed cannot defer, and that a defer costs one statement, RetriesConformance states with the other
-// fenced writes.
+// whose lease was reclaimed cannot defer, and that a defer costs one statement, RetriesConformance states with the
+// other fenced writes.
 public abstract class DeferConformance
 {
     // How far before the end of a long duration the database's clock is moved first, where the duration has not ended.
@@ -32,7 +32,7 @@ public abstract class DeferConformance
         _database = database;
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_deferred_item_is_not_claimable_before_its_due_time_and_is_claimable_at_it_by_the_database_clock()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -48,7 +48,7 @@ public abstract class DeferConformance
     }
 
     // The longest delay of a defer, the longest of an enqueue, is counted on the database's clock to its end.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_defer_of_3650_days_ends_at_its_whole_duration_by_the_database_clock()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -65,7 +65,7 @@ public abstract class DeferConformance
 
     // The defer gives its attempt back: the claim after it has the number of the attempt that deferred, the first
     // attempt's, and after a retry the second's.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_claim_after_a_defer_has_the_number_of_the_attempt_that_deferred()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -97,7 +97,7 @@ public abstract class DeferConformance
     // A queue of one attempt: the handler defers its item three times at that attempt, the limit, each time by zero, so
     // that the item is due again at once. Deferring is not failing: every claim is the first attempt again, never one
     // beyond the limit, and the item completes instead of being dead.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_item_deferred_at_the_attempt_limit_and_more_times_than_the_limit_stays_waiting_and_never_dead()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -124,7 +124,7 @@ public abstract class DeferConformance
     }
 
     // The defer ends the hold of the item's scope: the scope's other item is claimed while the deferred one waits.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_deferred_scoped_item_frees_its_scope_so_that_another_item_of_the_scope_is_claimed_while_it_waits()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -142,9 +142,9 @@ public abstract class DeferConformance
     }
 
     // The deferred item waits with the attempts it had before its claim, here none, so an enqueue of its key treats it
-    // as any waiting item: its due time becomes the earlier of the two. An enqueue due at once makes it due at once; one
-    // due later than the defer leaves the defer's due time.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    // as any waiting item: its due time becomes the earlier of the two. An enqueue due at once makes it due at once;
+    // one due later than the defer leaves the defer's due time.
+    [Fact]
     public async Task A_coalescing_enqueue_while_a_deferred_item_waits_with_its_attempts_at_zero_makes_the_due_time_the_earlier_of_the_two()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -176,7 +176,7 @@ public abstract class DeferConformance
 
     // After a failed attempt the deferred item waits with that attempt counted, as an item that waits for its retry, so
     // the backoff's rule holds: an enqueue of its key coalesces and keeps the defer's due time.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_coalescing_enqueue_while_a_deferred_item_waits_after_a_failed_attempt_keeps_its_due_time()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -199,7 +199,7 @@ public abstract class DeferConformance
     // An enqueue while the item is held marks it to run again. The defer keeps the mark: once the deferred run
     // completes, the mark makes the item waiting again, as a new count of attempts, and it runs once more; that run's
     // completion finds no mark, and the item is deleted, so the key adds a new one.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_coalescing_item_marked_while_held_keeps_its_mark_through_a_defer_and_runs_once_more_after_the_deferred_run_completes()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -231,7 +231,7 @@ public abstract class DeferConformance
 
     // A deferred log or run item is active, so its key keeps a second item out. The defer writes no reason, so the
     // reason of the failed attempt before it stays, as an application reads it with its own SQL.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(WorkShapeEnum.Log)]
     [InlineData(WorkShapeEnum.Run)]
     public async Task A_log_or_run_key_stays_active_while_its_item_is_deferred_and_the_defer_leaves_the_items_reason(WorkShapeEnum shape)
@@ -254,7 +254,7 @@ public abstract class DeferConformance
     }
 
     // Each counter is measured before the worker reports the event it counts.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_deferred_attempt_is_reported_as_Deferred_and_counted_in_deferrals_not_in_retries()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -276,10 +276,10 @@ public abstract class DeferConformance
     }
 
     // The worker learns the defer's due time from its own write and waits for it on its own clock after the look or
-    // claim of the freed lane: the deadline is the delay less the moments since, rounded up to a millisecond, within the
-    // last second before the delay, and no timer is armed earlier. Nothing is sent meanwhile: at the due time the claim
-    // is the one statement since, and nothing sets the queue's key.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    // claim of the freed lane: the deadline is the delay less the moments since, rounded up to a millisecond, within
+    // the last second before the delay, and no timer is armed earlier. Nothing is sent meanwhile: at the due time the
+    // claim is the one statement since, and nothing sets the queue's key.
+    [Fact]
     public async Task A_deferred_item_costs_no_statement_until_its_due_time_and_is_claimed_then_without_a_signal()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -327,7 +327,7 @@ public abstract class DeferConformance
 
     // The handler returns its defer after the stop cancelled its token: the stop does not release it at once, as it
     // releases a failure, but writes the defer with its delay.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_defer_after_the_stop_began_is_written_as_a_defer()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -365,13 +365,13 @@ public abstract class DeferConformance
     }
 
     // The scoped stop of ScopesConformance, with a defer: the stopping worker holds the scope's first item with its one
-    // lane, and the other worker has looked, found the scope's second item behind the hold, and waits for its idle bound.
-    // The stop's leave hands on the signal that the stopping worker held, which the sets do not count; the other worker
-    // claims and looks for nothing, because the hold has not ended, and waits again. Only then does the handler return
-    // its defer, which ends the hold. The stopping worker does not hand on at once after the defer, as after a release,
-    // but once all its attempts ended: one set, which starts the second item on the other worker without a clock moved,
-    // while the deferred item waits.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    // lane, and the other worker has looked, found the scope's second item behind the hold, and waits for its idle
+    // bound. The stop's leave hands on the signal that the stopping worker held, which the sets do not count; the other
+    // worker claims and looks for nothing, because the hold has not ended, and waits again. Only then does the handler
+    // return its defer, which ends the hold. The stopping worker does not hand on at once after the defer, as after a
+    // release, but once all its attempts ended: one set, which starts the second item on the other worker without a
+    // clock moved, while the deferred item waits.
+    [Fact]
     public async Task A_defer_of_a_scoped_item_during_a_stop_hands_the_next_item_of_its_scope_on_once()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();

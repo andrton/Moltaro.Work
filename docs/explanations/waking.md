@@ -85,12 +85,14 @@ second worker of the same queue. Times are by worker 1's clock.
    `WaitStateTests.A_look_that_returned_zero_again_after_an_empty_claim_waits_for_the_idle_bound`,
    `WaitDeadlineTests.After_an_empty_claim_behind_a_look_that_returned_zero_a_reached_claimable_time_counts_as_none`
    and `WorkerConformance.A_due_item_locked_by_an_open_transaction_costs_no_statement_until_that_transaction_ends`.
-8. **A retry brings its own due time.** At 10:06:10 the handler of `invoice-5` asks for a
-   retry, and worker 1 writes it with the queue's backoff of 10 seconds. The retry's due time,
-   10:06:20, becomes the claimable time when it is earlier than the one known (`Retried`), also
-   when the freed lane claims at once, without a look. Held by
-   `WaitStateTests.After_a_retry_the_claimable_time_is_the_earlier_of_the_retrys_due_time_and_the_one_the_look_found`
-   and `RetriesConformance.A_failed_item_starts_again_after_its_backoff_by_the_database_clock_without_a_signal`.
+8. **A retry or a defer brings its own due time.** At 10:06:10 the handler of `invoice-5` asks
+   for a retry, and worker 1 writes it with the queue's backoff of 10 seconds. The retry's due
+   time, 10:06:20, becomes the claimable time when it is earlier than the one known
+   (`DueAgain`), also when the freed lane claims at once, without a look. A handler's defer
+   brings the due time of its delay the same way. Held by
+   `WaitStateTests.After_a_retry_or_a_defer_the_claimable_time_is_the_earlier_of_its_due_time_and_the_one_the_look_found`,
+   `RetriesConformance.A_failed_item_starts_again_after_its_backoff_by_the_database_clock_without_a_signal`
+   and `DeferConformance.A_deferred_item_costs_no_statement_until_its_due_time_and_is_claimed_then_without_a_signal`.
 9. **The look under a backlog.** A backlog keeps every claim of worker 1 filling its lane and
    finding more, so each freed lane claims at once, and no look comes. At 10:07:15 its last
    look, at 10:06:15, is an idle bound old (`IsLookIdleBoundOld`), so the claim that fills its
