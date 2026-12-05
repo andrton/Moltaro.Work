@@ -608,16 +608,20 @@ public sealed class SqlServerWorkStore : IWorkStore
         """;
 
     // The claim of a scoped queue, in one batch, as ClaimSql with the scope rows (rule 10, D9). A held item whose lease
-    // ended is claimed again with the row that names it. Of the due waiting items it considers the first of each scope
-    // that has no row, by due_at and id, and every item without a scope, which is not serialized; so the waiting items
-    // of a held scope, and the repeated ones of a free scope, are left out before it counts: they never fill its count,
-    // and the one item more that it reads is one that a larger count would have taken.
+    // ended is claimed again with the row that names it. It walks the due waiting items in the order of due_at and id
+    // through the waiting index, as ClaimSql does, and passes over an item whose scope has a row and an item that an
+    // earlier waiting item of its scope precedes, which one forced seek of the scoped index finds; an item without a
+    // scope is not serialized. So the waiting items of a held scope, and the later ones of a free scope, are left out
+    // before it counts: they never fill its count, and the one item more that it reads is one that a larger count would
+    // have taken.
     //
-    // The choice is made on the statement's snapshot, from one sort of the due items with a scope together with the
-    // queue's scope rows, so that no plan scans the scope rows once per item, whatever the statistics say; a due item
-    // that another transaction locks keeps the other items of its scope out of this claim until that transaction ends
-    // (W7). The chosen items are numbered in the order of due_at and id, and locked in that order, until the count and
-    // one more: the claim reads every due item of the queue, and locks only those it may take.
+    // The walk is a derived table under a TOP, which keeps its filters below the CROSS APPLY that locks: without it SQL
+    // Server may lock an item before it filters it, and so lock items that the claim leaves out. The filters judge each
+    // item on the statement's snapshot, so a due item that another transaction locks is skipped and keeps the later
+    // items of its scope out of this claim until that transaction ends (W7). Each check is a forced seek, so that no
+    // plan, one cached for a small queue among them, scans the scope rows or the scoped index once per item. The walk
+    // reads each due item it passes over, of a held scope or behind an earlier item of its scope: where many items of
+    // one scope fall due before those of other scopes, a claim reads each of them.
     //
     // It inserts the rows of the scopes it takes one after another, in the order of the scope, so that two claims never
     // wait for each other's rows in a cycle; one INSERT … SELECT … ORDER BY would not promise the order of its locks. A
@@ -635,41 +639,32 @@ public sealed class SqlServerWorkStore : IWorkStore
         {ClaimCandidates}
         {LeaseEnded}
 
-        DECLARE @due TABLE (position int IDENTITY(1, 1) PRIMARY KEY, id bigint NOT NULL);
-
-        INSERT INTO @due (id)
-        SELECT id
-        FROM (
-            SELECT id, due_at
-            FROM (
-                SELECT id, due_at, held, ROW_NUMBER() OVER (PARTITION BY scope ORDER BY held DESC, due_at, id) AS place
-                FROM (
-                    SELECT id, scope, due_at, 0 AS held
-                    FROM moltaro_work_item
-                    WHERE queue = @queue AND state = 1 AND due_at <= @now AND scope IS NOT NULL
-                    UNION ALL
-                    SELECT item_id, scope, NULL, 1
-                    FROM moltaro_work_scope
-                    WHERE queue = @queue
-                ) AS entry
-            ) AS head
-            WHERE place = 1 AND held = 0
-            UNION ALL
-            SELECT id, due_at
-            FROM moltaro_work_item
-            WHERE queue = @queue AND state = 1 AND due_at <= @now AND scope IS NULL
-        ) AS due
-        ORDER BY due_at, id;
-
         INSERT INTO @candidate (id, scope, source)
         SELECT TOP (@count + 1 - @ended) locked.id, locked.scope, 2
-        FROM @due AS due
+        FROM (
+            SELECT TOP (9223372036854775807) due.id, due.due_at
+            FROM moltaro_work_item AS due WITH (INDEX (moltaro_work_item_waiting))
+            WHERE due.queue = @queue AND due.state = 1 AND due.due_at <= @now
+                AND (
+                    due.scope IS NULL
+                    OR NOT EXISTS (
+                        SELECT 1
+                        FROM moltaro_work_scope AS hold WITH (FORCESEEK)
+                        WHERE hold.queue = @queue AND hold.scope = due.scope)
+                    AND NOT EXISTS (
+                        SELECT 1
+                        FROM moltaro_work_item AS earlier WITH (INDEX (moltaro_work_item_scoped), FORCESEEK)
+                        WHERE earlier.queue = @queue AND earlier.state = 1 AND earlier.scope = due.scope
+                            AND earlier.due_at <= due.due_at
+                            AND (earlier.due_at < due.due_at OR earlier.id < due.id)))
+            ORDER BY due.due_at, due.id
+        ) AS walk
         CROSS APPLY (
             SELECT item.id, item.scope
             FROM moltaro_work_item AS item WITH (UPDLOCK, READPAST, FORCESEEK)
-            WHERE item.id = due.id AND item.state = 1 AND item.due_at <= @now
+            WHERE item.id = walk.id AND item.state = 1 AND item.due_at <= @now
         ) AS locked
-        ORDER BY due.position;
+        ORDER BY walk.due_at, walk.id;
 
         DECLARE @found int = @ended + @@ROWCOUNT;
         DECLARE @hold TABLE (
@@ -946,62 +941,45 @@ public sealed class SqlServerWorkStore : IWorkStore
 
     // The next due times of a queue, in one batch, as durations in microseconds from the database's now; negative once
     // the time has passed, and NULL where there is none. An item is claimable at once while a held item's lease has
-    // ended, and otherwise when the earliest of its waiting items without a scope, and of the first waiting items of
-    // the scopes that have no row, is due: a lease that has not ended is never a due time (W7), and a waiting item of a
-    // held scope is claimable only once that hold ended (Q2). The first items of the scopes come from one aggregate of
-    // the waiting items with a scope together with the scope rows, as in ClaimScopedSql, so that no plan scans the
-    // scope rows once per item, whatever the statistics say; its cost grows linearly with the queue's waiting items. A
-    // queue that is not scoped leaves that aggregate out (@scoped) and counts every waiting item, one with a scope as
-    // well, which a process that declared the queue scoped may have left and which ClaimSql claims. The earliest
-    // waiting item without a scope, or of any scope in a queue that is not scoped, is read in the order of due_at from
-    // the filtered index, from its first entry that passes, so that no statistics make it read every entry. The next
-    // expiry is the earlier of the ends of the retentions of the earliest finished item and of the earliest dead one,
-    // each by the retention of its state, each read in the order of finished_at from the first entry of its range of
-    // the ended index, so that no statistics taken before a backlog make it read the whole range: the look after every
-    // batch of a delete pass reads it while the range is largest. For the gauges, the batch counts the queue's waiting
-    // items through the waiting index, whose time grows with them, and reads the earliest due one from its first entry;
-    // the age is NULL when no waiting item is due. Each statement reads its own snapshot, a moment apart.
+    // ended, and otherwise when the earliest waiting item without a scope, or of a scope that has no row, is due: a
+    // lease that has not ended is never a due time (W7), and a waiting item of a held scope is claimable only once that
+    // hold ended (Q2). The earliest waiting item of a free scope is the first of its scope, so the look needs no check
+    // of earlier items. It walks the filtered index in the order of due_at from its first entry and stops at the first
+    // item that passes, so that no statistics make it read every entry; the check of the scope row is a forced seek, as
+    // in ClaimScopedSql, and it reads each waiting item of a held scope that falls due before that item. A queue that
+    // is not scoped leaves the scope rows out (@scoped) and takes the first waiting item, one with a scope as well,
+    // which a process that declared the queue scoped may have left and which ClaimSql claims. The next expiry is the
+    // earlier of the ends of the retentions of the earliest finished item and of the earliest dead one, each by the
+    // retention of its state, each read in the order of finished_at from the first entry of its range of the ended
+    // index, so that no statistics taken before a backlog make it read the whole range: the look after every batch of a
+    // delete pass reads it while the range is largest. For the gauges, the batch counts the queue's waiting items
+    // through the waiting index, whose time grows with them, and reads the earliest due one from its first entry; the
+    // age is NULL when no waiting item is due. Each statement reads its own snapshot, a moment apart.
     private static readonly string NextDueSql =
         $"""
         SET NOCOUNT ON;
         {Now}
         DECLARE @until_claimable bigint;
-        DECLARE @earliest datetime2(6);
-        DECLARE @free_scope_due datetime2(6);
 
         IF EXISTS (SELECT 1 FROM moltaro_work_item WHERE queue = @queue AND state = 2 AND lease_until <= @now)
             SET @until_claimable = 0;
         ELSE
-        BEGIN
-            SET @earliest = (
-                SELECT TOP (1) due_at
-                FROM moltaro_work_item
-                WHERE queue = @queue AND state = 1 AND (scope IS NULL OR @scoped = 0)
-                ORDER BY due_at);
-
-            IF @scoped = 1
-                SET @free_scope_due = (
-                    SELECT MIN(first_due_at)
-                    FROM (
-                        SELECT MIN(due_at) AS first_due_at, MAX(held) AS held
-                        FROM (
-                            SELECT scope, due_at, 0 AS held
-                            FROM moltaro_work_item
-                            WHERE queue = @queue AND state = 1 AND scope IS NOT NULL
-                            UNION ALL
-                            SELECT scope, NULL, 1
-                            FROM moltaro_work_scope
-                            WHERE queue = @queue
-                        ) AS entry
-                        GROUP BY scope
-                    ) AS head
-                    WHERE held = 0);
-
             SET @until_claimable = DATEDIFF_BIG(
                 microsecond,
                 @now,
-                CASE WHEN @free_scope_due < @earliest OR @earliest IS NULL THEN @free_scope_due ELSE @earliest END);
-        END;
+                (
+                    SELECT TOP (1) due_at
+                    FROM moltaro_work_item AS item
+                    WHERE queue = @queue AND state = 1
+                        AND (
+                            @scoped = 0
+                            OR scope IS NULL
+                            OR NOT EXISTS (
+                                SELECT 1
+                                FROM moltaro_work_scope AS hold WITH (FORCESEEK)
+                                WHERE hold.queue = @queue AND hold.scope = item.scope))
+                    ORDER BY due_at
+                ));
 
         DECLARE @finished_expiry datetime2(6) = (
             SELECT TOP (1) DATEADD(microsecond, @finished_retention_microseconds, DATEADD(second, @finished_retention_seconds, finished_at))

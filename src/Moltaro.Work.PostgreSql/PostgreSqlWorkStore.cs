@@ -576,19 +576,24 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         ORDER BY source, claimable_at, id
         """;
 
-    // The claim of a scoped queue, in one statement, as ClaimSql with the scope rows (rule 10, D9). A held item whose
-    // lease ended is claimed again with the row that names it. Of the due waiting items it considers the first of each
-    // scope that has no row, by due_at and id, and every item without a scope, which is not serialized; so the waiting
-    // items of a held scope, and the repeated ones of a free scope, are left out before it counts: they never fill its
-    // count, and the one item more that it reads is one that a larger count would have taken.
+    // The claim of a scoped queue, in one command, as ClaimSql with the scope rows (rule 10, D9). A held item whose
+    // lease ended is claimed again with the row that names it. It walks the due waiting items in the order of due_at
+    // and id through the waiting index, as ClaimSql does, and passes over an item whose scope has a row and an item that
+    // an earlier waiting item of its scope precedes, which one seek of the scoped index finds; an item without a scope
+    // is not serialized. So the waiting items of a held scope, and the later ones of a free scope, are left out before
+    // it counts: they never fill its count, and the one item more that it reads is one that a larger count would have
+    // taken.
     //
-    // No step costs a scan per row it scans, whatever the statistics say, because statistics taken before a burst make
-    // PostgreSQL choose nested loops: head sorts the due items with a scope together with the queue's scope rows once,
-    // and keeps the first entry of each scope, which is the scope's row while the scope is held; due is read once; and
-    // its rows are locked in the order of due_at and id through the primary key, one at a time, skipping locked rows,
-    // until the count is reached. The cost grows linearly with the queue's due items. The choice is made on the
-    // statement's snapshot, so a due item that another transaction locks keeps the other items of its scope out of this
-    // claim until that transaction ends (W7).
+    // FOR UPDATE SKIP LOCKED locks only the rows that pass the filters, one at a time in the walk's order, so the claim
+    // locks the items it takes and one more, and never an item that it leaves out. The filters judge each item on the
+    // statement's snapshot, so a due item that another transaction locks is skipped and keeps the later items of its
+    // scope out of this claim until that transaction ends (W7). The walk reads each due item it passes over, of a held
+    // scope or behind an earlier item of its scope: where many items of one scope fall due before those of other
+    // scopes, a claim reads each of them.
+    //
+    // JIT is off in the claim's transaction. The planner prices the walk as a part of the whole waiting range, a price
+    // that grows with the backlog and passes the thresholds of JIT where the backlog is large, while the walk reads a few
+    // entries; compiling it would take longer than running it.
     //
     // The claim inserts the rows of the scopes it takes in the order of the scope, so that two claims never wait for
     // each other's rows in a cycle. A row that another claim inserted after this snapshot conflicts, once that claim
@@ -597,6 +602,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // fewer than it asked for and reports no more claimable work.
     private const string ClaimScopedSql =
         """
+        SET LOCAL jit = off;
         WITH lease_ended AS (
             SELECT id, 1 AS source, lease_until AS claimable_at, scope
             FROM moltaro_work_item
@@ -605,38 +611,22 @@ public sealed class PostgreSqlWorkStore : IWorkStore
             LIMIT @count + 1
             FOR UPDATE SKIP LOCKED
         ),
-        head AS MATERIALIZED (
-            SELECT DISTINCT ON (scope) id, due_at, held
-            FROM (
-                SELECT id, scope, due_at, false AS held
-                FROM moltaro_work_item
-                WHERE queue = @queue AND state = 1 AND due_at <= statement_timestamp() AND scope IS NOT NULL
-                UNION ALL
-                SELECT item_id, scope, NULL, true
-                FROM moltaro_work_scope
-                WHERE queue = @queue
-            ) AS entry
-            ORDER BY scope, held DESC, due_at, id
-        ),
-        due AS MATERIALIZED (
-            SELECT id, due_at
-            FROM head
-            WHERE NOT held
-            UNION ALL
-            SELECT id, due_at
-            FROM moltaro_work_item
-            WHERE queue = @queue AND state = 1 AND due_at <= statement_timestamp() AND scope IS NULL
-        ),
         waiting AS (
-            SELECT locked.id, 2 AS source, locked.due_at AS claimable_at, locked.scope
-            FROM (SELECT id FROM due ORDER BY due_at, id) AS next
-            CROSS JOIN LATERAL (
-                SELECT id, due_at, scope
-                FROM moltaro_work_item AS item
-                WHERE item.id = next.id AND item.state = 1 AND item.due_at <= statement_timestamp()
-                FOR UPDATE SKIP LOCKED
-            ) AS locked
+            SELECT id, 2 AS source, due_at AS claimable_at, scope
+            FROM moltaro_work_item AS item
+            WHERE queue = @queue AND state = 1 AND due_at <= statement_timestamp()
+                AND (
+                    scope IS NULL
+                    OR NOT EXISTS (
+                        SELECT FROM moltaro_work_scope AS hold
+                        WHERE hold.queue = @queue AND hold.scope = item.scope)
+                    AND NOT EXISTS (
+                        SELECT FROM moltaro_work_item AS earlier
+                        WHERE earlier.queue = @queue AND earlier.state = 1 AND earlier.scope = item.scope
+                            AND (earlier.due_at, earlier.id) < (item.due_at, item.id)))
+            ORDER BY due_at, id
             LIMIT @count + 1 - (SELECT count(*) FROM lease_ended)
+            FOR UPDATE SKIP LOCKED
         ),
         candidate AS (
             SELECT id, source, claimable_at, scope FROM lease_ended
@@ -878,15 +868,14 @@ public sealed class PostgreSqlWorkStore : IWorkStore
 
     // The next due times of a queue, in one statement, as durations in microseconds from statement_timestamp(), the
     // database's now; negative once the time has passed, and NULL where there is none. An item is claimable at once
-    // while a held item's lease has ended, and otherwise when the earliest of its waiting items without a scope, and of
-    // the first waiting items of the scopes that have no row, is due: a lease that has not ended is never a due time
-    // (W7), and a waiting item of a held scope is claimable only once that hold ended (Q2). The first items of the
-    // scopes come from one sort of the waiting items with a scope together with the scope rows, as in ClaimScopedSql,
-    // so that no plan scans the scope rows once per item, whatever the statistics say; its cost grows linearly with the
-    // queue's waiting items. A queue that is not scoped leaves that sort out (@scoped) and counts every waiting item, one
-    // with a scope as well, which a process that declared the queue scoped may have left and which ClaimSql claims. The
-    // earliest waiting item without a scope, or of any scope in a queue that is not scoped, is read in the order of
-    // due_at from the partial index, from its first entry that passes, so that no statistics make it read every entry.
+    // while a held item's lease has ended, and otherwise when the earliest waiting item without a scope, or of a scope
+    // that has no row, is due: a lease that has not ended is never a due time (W7), and a waiting item of a held scope
+    // is claimable only once that hold ended (Q2). The earliest waiting item of a free scope is the first of its scope,
+    // so the look needs no check of earlier items. It walks the waiting index in the order of due_at from its first
+    // entry and stops at the first item that passes, so that no statistics make it read every entry; it reads each
+    // waiting item of a held scope that falls due before that item. A queue that is not scoped leaves the scope rows
+    // out (@scoped) and takes the first waiting item, one with a scope as well, which a process that declared the queue
+    // scoped may have left and which ClaimSql claims.
     // The next expiry is the earlier of the ends of the retentions of the earliest finished item and of the earliest dead
     // one, each by the retention of its state, each read in the order of finished_at from the first entry of its range of
     // the ended index, as the earliest waiting item is, so that no statistics taken before a backlog make it read the
@@ -901,31 +890,18 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                     SELECT FROM moltaro_work_item
                     WHERE queue = @queue AND state = 2 AND lease_until <= statement_timestamp()
                 ) THEN 0
-                ELSE ceil(extract(epoch FROM least(
-                    (
-                        SELECT due_at
-                        FROM moltaro_work_item
-                        WHERE queue = @queue AND state = 1 AND (scope IS NULL OR NOT @scoped)
-                        ORDER BY due_at
-                        LIMIT 1
-                    ),
-                    CASE WHEN @scoped THEN (
-                        SELECT min(due_at)
-                        FROM (
-                            SELECT DISTINCT ON (scope) due_at, held
-                            FROM (
-                                SELECT scope, due_at, false AS held
-                                FROM moltaro_work_item
-                                WHERE queue = @queue AND state = 1 AND scope IS NOT NULL
-                                UNION ALL
-                                SELECT scope, NULL, true
-                                FROM moltaro_work_scope
-                                WHERE queue = @queue
-                            ) AS entry
-                            ORDER BY scope, held DESC, due_at
-                        ) AS head
-                        WHERE NOT held
-                    ) END
+                ELSE ceil(extract(epoch FROM (
+                    SELECT due_at
+                    FROM moltaro_work_item AS item
+                    WHERE queue = @queue AND state = 1
+                        AND (
+                            NOT @scoped
+                            OR scope IS NULL
+                            OR NOT EXISTS (
+                                SELECT FROM moltaro_work_scope AS hold
+                                WHERE hold.queue = @queue AND hold.scope = item.scope))
+                    ORDER BY due_at
+                    LIMIT 1
                 ) - statement_timestamp()) * 1000000)::bigint
             END AS until_claimable,
             ceil(extract(epoch FROM least(

@@ -362,16 +362,14 @@ public sealed class MySqlWorkStore : IWorkStore
                 await using MySqlDataReader reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                 await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
 
-                // A held item whose lease ended is claimable at once; otherwise the earlier of the two due times is next.
-                TimeSpan? untilClaimable = reader.GetInt64(0) == 1
-                    ? TimeSpan.Zero
-                    : Earlier(DurationOf(reader, 1), DurationOf(reader, 2));
+                // A held item whose lease ended is claimable at once; otherwise the earliest claimable waiting item is next.
+                TimeSpan? untilClaimable = reader.GetInt64(0) == 1 ? TimeSpan.Zero : DurationOf(reader, 1);
 
                 return new WorkNextDue(
                     UntilClaimable: untilClaimable,
-                    UntilExpired: Earlier(DurationOf(reader, 3), DurationOf(reader, 4)),
-                    Depth: reader.GetInt64(5),
-                    OldestDueAge: DurationOf(reader, 6));
+                    UntilExpired: Earlier(DurationOf(reader, 2), DurationOf(reader, 3)),
+                    Depth: reader.GetInt64(4),
+                    OldestDueAge: DurationOf(reader, 5));
             },
             commitWithoutToken: false,
             cancellationToken);
@@ -627,73 +625,71 @@ public sealed class MySqlWorkStore : IWorkStore
         {Claimed("step.flag = 2")}
         """;
 
-    // The claim of a scoped queue, in one command, as ClaimSql with the scope rows (rule 10, D9). A held item whose lease
-    // ended is claimed again with the row that names it. Of the due waiting items it considers the first of each scope
-    // that has no row, by due_at and id, and every item without a scope, which is not serialized; so the waiting items of
-    // a held scope, and the repeated ones of a free scope, are left out before it counts: they never fill its count, and
-    // the one item more that it locks is one that a larger count would have taken.
+    // The candidates of a scoped claim, locked in one statement, as in LockClaimableSql, each with its scope (rule 10,
+    // D9): first the held items whose lease ended, which are claimed again with the rows that name them, then the due
+    // waiting items, walked in the order of due_at and id through the waiting index. The walk passes over an item whose
+    // scope has a row and an item that an earlier waiting item of its scope precedes, which one seek of the scoped index
+    // finds; an item without a scope is not serialized. So the waiting items of a held scope, and the later ones of a
+    // free scope, are left out before it counts: they never fill its count, and the one item more that it locks is one
+    // that a larger count would have taken.
     //
-    // The choice is made by a consistent read, which locks nothing, from one window over the due items with a scope
-    // together with the queue's scope rows, so that no plan reads the scope rows once per item; a due item that another
-    // transaction locks keeps the other items of its scope out of this claim until that transaction ends (W7). The
-    // candidates are numbered in the order of source, due time and id.
-    private const string ChooseScopedSql =
+    // The checks are consistent reads, which lock nothing, and judge each item on the statement's snapshot, so a due
+    // item that another transaction locks is skipped and keeps the later items of its scope out of this claim until
+    // that transaction ends (W7). Each is a dependent subquery, NO_SEMIJOIN, run for one row at a time as a lookup of
+    // the scope's primary key or of the scope's entries in the scoped index, so that no plan joins the scope rows or
+    // the scoped index of the whole queue. The locking EXISTS comes after them, and MySQL evaluates the conditions of a
+    // row in their order, so it locks a row only once the row passed them: the claim locks the items it takes and one
+    // more, never an item that it leaves out. The check of an earlier item is a NOT EXISTS of an item before it in the
+    // order of due_at and id, which stops at the first earlier entry of the scope; a comparison with the first item of
+    // the scope, read by a subquery with LIMIT, is planned as a sort per item. The walk reads each due item it passes
+    // over, of a held scope or behind an earlier item of its scope: where many items of one scope fall due before those
+    // of other scopes, a claim reads each of them.
+    private const string LockScopedClaimableSql =
         """
-        INSERT INTO moltaro_work_step (id, source, scope)
-        SELECT id, source, scope
-        FROM (
-            SELECT id, 1 AS source, lease_until AS claimable_at, scope
-            FROM moltaro_work_item
-            WHERE queue = @queue AND state = 2 AND lease_until <= UTC_TIMESTAMP(6)
-            UNION ALL
-            SELECT id, 2, due_at, scope
-            FROM (
-                SELECT id, scope, due_at, held, ROW_NUMBER() OVER (PARTITION BY scope ORDER BY held DESC, due_at, id) AS place
-                FROM (
-                    SELECT id, scope, due_at, 0 AS held
-                    FROM moltaro_work_item
-                    WHERE queue = @queue AND state = 1 AND due_at <= UTC_TIMESTAMP(6) AND scope IS NOT NULL
-                    UNION ALL
-                    SELECT item_id, scope, NULL, 1
-                    FROM moltaro_work_scope
-                    WHERE queue = @queue
-                ) AS entry
-            ) AS head
-            WHERE place = 1 AND held = 0
-            UNION ALL
-            SELECT id, 2, due_at, scope
-            FROM moltaro_work_item
-            WHERE queue = @queue AND state = 1 AND due_at <= UTC_TIMESTAMP(6) AND scope IS NULL
-        ) AS candidate
-        ORDER BY source, claimable_at, id;
-        """;
-
-    // Locks the chosen candidates in the order of their position, through the primary key, skipping a row that another
-    // transaction locks, and marks each it locked, until it locked the count and one more: LIMIT counts the rows whose
-    // locking read found the row, so the update stops reading, and locking, there. Each row is judged by its latest
-    // committed version, so a candidate that another claim took after the choice is left; the EXISTS is a dependent
-    // subquery, as in LockClaimableSql. A derived or LATERAL table could record what it locked only in a second
-    // temporary table, and an UPDATE of several tables takes no LIMIT.
-    private const string LockChosenSql =
-        """
-        UPDATE moltaro_work_step AS step
-        SET step.flag = 1
-        WHERE EXISTS (
-            SELECT /*+ NO_SEMIJOIN() */ 1
-            FROM moltaro_work_item AS item
-            WHERE item.id = step.id
-                AND CASE step.source
-                    WHEN 1 THEN item.state = 2 AND item.lease_until <= UTC_TIMESTAMP(6)
-                    ELSE item.state = 1 AND item.due_at <= UTC_TIMESTAMP(6)
-                END
-            FOR UPDATE SKIP LOCKED)
-        ORDER BY step.position
+        INSERT INTO moltaro_work_step (id, source, scope, flag)
+        (
+            SELECT ended.id, 1, ended.scope, 1
+            FROM moltaro_work_item AS ended FORCE INDEX (moltaro_work_item_held)
+            WHERE ended.queue = @queue AND ended.state = 2 AND ended.lease_until <= UTC_TIMESTAMP(6)
+                AND EXISTS (
+                    SELECT /*+ NO_SEMIJOIN() */ 1
+                    FROM moltaro_work_item AS item
+                    WHERE item.id = ended.id AND item.state = 2 AND item.lease_until <= UTC_TIMESTAMP(6)
+                    FOR UPDATE SKIP LOCKED)
+            ORDER BY ended.lease_until, ended.id
+            LIMIT @found
+        )
+        UNION ALL
+        (
+            SELECT due.id, 2, due.scope, 1
+            FROM moltaro_work_item AS due FORCE INDEX (moltaro_work_item_waiting)
+            WHERE due.queue = @queue AND due.state = 1 AND due.due_at <= UTC_TIMESTAMP(6)
+                AND (
+                    due.scope IS NULL
+                    OR NOT EXISTS (
+                        SELECT /*+ NO_SEMIJOIN() */ 1
+                        FROM moltaro_work_scope AS hold
+                        WHERE hold.queue = @queue AND hold.scope = due.scope)
+                    AND NOT EXISTS (
+                        SELECT /*+ NO_SEMIJOIN() */ 1
+                        FROM moltaro_work_item AS earlier FORCE INDEX (moltaro_work_item_scoped)
+                        WHERE earlier.queue = @queue AND earlier.state = 1 AND earlier.scope = due.scope
+                            AND earlier.due_at <= due.due_at
+                            AND (earlier.due_at < due.due_at OR earlier.id < due.id)))
+                AND EXISTS (
+                    SELECT /*+ NO_SEMIJOIN() */ 1
+                    FROM moltaro_work_item AS item
+                    WHERE item.id = due.id AND item.state = 1 AND item.due_at <= UTC_TIMESTAMP(6)
+                    FOR UPDATE SKIP LOCKED)
+            ORDER BY due.due_at, due.id
+            LIMIT @found
+        )
         LIMIT @found;
         """;
 
     // The scope rows of the taken waiting items with a scope, inserted one after another in the order of the scope, so
     // that two claims never wait for each other's rows in a cycle. A row that another transaction inserted after the
-    // choice waits for that transaction; once it committed the duplicate changes nothing, never a unique violation, and
+    // walk's snapshot waits for that transaction; once it committed the duplicate changes nothing, never a unique violation, and
     // once it rolled back the row is inserted.
     private const string HoldScopesSql =
         """
@@ -722,11 +718,12 @@ public sealed class MySqlWorkStore : IWorkStore
                     WHERE hold.queue = @queue AND hold.scope = step.scope AND hold.item_id = step.id))
         """;
 
+    // The claim of a scoped queue, in one command, as ClaimSql with the scope rows: its candidates, the count it takes of
+    // them, the scope rows of those it takes, and its end.
     private static readonly string ClaimScopedSql =
         $"""
         {Step}
-        {ChooseScopedSql}
-        {LockChosenSql}
+        {LockScopedClaimableSql}
         {TakeSql}
         {HoldScopesSql}
         {Claimed(ScopedTaken)}
@@ -1039,17 +1036,17 @@ public sealed class MySqlWorkStore : IWorkStore
 
     // The next due times of a queue, in one statement, as durations in microseconds from UTC_TIMESTAMP(6), one instant
     // within the statement; negative once the time has passed, and NULL where there is none. The store takes the earlier
-    // of each pair. An item is claimable at once while a held item's lease has ended, and otherwise when the earliest of
-    // its waiting items without a scope, and of the first waiting items of the scopes that have no row, is due: a lease
-    // that has not ended is never a due time (W7), and a waiting item of a held scope is claimable only once that hold
-    // ended (Q2). The first items of the scopes come from one aggregate of the waiting items with a scope together with
-    // the scope rows, as in ClaimScopedSql, so that no plan reads the scope rows once per item; its cost grows linearly
-    // with the queue's waiting items. A queue that is not scoped leaves that aggregate out (@scoped) and counts every
+    // of the pair of expiries. An item is claimable at once while a held item's lease has ended, and otherwise when the
+    // earliest waiting item without a scope, or of a scope that has no row, is due: a lease that has not ended is never a
+    // due time (W7), and a waiting item of a held scope is claimable only once that hold ended (Q2). The earliest waiting
+    // item of a free scope is the first of its scope, so the look needs no check of earlier items. It walks the waiting
+    // index in the order of due_at from its first entry and stops at the first item that passes; the check of the scope
+    // row is a dependent subquery, as in LockScopedClaimableSql, and it reads each waiting item of a held scope that
+    // falls due before that item. A queue that is not scoped leaves the scope rows out (@scoped) and takes the first
     // waiting item, one with a scope as well, which a process that declared the queue scoped may have left and which
-    // ClaimSql claims. The earliest waiting item, and the earliest finished and dead item, are each read in order from
-    // the first entry of its range of an index. For the gauges, the statement counts the queue's waiting items through
-    // the waiting index, whose time grows with them, and reads the earliest due one; the age is NULL when no waiting
-    // item is due.
+    // ClaimSql claims. The earliest finished and dead item are each read in order from the first entry of its range of
+    // an index. For the gauges, the statement counts the queue's waiting items through the waiting index, whose time
+    // grows with them, and reads the earliest due one; the age is NULL when no waiting item is due.
     private const string NextDueSql =
         """
         SELECT
@@ -1059,28 +1056,18 @@ public sealed class MySqlWorkStore : IWorkStore
             ) AS lease_ended,
             TIMESTAMPDIFF(MICROSECOND, UTC_TIMESTAMP(6), (
                 SELECT due_at
-                FROM moltaro_work_item
-                WHERE queue = @queue AND state = 1 AND (scope IS NULL OR NOT @scoped)
+                FROM moltaro_work_item AS item FORCE INDEX (moltaro_work_item_waiting)
+                WHERE queue = @queue AND state = 1
+                    AND (
+                        NOT @scoped
+                        OR scope IS NULL
+                        OR NOT EXISTS (
+                            SELECT /*+ NO_SEMIJOIN() */ 1
+                            FROM moltaro_work_scope AS hold
+                            WHERE hold.queue = @queue AND hold.scope = item.scope))
                 ORDER BY due_at
                 LIMIT 1
-            )) AS until_earliest,
-            CASE WHEN @scoped THEN TIMESTAMPDIFF(MICROSECOND, UTC_TIMESTAMP(6), (
-                SELECT MIN(first_due_at)
-                FROM (
-                    SELECT MIN(due_at) AS first_due_at, MAX(held) AS held
-                    FROM (
-                        SELECT scope, due_at, 0 AS held
-                        FROM moltaro_work_item
-                        WHERE queue = @queue AND state = 1 AND scope IS NOT NULL
-                        UNION ALL
-                        SELECT scope, NULL, 1
-                        FROM moltaro_work_scope
-                        WHERE queue = @queue
-                    ) AS entry
-                    GROUP BY scope
-                ) AS head
-                WHERE held = 0
-            )) END AS until_free_scope,
+            )) AS until_claimable,
             TIMESTAMPDIFF(MICROSECOND, UTC_TIMESTAMP(6), (
                 SELECT finished_at
                 FROM moltaro_work_item

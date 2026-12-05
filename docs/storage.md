@@ -105,13 +105,15 @@ that two claims never wait for each other's rows in a cycle; of two claims that 
 scope, the one whose row came second leaves its item out, never with a unique violation, and takes
 fewer. A due item that another transaction locks holds back the other items of its scope: no claim
 takes them, and the next claimable time still counts the locked item, until that transaction ends.
-A claim of a scoped queue reads every due waiting item of the queue, and its next claimable time
-every waiting item, so their cost grows linearly with the queue's backlog. The measurement program,
-`src/Moltaro.Work.Measurements`, measures on each database one scoped claim of 20 over a backlog of
-100,000 due items in 1,000 scopes and, where that claim takes 100 ms or less, the drain of that
-backlog beside the drain of 100,000 items without a scope.
-[`README.md`](../README.md#performance) gives the figures and what they mean for an index of
-scoped queues.
+A claim of a scoped queue reads the due waiting items in the order of their due time until it has
+its count and one more, so it reads each due item it passes over, of a held scope or behind an
+earlier due item of its scope: where many items of one scope fall due before those of other scopes,
+a claim reads each of them. Its next claimable time reads the waiting items in the same order up to
+the first whose scope has no row, and its count of the waiting items, which the gauges report, still
+grows with them. The measurement program, `src/Moltaro.Work.Measurements`, measures on each database
+one scoped claim of 20 over a backlog of 100,000 due items in 1,000 scopes and, where that claim
+takes 100 ms or less, the drain of 20,000 items of that backlog beside the drain of 20,000 items of
+a backlog of 100,000 without a scope. [`README.md`](../README.md#performance) gives the figures.
 
 Three operations change no item. `ApplySchemaAsync` creates the version of the schema that the
 store needs where the schema is missing, changes nothing where that version is in place, and fails
