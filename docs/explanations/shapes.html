@@ -94,7 +94,7 @@
 
   <p class="lead">An explanation for a developer who uses the library, not a specification. The rules are <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#shapes">concept §3, "Shapes"</a>, and what an enqueue and a completion do to an item of each shape is <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md#the-provider-contract">the provider contract</a>. The same text without the animation is in <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/explanations/shapes.md">shapes.md</a>.</p>
 
-  <p class="tests">The three diagrams of <code>README.md</code> move through the steps below, and every step is held by a case of the conformance suite, which each provider passes on its real database.</p>
+  <p class="tests">The three diagrams below move through the steps of their shapes, and every step is held by a case of the conformance suite, which each provider passes on its real database.</p>
 
   <h2>The idea</h2>
 
@@ -110,10 +110,10 @@
 
   <h2>Step by step</h2>
 
-  <p>Each shape follows the diagram that <code>README.md</code> shows for it.</p>
+  <p>Each shape follows its diagram below.</p>
 
   <figure>
-    <svg id="shape-coalescing" class="shape" viewBox="0 0 840 232" role="img" aria-label="Coalescing: one item per key: the diagram of README.md, which shows the steps below in turn">
+    <svg id="shape-coalescing" class="shape" viewBox="0 0 840 232" role="img" aria-label="Coalescing: one item per key: the diagram, which shows the steps below in turn">
     <text class="h" x="0" y="24">Coalescing</text>
     <text class="m e" x="840" y="24">key <tspan class="k">invoice-42</tspan></text>
     <line class="line" x1="1" y1="136" x2="733" y2="136"/>
@@ -158,7 +158,7 @@
       <text class="m" x="0" y="222">The enqueues during a run cost one more run, not one per enqueue.</text>
     </g>
     </svg>
-    <svg id="shape-log" class="shape" viewBox="0 0 840 216" role="img" aria-label="Log: one item per enqueue: the diagram of README.md, which shows the steps below in turn">
+    <svg id="shape-log" class="shape" viewBox="0 0 840 216" role="img" aria-label="Log: one item per enqueue: the diagram, which shows the steps below in turn">
     <text class="h" x="0" y="24">Log</text>
     <text class="m e" x="840" y="24">one item per enqueue</text>
     <line class="line" x1="200" y1="74" x2="528" y2="74"/>
@@ -206,7 +206,7 @@
       <text x="690" y="191">deleted</text>
     </g>
     </svg>
-    <svg id="shape-run" class="shape" viewBox="0 0 840 196" role="img" aria-label="Run: kept with its outcome: the diagram of README.md, which shows the steps below in turn">
+    <svg id="shape-run" class="shape" viewBox="0 0 840 196" role="img" aria-label="Run: kept with its outcome: the diagram, which shows the steps below in turn">
     <text class="h" x="0" y="24">Run</text>
     <text class="m e" x="840" y="24">optional key <tspan class="k">nightly-import</tspan></text>
     <line class="line" x1="76" y1="136" x2="440" y2="136"/>

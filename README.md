@@ -20,9 +20,14 @@ TCP whose host runs in one of your processes.
 Version 0.1.0, the first release. Versions stay 0.x until a first production adopter runs on
 the library, so the API may still change.
 
-It runs on .NET 10 with one of three databases: PostgreSQL 15 or later, SQL Server 2019 or
-later or Azure SQL Database, and MySQL 8.4 or later. What each needs is in the guide's
-[checklists](docs/guide.md#before-you-start). On each of them an application can:
+It runs on .NET 10 with one of three databases:
+
+- PostgreSQL 15 or later;
+- SQL Server 2019 or later, or Azure SQL Database;
+- MySQL 8.4 or later, not MariaDB.
+
+What each needs is in the guide's [checklists](docs/guide.md#before-you-start). On each of
+them an application can:
 
 - apply the library's schema to its database;
 - enqueue coalescing, log and run items in the transaction of its business write, and wake
@@ -35,17 +40,11 @@ later or Azure SQL Database, and MySQL 8.4 or later. What each needs is in the g
   their retentions;
 - collect the metrics of its workers.
 
-Every provider passes one conformance suite on its real database in CI, its concurrency cases
-included, and the decisions the worker makes in .NET are tested deterministically, without a
-database.
+Every provider passes one conformance suite on its real database in CI, on PostgreSQL 15, SQL
+Server 2019 and MySQL 8.4, its concurrency cases included, and the decisions the worker makes
+in .NET are tested deterministically, without a database.
 
 ## What it is, and what it is not
-
-An application keeps its background work in its own database: jobs to run, messages to
-deliver, records to recompute. With this library it declares a queue, enqueues items in the
-same transaction as the write that creates them, and writes a handler.
-
-The library does the rest:
 
 - **Enqueue in the application's transaction.** An item exists if and only if the business
   write commits. The application joins its ADO.NET `DbTransaction`; an ambient
@@ -327,7 +326,8 @@ from `src`, with the variables of [Building](#building).
 - A scope serializes its items but does not order them; there is no ordering across scopes
   and no priority.
 - There is no read API: an application reads the tables with its own SQL.
-- Without a reachable signal host, new work starts only at the workers' idle bound.
+- Without a reachable signal host, or without `WakeAsync` after a commit, new work starts only
+  at the workers' idle bound.
 - Schema version 1 is the only one so far.
 
 The [guide](docs/guide.md#limitations) lists every limitation, each with where it is
@@ -363,13 +363,13 @@ A provider brings the core, and the core brings Moltaro.Signals.
   Server and MySQL mean, with what each database needs.
 - Explanations, each in Markdown and as a page that GitHub Pages serves, the first three
   animated:
+  - The three shapes: [Markdown](docs/explanations/shapes.md),
+    [page](https://andrton.github.io/Moltaro.Work/explanations/shapes.html)
   - How an item is claimed, leased and fenced:
     [Markdown](docs/explanations/claim-lease-fence.md),
     [page](https://andrton.github.io/Moltaro.Work/explanations/claim-lease-fence.html)
   - How a worker wakes without polling: [Markdown](docs/explanations/waking.md),
     [page](https://andrton.github.io/Moltaro.Work/explanations/waking.html)
-  - The three shapes: [Markdown](docs/explanations/shapes.md),
-    [page](https://andrton.github.io/Moltaro.Work/explanations/shapes.html)
   - How the library is built: [Markdown](docs/explanations/architecture.md),
     [page](https://andrton.github.io/Moltaro.Work/explanations/architecture.html)
 - [Documentation index](docs/README.md): the documents in the order to read them.

@@ -11,7 +11,8 @@ change. It runs on .NET 10.
 
 ## Which packages
 
-A provider brings the core, and the core brings Moltaro.Signals, which wakes the workers.
+A provider brings the core, and the core brings
+[Moltaro.Signals](https://github.com/andrton/Moltaro.Signals), which wakes the workers.
 
 | Process | Packages |
 | --- | --- |
@@ -31,16 +32,20 @@ first.
 
 - **PostgreSQL** 15 or later, in a database encoded in UTF8.
 - **SQL Server** 2019 or later, or Azure SQL Database, with READ_COMMITTED_SNAPSHOT ON.
-- **MySQL** 8.4 or later, with InnoDB tables and, where binary logging is on, row-based logging.
+- **MySQL** 8.4 or later, not MariaDB, with InnoDB tables and, where binary logging is on,
+  row-based logging.
 
-A worker checks its database before its first claim and refuses one that does not fit. The
-guide's [checklists](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#before-you-start)
+A worker checks its database before its first claim and refuses one whose schema version or
+settings do not fit. The guide's
+[checklists](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#before-you-start)
 say what else each database needs.
 
 ## Use
 
-A queue is declared once, and a handler runs its items. A handler may run more than once for an
-item, so it is idempotent; this one, from a sample, stops the application once its item ran:
+A queue is declared once, and a handler runs its items. This queue holds one item per price
+list, however often its prices change, and its handler reads the list's current prices. A
+handler may run more than once for an item, so it is idempotent; this one, from a sample, stops
+the application once its item ran:
 
 ```csharp
 internal static class Queues
@@ -67,20 +72,39 @@ In a generic host, the process registers the signal host, the store over the app
 source, and a worker of the queue, and applies the schema before the host runs:
 
 ```csharp
+using System.Net;
+using System.Security.Cryptography;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Moltaro.Signals.Hosting;
+using Moltaro.Work;
+using Moltaro.Work.Hosting;
+using Moltaro.Work.PostgreSql;
+using Npgsql;
+
+HostApplicationBuilder builder = Host.CreateApplicationBuilder();
+
+// The signal host first, so that its port is bound before the worker starts.
 builder.Services.AddSignalHost(options =>
 {
     options.ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0);
     options.Token = RandomNumberGenerator.GetHexString(32);
 });
 
+// The application's data source, which the container creates and disposes, and the store over it.
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
 builder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
 
+// One worker of the queue, with two handlers at once; each item gets a service scope and a handler of its own.
 builder.Services.AddWorkWorker<PriceListHandler>(Queues.PriceLists, options => options.Lanes = 2);
 
 using IHost app = builder.Build();
 
+// The schema of Moltaro.Work, applied where it is missing through the container's store, before the start
+// runs the worker.
 await app.Services.GetRequiredService<IWorkStore>().ApplySchemaAsync(cancellationToken);
+
+await app.StartAsync(cancellationToken);
 ```
 
 The application enqueues in the transaction of its business write, commits it, then wakes the
@@ -120,6 +144,9 @@ of this version.
 - [Guide](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md): what each database
   needs, the options and their defaults, the handler's rules, deployment, the log lines and the
   metrics.
+- [Concept](https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md): where the
+  library comes from, its shapes and rules, decisions, non-goals and quality bar; the authority
+  for what it guarantees.
 - [Storage](https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md): the provider
   contract and what the schema of each database means.
 - [Samples](https://github.com/andrton/Moltaro.Work/tree/main/src/Moltaro.Work.Samples): each

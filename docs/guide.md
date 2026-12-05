@@ -55,8 +55,10 @@ The details are in [storage, PostgreSQL](storage.md#postgresql).
   which `SqlServerWorkStore.SchemaScript` returns, one batch without `GO`, with its own
   migration tool.
 - **Store.** A `SqlServerWorkStore` over a data source of Microsoft.Data.SqlClient; its
-  constructor opens no connection. In a generic host, `AddWork` registers it as on
-  PostgreSQL:
+  constructor opens no connection. In a generic host, the application registers the
+  `DbDataSource` that `SqlClientFactory.Instance.CreateDataSource(connectionString)` returns as
+  a singleton, and `AddWork` creates the store over it, as on PostgreSQL. The store over its
+  data source:
 
 ```csharp
 await using DbDataSource dataSource = SqlClientFactory.Instance.CreateDataSource(connectionString);
@@ -81,7 +83,9 @@ The details are in [storage, SQL Server](storage.md#sql-server).
   [the script](../src/Moltaro.Work.MySql/Schema/version-1.sql), which
   `MySqlWorkStore.SchemaScript` returns, with its own migration tool.
 - **Store.** A `MySqlWorkStore` over a `MySqlDataSource` of MySqlConnector; its constructor
-  opens no connection. In a generic host, `AddWork` registers it as on PostgreSQL:
+  opens no connection. In a generic host, the application registers its `MySqlDataSource` as a
+  singleton, and `AddWork` creates the store over it, as on PostgreSQL. The store over its data
+  source:
 
 ```csharp
 await using var dataSource = new MySqlDataSource(connectionString);
@@ -299,9 +303,9 @@ What to know when reading them:
 
 ## Limitations
 
-What the library does not do, and what costs to know, each with where it is explained. What it
-is not at all, a message broker, a scheduler of cron expressions, a workflow engine or a
-dashboard among it, is in [concept §7](concept.md#7-non-goals-and-possible-later-work).
+What the library does not do, and what some operations cost, each with where it is explained.
+What it is not at all — a message broker, a scheduler of cron expressions, a workflow engine,
+a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-work).
 
 - **At least once, never exactly once:** a handler may run again for an item, so handlers are
   idempotent. [Concept §3, rule 9](concept.md#rules).

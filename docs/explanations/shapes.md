@@ -6,8 +6,8 @@ item of each shape is [the provider contract](../storage.md#the-provider-contrac
 animated version of this page is
 [shapes.html](https://andrton.github.io/Moltaro.Work/explanations/shapes.html).
 
-The three diagrams of `README.md` move through the steps below, and every step is held by a case
-of the conformance suite, which each provider passes on its real database.
+The three diagrams below move through the steps of their shapes, and every step is held by a
+case of the conformance suite, which each provider passes on its real database.
 
 ## The idea
 
@@ -26,7 +26,7 @@ waits or runs.
 
 ## Step by step
 
-Each shape follows the diagram that `README.md` shows for it.
+Each shape follows its diagram below.
 
 ### Coalescing: one item per key
 

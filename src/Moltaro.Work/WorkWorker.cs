@@ -392,10 +392,11 @@ public sealed class WorkWorker
         }
     }
 
-    // The passes until the stop (rule 11): a claim for the free lanes, which a look follows when it took
-    // fewer than it asked for, a delete of expired items, which a look always follows, or a look; between them one wait,
-    // whose end decides the next pass, and the ends of attempts and the heartbeats that come meanwhile. A claim goes
-    // before a delete, and a delete before a look, which the delete's own look replaces.
+    // The passes until the stop (rule 11, the remarks of RunAsync and of the constructor of WorkClient): a claim for
+    // the free lanes, which a look follows when it took fewer than it asked for, a delete of expired items, which a
+    // look always follows, or a look; between them one wait, whose end decides the next pass, and the ends of attempts
+    // and the heartbeats that come meanwhile. A claim goes before a delete, and a delete before a look, which the
+    // delete's own look replaces.
     private async Task RunPassesAsync(ISignalSubscription subscription, WorkLanes lanes, CancellationToken stopToken)
     {
         bool claim = false;
