@@ -81,7 +81,7 @@ public sealed class StaleStatisticsTests
         await transaction.RollbackAsync(cancellationToken);
     }
 
-    // 5,000 due items over 20 scopes, written in the order of their due times, the items of each scope due in one block:
+    // 10,000 due items over 20 scopes, written in the order of their due times, the items of each scope due in one block:
     // the claim of 20 takes the first item of each scope, without reading the waiting items before an item once per item
     // it passes over.
     [Fact]
@@ -100,8 +100,8 @@ public sealed class StaleStatisticsTests
             """
             DELETE FROM moltaro_work_item WHERE queue = @queue;
             INSERT INTO moltaro_work_item (queue, state, item_key, active_key, scope, due_at, enqueued_at)
-            SELECT @queue, 1, 'invoice-' || g, 'invoice-' || g, 'customer-' || ((g - 1) / 250), now() + (g - 10000) * interval '1 millisecond', now()
-            FROM generate_series(1, 5000) AS g
+            SELECT @queue, 1, 'invoice-' || g, 'invoice-' || g, 'customer-' || ((g - 1) / 500), now() + (g - 20000) * interval '1 millisecond', now()
+            FROM generate_series(1, 10000) AS g
             """,
             queue,
             cancellationToken);
@@ -112,12 +112,13 @@ public sealed class StaleStatisticsTests
             .WaitAsync(Bound, cancellationToken);
         TestContext.Current.TestOutputHelper?.WriteLine($"The claim took {watch.Elapsed.TotalMilliseconds} ms.");
 
-        Assert.Equal(20, claimed.Claims.Count);
-        Assert.Equal(20, claimed.Claims.Select(claim => claim.Item.Scope).Distinct().Count());
+        string[] firsts = Enumerable.Range(0, 20).Select(scope => $"invoice-{scope * 500 + 1}").ToArray();
+        Assert.Equal(firsts.Order(), claimed.Claims.Select(claim => claim.Item.Key).Order());
     }
 
-    // 1,000 held scopes with 20,000 due items behind them, and a scope table whose statistics were taken while it was
-    // empty: the look finds no claimable item, without scanning the scope rows once per item.
+    // 1,000 held scopes, none of whose leases has ended, with 20,000 due items behind them, and a scope table whose
+    // statistics were taken while it was empty: the look finds no claimable item, and a claim of 20 takes nothing and
+    // reports no more claimable work, neither scanning the scope rows once per item.
     [Fact]
     public async Task A_look_at_a_scoped_queue_behind_many_held_scopes_that_the_statistics_predate_ends_within_a_second()
     {
@@ -154,6 +155,15 @@ public sealed class StaleStatisticsTests
         TestContext.Current.TestOutputHelper?.WriteLine($"The look took {watch.Elapsed.TotalMilliseconds} ms.");
 
         Assert.Null(next.UntilClaimable);
+
+        watch.Restart();
+        WorkClaimResult claimed = await store
+            .ClaimAsync(queue, 20, ConformanceDatabase.Lease, cancellationToken)
+            .WaitAsync(Bound, cancellationToken);
+        TestContext.Current.TestOutputHelper?.WriteLine($"The claim took {watch.Elapsed.TotalMilliseconds} ms.");
+
+        Assert.Empty(claimed.Claims);
+        Assert.False(claimed.MoreClaimable);
     }
 
     // 100,000 waiting items of a queue that is not scoped, due from an hour on, which the statistics do not know: the
