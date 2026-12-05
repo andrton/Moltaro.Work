@@ -201,10 +201,10 @@ stops and has the plan corrected before the next sprint.
    only what changed and what was still open. Review and fixes repeat until an
    independent review ends with no P1, P2 or P3 finding that is still open, within the
    limit of rounds that [Review](#review) sets.
-7. **Documents.** The coordinator compares `README.md`, the [concept](../concept.md),
-   `docs/storage.md` and the explanations in `docs/explanations` with what the sprint
-   delivered: what exists and what is planned, names, limits, described behavior. What
-   no longer holds is corrected and committed with the sprint. A
+7. **Documents.** The coordinator compares `README.md`, the [guide](../guide.md), the
+   [concept](../concept.md), `docs/storage.md` and the explanations in `docs/explanations`
+   with what the sprint delivered: what exists and what is planned, names, limits,
+   described behavior. What no longer holds is corrected and committed with the sprint. A
    disagreement between the code and an accepted decision is not corrected in the text;
    it goes to the owner.
 8. **Close.** With no P1, P2 or P3 open and the documents current, the coordinator marks

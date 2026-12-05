@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Moltaro.Signals.Hosting;
+using Moltaro.Work;
 using Moltaro.Work.Hosting;
 using Moltaro.Work.PostgreSql;
 using Npgsql;
@@ -32,7 +33,7 @@ internal static class GenericHostWorker
         builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
         builder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
 
-        // One worker of the queue, with two handlers at once; each item gets a scope and a handler of its own.
+        // One worker of the queue, with two handlers at once; each item gets a service scope and a handler of its own.
         builder.Services.AddWorkWorker<PriceListHandler>(Queues.PriceLists, options => options.Lanes = 2);
 
         using IHost app = builder.Build();
