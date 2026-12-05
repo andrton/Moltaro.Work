@@ -622,7 +622,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                         WHERE hold.queue = @queue AND hold.scope = item.scope)
                     AND NOT EXISTS (
                         SELECT FROM moltaro_work_item AS earlier
-                        WHERE earlier.queue = @queue AND earlier.state = 1 AND earlier.scope = item.scope
+                        WHERE earlier.queue = @queue AND earlier.state < 2 AND earlier.scope = item.scope
                             AND (earlier.due_at, earlier.id) < (item.due_at, item.id)))
             ORDER BY due_at, id
             LIMIT @count + 1 - (SELECT count(*) FROM lease_ended)
