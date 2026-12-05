@@ -39,7 +39,7 @@ public sealed class ApplySchemaTests : IClassFixture<MySqlDatabase>
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         await using ConformanceDatabase empty = await _database.CreateEmptyDatabaseAsync(cancellationToken);
-        string script = MySqlWorkStore.SchemaScript;
+        string script = MySqlWorkStore.GetSchemaScript(1);
 
         await using (DbConnection connection = await empty.OpenConnectionAsync(cancellationToken))
         {
@@ -68,7 +68,7 @@ public sealed class ApplySchemaTests : IClassFixture<MySqlDatabase>
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         await using ConformanceDatabase empty = await _database.CreateEmptyDatabaseAsync(cancellationToken);
-        string script = MySqlWorkStore.SchemaScript;
+        string script = MySqlWorkStore.GetSchemaScript(1);
         IWorkStore store = empty.CreateStore();
 
         await using (DbConnection connection = await empty.OpenConnectionAsync(cancellationToken))

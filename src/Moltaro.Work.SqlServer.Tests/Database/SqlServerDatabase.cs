@@ -59,7 +59,7 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
         await using DbCommand apply = connection.CreateCommand();
         apply.Transaction = transaction;
-        apply.CommandText = SqlServerWorkStore.SchemaScript;
+        apply.CommandText = SqlServerWorkStore.GetSchemaScript(1);
         await apply.ExecuteNonQueryAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }

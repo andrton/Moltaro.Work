@@ -53,7 +53,7 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
         // The script runs in one transaction, so that a failure leaves no half of the schema behind.
         await using NpgsqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
         await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await using var apply = new NpgsqlCommand(PostgreSqlWorkStore.SchemaScript, connection, transaction);
+        await using var apply = new NpgsqlCommand(PostgreSqlWorkStore.GetSchemaScript(1), connection, transaction);
         await apply.ExecuteNonQueryAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }

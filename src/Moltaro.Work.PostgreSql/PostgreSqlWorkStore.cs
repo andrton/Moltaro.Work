@@ -13,10 +13,10 @@ namespace Moltaro.Work.PostgreSql;
 /// encoding is UTF8. <see cref="CheckDatabaseAsync"/> checks the encoding together with the schema version.
 /// </para>
 /// <para>
-/// Its tables are those of <see cref="SchemaScript"/>, of version <see cref="SchemaVersion"/>, in the connection's
-/// default schema. <see cref="ApplySchemaAsync"/> applies the script where it is missing, in one transaction, all or
-/// nothing; an application with a migration tool of its own applies the script with that tool instead. Either is done
-/// before a worker runs.
+/// Its tables are those of the scripts of <see cref="GetSchemaScript"/>, up to version <see cref="SchemaVersion"/>, in
+/// the connection's default schema. <see cref="ApplySchemaAsync"/> applies the scripts of the versions that are
+/// missing, in one transaction, all or nothing; an application with a migration tool of its own applies the scripts
+/// with that tool instead. Either is done before a worker of this version runs.
 /// </para>
 /// <para>
 /// The transactions of its own operations run at READ COMMITTED, which it sets on each. The caller's transaction of
@@ -38,11 +38,14 @@ namespace Moltaro.Work.PostgreSql;
 public sealed class PostgreSqlWorkStore : IWorkStore
 {
     /// <summary>
-    /// The version of the schema that this store needs and that <see cref="SchemaScript"/> creates. The one row of the
-    /// table <c>moltaro_work_schema</c> holds it; a later version comes with a script that changes the tables and that
-    /// row.
+    /// The version of the schema that this store needs. The one row of the table <c>moltaro_work_schema</c> holds the
+    /// version of a database's schema, and <see cref="GetSchemaScript"/> gives the script of each version up to this
+    /// one.
     /// </summary>
     public const int SchemaVersion = 1;
+
+    // The script of each version, at the index of the version less one, read once from the assembly's resources.
+    private static readonly string[] SchemaScripts = [.. Enumerable.Range(1, SchemaVersion).Select(ReadSchemaScript)];
 
     // The application's data source, from which every operation but an enqueue opens its connection. The application
     // owns it and disposes it.
@@ -81,15 +84,31 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     }
 
     /// <summary>
-    /// The schema script of version <see cref="SchemaVersion"/>: the text that creates the store's tables in the
-    /// connection's default schema.
+    /// The schema script of one version: the script of version 1 creates the store's tables in the connection's default
+    /// schema, as released in 0.1, and the script of each later version brings a schema of the version before it up to
+    /// that version.
     /// </summary>
+    /// <param name="version">The version whose script is returned, 1 to <see cref="SchemaVersion"/>.</param>
+    /// <returns>
+    /// The text of the script. The assembly carries it as an embedded resource, made from the provider's source file
+    /// of the version, such as <c>Schema/version-1.sql</c>.
+    /// </returns>
     /// <remarks>
-    /// <see cref="ApplySchemaAsync"/> applies it where it is missing; an application with a migration tool of its own
-    /// applies it once with that tool instead, before a worker runs. The assembly carries it as an embedded resource,
-    /// made from the source file <c>Schema/version-1.sql</c> of the provider.
+    /// <see cref="ApplySchemaAsync"/> applies the scripts that a database lacks. An application with a migration tool
+    /// of its own applies them with that tool instead, each once and in the order of their versions, before a worker of
+    /// this version runs: every script on a database without the schema, and on an earlier version the scripts after
+    /// it.
     /// </remarks>
-    public static string SchemaScript { get; } = ReadSchemaScript();
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="version"/> is below 1 or above <see cref="SchemaVersion"/>.
+    /// </exception>
+    public static string GetSchemaScript(int version)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(version, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(version, SchemaVersion);
+
+        return SchemaScripts[version - 1];
+    }
 
     /// <inheritdoc/>
     public Task ApplySchemaAsync(CancellationToken cancellationToken)
@@ -1032,7 +1051,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
             {
                 await using DbCommand apply = connection.CreateCommand();
                 apply.Transaction = transaction;
-                apply.CommandText = SchemaScript;
+                apply.CommandText = GetSchemaScript(1);
 
                 await apply.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                 version = SchemaVersion;
@@ -1094,7 +1113,8 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         {
             throw new InvalidOperationException(
                 $"The database has no schema of Moltaro.Work, and the PostgreSQL store needs version {SchemaVersion}: "
-                + "apply it with ApplySchemaAsync, or apply SchemaScript with the application's migration tool.");
+                + "apply it with ApplySchemaAsync, or apply the scripts of GetSchemaScript, in the order of their versions, with the "
+                + "application's migration tool.");
         }
 
         if (found != SchemaVersion)
@@ -1133,10 +1153,10 @@ public sealed class PostgreSqlWorkStore : IWorkStore
             """;
     }
 
-    private static string ReadSchemaScript()
+    private static string ReadSchemaScript(int version)
     {
         using Stream stream = typeof(PostgreSqlWorkStore).Assembly
-            .GetManifestResourceStream("Moltaro.Work.PostgreSql.Schema.version-1.sql")!;
+            .GetManifestResourceStream($"Moltaro.Work.PostgreSql.Schema.version-{version}.sql")!;
         using var reader = new StreamReader(stream);
 
         return reader.ReadToEnd();

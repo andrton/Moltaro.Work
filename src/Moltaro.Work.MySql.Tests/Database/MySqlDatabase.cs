@@ -64,7 +64,7 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
         // MySQL commits every CREATE TABLE at once, so a transaction would not keep a failure from leaving half of the
         // schema behind; the database is dropped after the cases of its class either way.
         await using MySqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
-        await using var apply = new MySqlCommand(MySqlWorkStore.SchemaScript, connection);
+        await using var apply = new MySqlCommand(MySqlWorkStore.GetSchemaScript(1), connection);
         await apply.ExecuteNonQueryAsync(cancellationToken);
     }
 

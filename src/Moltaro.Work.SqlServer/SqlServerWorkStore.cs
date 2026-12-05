@@ -18,10 +18,10 @@ namespace Moltaro.Work.SqlServer;
 /// because under that setting a plain read does not skip locked rows.
 /// </para>
 /// <para>
-/// Its tables are those of <see cref="SchemaScript"/>, of version <see cref="SchemaVersion"/>, in the connection's
-/// default schema. <see cref="ApplySchemaAsync"/> applies the script where it is missing, in one transaction, all or
-/// nothing; an application with a migration tool of its own applies the script with that tool instead. Either is done
-/// before a worker runs. Lock escalation is off for the item table, so that a large claim or delete never locks every
+/// Its tables are those of the scripts of <see cref="GetSchemaScript"/>, up to version <see cref="SchemaVersion"/>, in
+/// the connection's default schema. <see cref="ApplySchemaAsync"/> applies the scripts of the versions that are
+/// missing, in one transaction, all or nothing; an application with a migration tool of its own applies the scripts
+/// with that tool instead. Either is done before a worker of this version runs. Lock escalation is off for the item table, so that a large claim or delete never locks every
 /// queue.
 /// </para>
 /// <para>
@@ -53,11 +53,14 @@ namespace Moltaro.Work.SqlServer;
 public sealed class SqlServerWorkStore : IWorkStore
 {
     /// <summary>
-    /// The version of the schema that this store needs and that <see cref="SchemaScript"/> creates. The one row of the
-    /// table <c>moltaro_work_schema</c> holds it; a later version comes with a script that changes the tables and that
-    /// row.
+    /// The version of the schema that this store needs. The one row of the table <c>moltaro_work_schema</c> holds the
+    /// version of a database's schema, and <see cref="GetSchemaScript"/> gives the script of each version up to this
+    /// one.
     /// </summary>
     public const int SchemaVersion = 1;
+
+    // The script of each version, at the index of the version less one, read once from the assembly's resources.
+    private static readonly string[] SchemaScripts = [.. Enumerable.Range(1, SchemaVersion).Select(ReadSchemaScript)];
 
     // The application's data source, from which every operation but an enqueue opens its connection. The application
     // owns it and disposes it.
@@ -96,16 +99,31 @@ public sealed class SqlServerWorkStore : IWorkStore
     }
 
     /// <summary>
-    /// The schema script of version <see cref="SchemaVersion"/>: the text that creates the store's tables in the
-    /// connection's default schema.
+    /// The schema script of one version: the script of version 1 creates the store's tables in the connection's default
+    /// schema, as released in 0.1, and the script of each later version brings a schema of the version before it up to
+    /// that version.
     /// </summary>
+    /// <param name="version">The version whose script is returned, 1 to <see cref="SchemaVersion"/>.</param>
+    /// <returns>
+    /// The text of the script, one batch, without <c>GO</c>. The assembly carries it as an embedded resource, made from
+    /// the provider's source file of the version, such as <c>Schema/version-1.sql</c>.
+    /// </returns>
     /// <remarks>
-    /// <see cref="ApplySchemaAsync"/> applies it where it is missing; an application with a migration tool of its own
-    /// applies it once with that tool instead, before a worker runs. It is one batch, without <c>GO</c>, and sets the
-    /// SET options its filtered indexes need. The assembly carries it as an embedded resource, made from the source
-    /// file <c>Schema/version-1.sql</c> of the provider.
+    /// <see cref="ApplySchemaAsync"/> applies the scripts that a database lacks. An application with a migration tool
+    /// of its own applies them with that tool instead, each once and in the order of their versions, before a worker of
+    /// this version runs: every script on a database without the schema, and on an earlier version the scripts after
+    /// it. The script of version 1 sets the SET options its filtered indexes need.
     /// </remarks>
-    public static string SchemaScript { get; } = ReadSchemaScript();
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="version"/> is below 1 or above <see cref="SchemaVersion"/>.
+    /// </exception>
+    public static string GetSchemaScript(int version)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(version, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(version, SchemaVersion);
+
+        return SchemaScripts[version - 1];
+    }
 
     /// <inheritdoc/>
     public Task ApplySchemaAsync(CancellationToken cancellationToken)
@@ -1169,7 +1187,7 @@ public sealed class SqlServerWorkStore : IWorkStore
                         return found;
                     }
 
-                    await using var apply = new SqlCommand(SchemaScript, connection, transaction);
+                    await using var apply = new SqlCommand(GetSchemaScript(1), connection, transaction);
                     await apply.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 
                     return SchemaVersion;
@@ -1216,7 +1234,8 @@ public sealed class SqlServerWorkStore : IWorkStore
         {
             throw new InvalidOperationException(
                 $"The database has no schema of Moltaro.Work, and the SQL Server store needs version {SchemaVersion}: "
-                + "apply it with ApplySchemaAsync, or apply SchemaScript with the application's migration tool.");
+                + "apply it with ApplySchemaAsync, or apply the scripts of GetSchemaScript, in the order of their versions, with the "
+                + "application's migration tool.");
         }
 
         if (found != SchemaVersion)
@@ -1328,10 +1347,10 @@ public sealed class SqlServerWorkStore : IWorkStore
             """;
     }
 
-    private static string ReadSchemaScript()
+    private static string ReadSchemaScript(int version)
     {
         using Stream stream = typeof(SqlServerWorkStore).Assembly
-            .GetManifestResourceStream("Moltaro.Work.SqlServer.Schema.version-1.sql")!;
+            .GetManifestResourceStream($"Moltaro.Work.SqlServer.Schema.version-{version}.sql")!;
         using var reader = new StreamReader(stream);
 
         return reader.ReadToEnd();

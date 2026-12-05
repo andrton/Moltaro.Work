@@ -7,7 +7,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Read by MySqlWorkStore.SchemaScript. -->
+    <!-- Read by MySqlWorkStore.GetSchemaScript. -->
     <EmbeddedResource Include="Schema\version-1.sql" />
   </ItemGroup>
 
