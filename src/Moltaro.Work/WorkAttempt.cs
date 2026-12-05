@@ -151,7 +151,7 @@ internal sealed class WorkAttempt : IDisposable
         bool retried = await _worker.Client.Store.RetryAsync(Claim, delay, reason, CancellationToken.None).ConfigureAwait(false);
 
         return retried
-            ? Ended(WorkAttemptOutcomeEnum.Retried, reason, failure)
+            ? Ended(WorkAttemptOutcomeEnum.Retried, reason, failure, delay)
             : Ended(WorkAttemptOutcomeEnum.Refused, reason: null, failure);
     }
 
@@ -171,9 +171,14 @@ internal sealed class WorkAttempt : IDisposable
         return Ended(released ? WorkAttemptOutcomeEnum.Released : WorkAttemptOutcomeEnum.Refused, reason: null, failure);
     }
 
-    private WorkAttemptEndedEventArgs Ended(WorkAttemptOutcomeEnum outcome, string? reason, Exception? exception)
+    // The arguments of AttemptEnded, with the delay that the write of the outcome counted, if any.
+    private WorkAttemptEndedEventArgs Ended(
+        WorkAttemptOutcomeEnum outcome,
+        string? reason,
+        Exception? exception,
+        TimeSpan? delay = null)
     {
-        return new WorkAttemptEndedEventArgs(Claim.Item, outcome, reason, exception);
+        return new WorkAttemptEndedEventArgs(Claim.Item, outcome, reason, exception, delay);
     }
 
     // The reason of a retry or a give-up: the handler's own, the text of the failure, or the sentence of a retry without

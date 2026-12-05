@@ -738,8 +738,7 @@ public sealed class WorkWorker
                 break;
 
             case WorkAttemptOutcomeEnum.Retried:
-                TimeSpan delay = AttemptPolicy.GetRetryDelay(attempt.Item.Attempt, Queue.RetryDelay, Queue.MaxRetryDelay);
-                _wait = _wait.Retried(Client.TimeProvider.GetUtcNow() + delay);
+                _wait = _wait.Retried(Client.TimeProvider.GetUtcNow() + attempt.Delay!.Value);
                 WorkMetrics.Retries.Add(1, tag);
                 _endedSincePass = true;
                 break;

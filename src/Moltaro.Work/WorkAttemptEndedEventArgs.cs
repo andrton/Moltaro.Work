@@ -8,12 +8,18 @@ namespace Moltaro.Work;
 /// </remarks>
 public sealed class WorkAttemptEndedEventArgs : EventArgs
 {
-    internal WorkAttemptEndedEventArgs(WorkItem item, WorkAttemptOutcomeEnum outcome, string? reason, Exception? exception)
+    internal WorkAttemptEndedEventArgs(
+        WorkItem item,
+        WorkAttemptOutcomeEnum outcome,
+        string? reason,
+        Exception? exception,
+        TimeSpan? delay)
     {
         Item = item;
         Outcome = outcome;
         Reason = reason;
         Exception = exception;
+        Delay = delay;
     }
 
     /// <summary>
@@ -40,4 +46,8 @@ public sealed class WorkAttemptEndedEventArgs : EventArgs
     /// too for a claim beyond the queue's attempt limit, which the worker gives up without running the handler.
     /// </summary>
     public Exception? Exception { get; }
+
+    // The delay that the attempt wrote, counted from the database's now: the backoff of a retry; null for every other
+    // outcome. The worker's wait reads it, so that the delay is computed once, by the attempt that writes it.
+    internal TimeSpan? Delay { get; }
 }
