@@ -1,34 +1,33 @@
-# Current work
+# Working documents
+
+This folder holds the maintainers' working documents. Nothing in it is needed to use the
+library: [README.md](../../README.md) and the [documentation](../README.md) are for that.
+
+- [Development process](process.md): how an epic is planned, carried out sprint by sprint and
+  reviewed.
+- [Branches and releases](branches.md): where the commits go, what `main` refuses and how a
+  version is released.
+- [Exceptions to the rules](exceptions.md): every place where the project departs from a rule
+  of `AGENTS.md`, with its reason.
+- [Open questions](open-questions.md): a question that a sprint finds and that nothing answers
+  yet; they are gone through with the owner when an epic closes.
 
 The work is organized in epics. An epic is a result that is useful on its own; it is
-delivered over several sprints.
-
-| Epic | Result | Status |
-| --- | --- | --- |
-| 1. First release | The library as the [concept](../concept.md) describes it: the core, the PostgreSQL, SQL Server and MySQL providers and the hosting package, published on nuget.org as version 0.1.0 | In progress, by the plan in [epic-1-first-release.md](epic-1-first-release.md), which the owner approved on 27 November 2026 with the contract of its first stage |
+delivered over several sprints, and its document lives in this folder while it is carried
+out.
 
 ## The repository as it is set up
 
 - `src` holds the build settings and the solution
-  [`src/Moltaro.Work.slnx`](../../src/Moltaro.Work.slnx), which lists the projects created so
-  far. Each later sprint adds the projects that `AGENTS.md` lists as planned when it first needs
-  them.
+  [`src/Moltaro.Work.slnx`](../../src/Moltaro.Work.slnx), which lists the projects.
 - `src/global.json` names Microsoft.Testing.Platform as the test runner, for xUnit.net v3.
 - CI runs the tests of each provider on its database, PostgreSQL, SQL Server or MySQL, as a
   service container.
 - The rules of `main` and of release tags are files in `.github/rulesets`. GitHub applies
   them only after the owner does, as [branches and releases](branches.md#setting-it-up-on-github)
   describes.
-- Publishing uses nuget.org Trusted Publishing. The owner creates its policy once, as
-  [branches and releases](branches.md#setting-it-up-on-github) describes.
-
-How an epic is planned, carried out sprint by sprint and reviewed is described in the
-[development process](process.md). Where the commits go, what `main` refuses and how a
-version is released is in [branches and releases](branches.md). Every place where the
-project departs from a rule of `AGENTS.md` is recorded, with its reason, in
-[exceptions to the rules](exceptions.md). A question that a sprint finds and that nothing
-answers yet is written down in the [open questions](open-questions.md), and they are gone
-through with the owner when an epic closes.
+- Publishing uses nuget.org Trusted Publishing, under the policy that
+  [branches and releases](branches.md#setting-it-up-on-github) records.
 
 ## How an epic document is written
 
