@@ -585,11 +585,12 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // taken.
     //
     // FOR UPDATE SKIP LOCKED locks only the rows that pass the filters, one at a time in the walk's order, so the claim
-    // locks the items it takes and one more, and never an item that it leaves out. The filters judge each item on the
-    // statement's snapshot, so a due item that another transaction locks is skipped and keeps the later items of its
-    // scope out of this claim until that transaction ends (W7). The walk reads each due item it passes over, of a held
-    // scope or behind an earlier item of its scope: where many items of one scope fall due before those of other
-    // scopes, a claim reads each of them.
+    // locks the items it takes and one more, and never an item that it leaves out, save a row that another transaction
+    // changed and committed after the claim's snapshot, which it locks, checks again, refuses and keeps locked, harmless
+    // as in ClaimSql. The filters judge each item on the statement's snapshot, so a due item that another transaction
+    // locks is skipped and keeps the later items of its scope out of this claim until that transaction ends (W7). The
+    // walk reads each due item it passes over, of a held scope or behind an earlier item of its scope: where many items
+    // of one scope fall due before those of other scopes, a claim reads each of them.
     //
     // JIT is off in the claim's transaction. The planner prices the walk as a part of the whole waiting range, a price
     // that grows with the backlog and passes the thresholds of JIT where the backlog is large, while the walk reads a few
