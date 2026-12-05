@@ -12,4 +12,7 @@ internal enum AttemptEndEnum
 
     // The handler gave the item up.
     GiveUp = 3,
+
+    // The handler deferred the item.
+    Defer = 4,
 }

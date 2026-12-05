@@ -20,4 +20,9 @@ public enum WorkHandlerResultEnum
     /// The item is dead at once, as <see cref="WorkHandlerResult.GiveUp"/> says.
     /// </summary>
     GiveUp = 3,
+
+    /// <summary>
+    /// The item is waiting again after a delay, the attempt given back, as <see cref="WorkHandlerResult.Defer"/> says.
+    /// </summary>
+    Defer = 4,
 }

@@ -1,7 +1,7 @@
 namespace Moltaro.Work.Tests.Workers;
 
-// The results a handler returns, as an application's tests of its own handlers read them, and the rule of a reason,
-// which the factories check.
+// The results a handler returns, as an application's tests of its own handlers read them, the rule of a reason, which
+// the factories check, and the rule of a defer's delay, which is the rule of an enqueue's delay.
 public sealed class WorkHandlerResultTests
 {
     public static TheoryData<string> BrokenReasons =>
@@ -68,6 +68,41 @@ public sealed class WorkHandlerResultTests
     public void A_give_up_whose_reason_is_empty_or_breaks_the_rule_of_a_payload_is_refused(string reason)
     {
         Assert.Throws<ArgumentException>("reason", () => WorkHandlerResult.GiveUp(reason));
+    }
+
+    [Fact]
+    public void A_defer_keeps_its_delay_and_has_no_reason()
+    {
+        WorkHandlerResult defer = WorkHandlerResult.Defer(TimeSpan.FromMinutes(5));
+
+        Assert.Equal(WorkHandlerResultEnum.Defer, defer.Kind);
+        Assert.Equal(TimeSpan.FromMinutes(5), defer.Delay);
+        Assert.Null(defer.Reason);
+    }
+
+    // Zero makes the item due at once; 3650 days is the longest delay of an enqueue.
+    [Fact]
+    public void A_defer_of_zero_or_of_3650_days_is_accepted()
+    {
+        Assert.Equal(TimeSpan.Zero, WorkHandlerResult.Defer(TimeSpan.Zero).Delay);
+        Assert.Equal(TimeSpan.FromDays(3650), WorkHandlerResult.Defer(TimeSpan.FromDays(3650)).Delay);
+    }
+
+    [Theory]
+    [InlineData(-1L)]
+    [InlineData(3650L * TimeSpan.TicksPerDay + 1)]
+    public void A_defer_whose_delay_is_negative_or_above_3650_days_is_refused(long ticks)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>("delay", () => WorkHandlerResult.Defer(TimeSpan.FromTicks(ticks)));
+    }
+
+    [Fact]
+    public void A_completion_a_retry_and_a_give_up_have_no_delay()
+    {
+        Assert.Null(WorkHandlerResult.Completed.Delay);
+        Assert.Null(WorkHandlerResult.Retry().Delay);
+        Assert.Null(WorkHandlerResult.Retry("The export target is busy.").Delay);
+        Assert.Null(WorkHandlerResult.GiveUp("The invoice was deleted.").Delay);
     }
 
     // The worker cuts a reason to 4000 characters when it writes it; the result keeps what the handler gave.

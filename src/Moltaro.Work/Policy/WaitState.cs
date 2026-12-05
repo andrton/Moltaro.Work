@@ -5,13 +5,13 @@ namespace Moltaro.Work.Policy;
 // depends on nothing of the library. Every time is by the client's clock:
 // - LookedAt is the now of the last look, from which the idle bound counts; the start of the passes before the first
 //   look. A round that a heartbeat or an attempt's end ends does not move it.
-// - ClaimableAt is LookedAt plus the look's UntilClaimable, or the due time of a retry written since, when that is
-//   earlier. A claim sent at or after it, or the hand-on for it, spends it.
+// - ClaimableAt is LookedAt plus the look's UntilClaimable, or the due time of a retry or a defer written since, when
+//   that is earlier. A claim sent at or after it, or the hand-on for it, spends it.
 // - ExpiredAt is LookedAt plus the look's UntilExpired.
 // - DeleteNotBefore is the instant an idle bound after the look that followed a delete that took fewer than its batch,
 //   before which no delete comes; null after a full batch, which the next batch follows at its look's expiry.
 // - LookReturnedZero says whether the last look returned zero, so that a claim at the Claimable deadline it gave comes
-//   at once after it; false once a retry's due time is the claimable time.
+//   at once after it; false once the due time of a retry or a defer is the claimable time.
 // - AfterEmptyClaim says whether the last look followed a claim that took nothing at once after a look that returned
 //   zero: a reached claimable time then counts as none.
 internal readonly record struct WaitState(
@@ -59,12 +59,12 @@ internal readonly record struct WaitState(
         return now - LookedAt >= idleBound;
     }
 
-    // A retry was written, due at retryAt: the next claimable time is at most that, also when the freed lane claims
-    // without a look. The retry's due time comes from no look, so a claim at it does not follow a look that
-    // returned zero.
-    public WaitState Retried(DateTimeOffset retryAt)
+    // A retry or a defer was written, due at dueAt: the next claimable time is at most that, also when the freed lane
+    // claims without a look. That due time comes from no look, so a claim at it does not follow a look that returned
+    // zero.
+    public WaitState DueAgain(DateTimeOffset dueAt)
     {
-        return ClaimableAt <= retryAt ? this : this with { ClaimableAt = retryAt, LookReturnedZero = false };
+        return ClaimableAt <= dueAt ? this : this with { ClaimableAt = dueAt, LookReturnedZero = false };
     }
 
     // The claimable time was reached while no lane was free: the hand-on for it, or the claim of a lane freed meanwhile,

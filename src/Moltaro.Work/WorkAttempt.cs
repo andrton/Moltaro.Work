@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Moltaro.Work.Policy;
 
 namespace Moltaro.Work;
@@ -84,7 +85,9 @@ internal sealed class WorkAttempt : IDisposable
         {
             WorkHandlerResultEnum.Completed => AttemptEndEnum.Completed,
             WorkHandlerResultEnum.GiveUp => AttemptEndEnum.GiveUp,
-            _ => AttemptEndEnum.Retry,
+            WorkHandlerResultEnum.Retry or null => AttemptEndEnum.Retry,
+            WorkHandlerResultEnum.Defer => AttemptEndEnum.Defer,
+            _ => throw new UnreachableException(),
         };
 
         AttemptWriteEnum write = AttemptPolicy.GetWrite(end, item.Attempt, queue.AttemptLimit, _stoppingToken.IsCancellationRequested);
@@ -94,7 +97,9 @@ internal sealed class WorkAttempt : IDisposable
             AttemptWriteEnum.Complete => await CompleteAsync().ConfigureAwait(false),
             AttemptWriteEnum.Retry => await RetryAsync(ReasonOf(result, failure), failure).ConfigureAwait(false),
             AttemptWriteEnum.GiveUp => await GiveUpAsync(ReasonOf(result, failure), failure).ConfigureAwait(false),
-            _ => await ReleaseAsync(failure).ConfigureAwait(false),
+            AttemptWriteEnum.Release => await ReleaseAsync(failure).ConfigureAwait(false),
+            AttemptWriteEnum.Defer => await DeferAsync(result!.Delay!.Value).ConfigureAwait(false),
+            _ => throw new UnreachableException(),
         };
     }
 
@@ -151,7 +156,7 @@ internal sealed class WorkAttempt : IDisposable
         bool retried = await _worker.Client.Store.RetryAsync(Claim, delay, reason, CancellationToken.None).ConfigureAwait(false);
 
         return retried
-            ? Ended(WorkAttemptOutcomeEnum.Retried, reason, failure)
+            ? Ended(WorkAttemptOutcomeEnum.Retried, reason, failure, delay)
             : Ended(WorkAttemptOutcomeEnum.Refused, reason: null, failure);
     }
 
@@ -166,14 +171,29 @@ internal sealed class WorkAttempt : IDisposable
 
     private async Task<WorkAttemptEndedEventArgs> ReleaseAsync(Exception? failure)
     {
-        bool released = await _worker.Client.Store.ReleaseAsync(Claim, CancellationToken.None).ConfigureAwait(false);
+        bool released = await _worker.Client.Store.ReleaseAsync(Claim, TimeSpan.Zero, CancellationToken.None).ConfigureAwait(false);
 
         return Ended(released ? WorkAttemptOutcomeEnum.Released : WorkAttemptOutcomeEnum.Refused, reason: null, failure);
     }
 
-    private WorkAttemptEndedEventArgs Ended(WorkAttemptOutcomeEnum outcome, string? reason, Exception? exception)
+    // A defer is a release with the handler's delay, counted from the database's now; it writes no reason.
+    private async Task<WorkAttemptEndedEventArgs> DeferAsync(TimeSpan delay)
     {
-        return new WorkAttemptEndedEventArgs(Claim.Item, outcome, reason, exception);
+        bool deferred = await _worker.Client.Store.ReleaseAsync(Claim, delay, CancellationToken.None).ConfigureAwait(false);
+
+        return deferred
+            ? Ended(WorkAttemptOutcomeEnum.Deferred, reason: null, exception: null, delay)
+            : Ended(WorkAttemptOutcomeEnum.Refused, reason: null, exception: null);
+    }
+
+    // The arguments of AttemptEnded, with the delay that the write of the outcome counted, if any.
+    private WorkAttemptEndedEventArgs Ended(
+        WorkAttemptOutcomeEnum outcome,
+        string? reason,
+        Exception? exception,
+        TimeSpan? delay = null)
+    {
+        return new WorkAttemptEndedEventArgs(Claim.Item, outcome, reason, exception, delay);
     }
 
     // The reason of a retry or a give-up: the handler's own, the text of the failure, or the sentence of a retry without

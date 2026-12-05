@@ -93,8 +93,9 @@ The cases are in `src/Moltaro.Work.TestSupport/Conformance` and run on each data
 ### Coalescing
 
 - **An enqueue while the item waits** adds nothing, and the item's due time becomes the
-  earlier of the two. The exception is an item that waits for a retry: it keeps its due
-  time, so that its backoff holds.
+  earlier of the two. The exception is an item with an attempt counted, which waits for a
+  retry or was deferred after one. It keeps its due time: the rule looks at the attempts
+  alone, so that a backoff holds.
 - **An enqueue while the handler runs** marks the item to run once more after the current
   run, because the handler may have read the state before that change. Any number of
   changes during a run add one mark: one more run, not one per change, and none is lost.

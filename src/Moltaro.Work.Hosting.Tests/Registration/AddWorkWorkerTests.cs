@@ -10,7 +10,7 @@ namespace Moltaro.Work.Hosting.Tests.Registration;
 
 // What AddWorkWorker registers: a worker of the queue in the generic host, over the container's client, with a scope
 // per item, stopped with the application, and its log lines: a retry after a failed attempt, a dead item, a write the
-// fence refused and a failure of the worker.
+// fence refused and a failure of the worker, and none for a deferred attempt.
 public sealed class AddWorkWorkerTests
 {
     private const string WorkerCategory = "Moltaro.Work.WorkWorker";
@@ -184,6 +184,29 @@ public sealed class AddWorkWorkerTests
         Assert.Equal(7L, entry.Values["ItemId"]);
         Assert.Equal(1, entry.Values["Attempt"]);
         Assert.Null(entry.Exception);
+    }
+
+    // The worker claims item 7, whose handler defers it, and then item 8, whose handler fails: the first line of the
+    // worker at any level is the warning of item 8's retry, so the defer of item 7 wrote none.
+    [Fact]
+    public async Task A_deferred_attempt_writes_no_log_line()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        var store = new HandOutWorkStore();
+        store.HandOut(Balances, itemId: 7);
+        store.HandOut(Balances, itemId: 8);
+        var logs = new RecordingLoggerProvider(WorkerCategory, level: null);
+        HostApplicationBuilder builder = CreateBuilder(store, new HandledItems());
+        builder.Logging.AddProvider(logs);
+        builder.Services.AddWorkWorker<DeferringHandler>(Balances);
+        using IHost host = builder.Build();
+
+        await host.StartAsync(cancellationToken);
+        LogEntry entry = await logs.Entry.WaitAsync(cancellationToken);
+        await host.StopAsync(cancellationToken);
+
+        Assert.Equal(8L, entry.Values["ItemId"]);
+        Assert.Same(ThrowingHandler.Failure, entry.Exception);
     }
 
     [Fact]

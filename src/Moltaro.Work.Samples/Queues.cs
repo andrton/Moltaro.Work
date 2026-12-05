@@ -75,4 +75,7 @@ internal static class Queues
         "product-search",
         WorkShapeEnum.Coalescing,
         new WorkQueueOptions { RetryDelay = TimeSpan.FromMilliseconds(200) });
+
+    // 12: one run per build of an application, which waits while an apply of the same application runs.
+    public static readonly WorkQueue Builds = new("builds", WorkShapeEnum.Run);
 }

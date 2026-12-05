@@ -85,12 +85,21 @@ second worker of the same queue. Times are by worker 1's clock.
    `WaitStateTests.A_look_that_returned_zero_again_after_an_empty_claim_waits_for_the_idle_bound`,
    `WaitDeadlineTests.After_an_empty_claim_behind_a_look_that_returned_zero_a_reached_claimable_time_counts_as_none`
    and `WorkerConformance.A_due_item_locked_by_an_open_transaction_costs_no_statement_until_that_transaction_ends`.
-8. **A retry brings its own due time.** At 10:06:10 the handler of `invoice-5` asks for a
-   retry, and worker 1 writes it with the queue's backoff of 10 seconds. The retry's due time,
-   10:06:20, becomes the claimable time when it is earlier than the one known (`Retried`), also
-   when the freed lane claims at once, without a look. Held by
-   `WaitStateTests.After_a_retry_the_claimable_time_is_the_earlier_of_the_retrys_due_time_and_the_one_the_look_found`
-   and `RetriesConformance.A_failed_item_starts_again_after_its_backoff_by_the_database_clock_without_a_signal`.
+8. **A retry or a defer brings its own due time.** At 10:06:10 the handler of `invoice-5` asks
+   for a retry, and worker 1 writes it with the queue's backoff of 10 seconds. The retry's due
+   time, 10:06:20, becomes the claimable time when it is earlier than the one known
+   (`DueAgain`), also when the freed lane claims at once, without a look. A handler's defer
+   brings the due time of its delay the same way. Worker 1 remembers one claimable time, the
+   earliest it knows: when a look finds an earlier due item that no other worker knows of, such
+   as one committed without a wake, one left by a holder that died, or a later one known to
+   worker 1 alone, and the claim of it fills the lanes, no other worker is told of the retry's
+   due time, and the item starts when a lane of worker 1 frees, or at the latest at another
+   worker's idle bound, a [limitation](../guide.md#limitations). Held by
+   `WaitStateTests.After_a_retry_or_a_defer_the_claimable_time_is_the_earlier_of_its_due_time_and_the_one_the_look_found`,
+   `RetriesConformance.A_failed_item_starts_again_after_its_backoff_by_the_database_clock_without_a_signal`,
+   `RetriesConformance.A_retried_item_whose_workers_one_lane_another_item_keeps_busy_wakes_another_member_at_its_due_time_once`,
+   `DeferConformance.A_deferred_item_costs_no_statement_until_its_due_time_and_is_claimed_then_without_a_signal`
+   and `DeferConformance.A_deferred_item_whose_workers_one_lane_another_item_keeps_busy_wakes_another_member_at_its_due_time_once`.
 9. **The look under a backlog.** A backlog keeps every claim of worker 1 filling its lane and
    finding more, so each freed lane claims at once, and no look comes. At 10:07:15 its last
    look, at 10:06:15, is an idle bound old (`IsLookIdleBoundOld`), so the claim that fills its
@@ -129,7 +138,9 @@ in `src/Moltaro.Work.TestSupport/Conformance` and run on each database.
 - **New work starts within a wake-up.** A commit followed by `WakeAsync` starts a free lane at
   once. Without the wake, the item starts at the latest after an idle bound.
 - **A due item starts at its due time.** A worker with a free lane claims it then; a worker
-  without one hands it on to a worker that waits.
+  without one hands it on to a worker that waits. A later due time that no other worker knows
+  of, such as that of a worker's own retry or defer, can wait for an idle bound once the claim
+  of an earlier item fills that worker's lanes, a [limitation](../guide.md#limitations).
 - **A dead holder costs at most an idle bound after its lease.** A look finds the ended lease
   at once, and the next look comes at the latest an idle bound after the last.
 - **Expired items are deleted in bounded batches,** at their expiry or at most an idle bound

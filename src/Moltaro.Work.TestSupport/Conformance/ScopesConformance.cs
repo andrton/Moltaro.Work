@@ -866,7 +866,7 @@ public abstract class ScopesConformance
         double release = await ConformanceDatabase.CountPerItemAsync(
             statements,
             await ClaimScopedBatchAsync(statements, claimStatements, store, queue, batch, cancellationToken),
-            claim => store.ReleaseAsync(claim, cancellationToken));
+            claim => store.ReleaseAsync(claim, TimeSpan.Zero, cancellationToken));
         double giveUp = await ConformanceDatabase.CountPerItemAsync(
             statements,
             await ClaimScopedBatchAsync(statements, claimStatements, store, queue, batch, cancellationToken),

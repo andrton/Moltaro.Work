@@ -11,7 +11,7 @@ internal static class WorkChecks
 
     private const int MaxReasonLength = 4000;
 
-    // The longest TimeSpan of a queue's options, and the longest delay of an enqueue.
+    // The longest TimeSpan of a queue's options, and the longest delay of an enqueue and of a defer.
     internal static readonly TimeSpan LongestQueueTime = TimeSpan.FromDays(3650);
 
     // The longest timer of TimeProvider: the most a TimeSpan of a worker's options may be.
@@ -95,6 +95,16 @@ internal static class WorkChecks
         int length = char.IsHighSurrogate(storable[MaxReasonLength - 1]) ? MaxReasonLength - 1 : MaxReasonLength;
 
         return storable[..length];
+    }
+
+    // The delay of an enqueue and of a defer, counted from the database's now: zero, at once, to the longest queue
+    // time.
+    internal static void CheckDelay(TimeSpan delay, string paramName)
+    {
+        if (delay < TimeSpan.Zero || delay > LongestQueueTime)
+        {
+            throw new ArgumentOutOfRangeException(paramName, delay, "A delay is zero to 3650 days.");
+        }
     }
 
     internal static void CheckTimeSpan(TimeSpan value, TimeSpan longest, string paramName)

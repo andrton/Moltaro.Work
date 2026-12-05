@@ -51,7 +51,7 @@ internal sealed class WorkWorkerService : BackgroundService
         return _worker.RunAsync(stoppingToken);
     }
 
-    // A completed attempt, a released one and a retry that the handler asked for write nothing.
+    // A completed attempt, a released one, a deferred one and a retry that the handler asked for write nothing.
     private void WriteAttemptEnded(object? sender, WorkAttemptEndedEventArgs ended)
     {
         WorkItem item = ended.Item;

@@ -84,7 +84,7 @@ internal sealed class RecordingWorkStore : IWorkStore
         throw NotExpected();
     }
 
-    public Task<bool> ReleaseAsync(WorkClaim claim, CancellationToken cancellationToken)
+    public Task<bool> ReleaseAsync(WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
     {
         throw NotExpected();
     }

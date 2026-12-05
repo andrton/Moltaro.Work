@@ -37,8 +37,8 @@ public sealed class WorkWorker
     // failed, whichever came first. Once it is set, no event is raised.
     private ExceptionDispatchInfo? _fault;
 
-    // What the deadline of the next wait depends on: the times the last look found, a retry's due time since, and the
-    // delete's idle bound. Each step of the loop changes it by the transition named for that step.
+    // What the deadline of the next wait depends on: the times the last look found, the due time of a retry or a defer
+    // since, and the delete's idle bound. Each step of the loop changes it by the transition named for that step.
     private WaitState _wait;
 
     // Whether the last look came at the IdleBound deadline (rule 3): the claim at once after it, when it returned zero,
@@ -48,11 +48,11 @@ public sealed class WorkWorker
     // Whether the last claim reported more claimable work, so that a lane that an attempt freed claims.
     private bool _moreClaimable;
 
-    // Whether a completion, a retry or a give-up of this worker ended an attempt since its last claim. What such a write
-    // made claimable, such as the next item of a scope whose hold it ended, is taken by the claim that the freed lane
-    // brings, at once or after a look; a stopping worker sends none, so it hands that on at its stop. A look leaves
-    // the flag, so that a stop during the look after a write still hands on; a hand-on for nothing costs another member
-    // a claim and a look.
+    // Whether a completion, a retry, a defer or a give-up of this worker ended an attempt since its last claim. What
+    // such a write made claimable, such as the next item of a scope whose hold it ended, is taken by the claim that the
+    // freed lane brings, at once or after a look; a stopping worker sends none, so it hands that on at its stop. A look
+    // leaves the flag, so that a stop during the look after a write still hands on; a hand-on for nothing costs another
+    // member a claim and a look.
     private bool _endedSincePass;
 
     // No claim and no look before this time, after a claim, a look or a write failed.
@@ -211,24 +211,25 @@ public sealed class WorkWorker
     /// does one pass after every wait: it claims as many due items as it has free lanes, runs the handler for each on
     /// a lane of its own, renews their leases every <see cref="WorkWorkerOptions.HeartbeatInterval"/> for at most
     /// <see cref="WorkWorkerOptions.AttemptTimeout"/>, and writes each outcome with the claim's fence: a completion; a
-    /// retry after the queue's backoff, for a failure or a <see cref="WorkHandlerResult.Retry"/>; or giving up, at the
-    /// queue's attempt limit or for a <see cref="WorkHandlerResult.GiveUp"/>. A claim beyond the attempt limit, which
-    /// follows an attempt whose lease ended without an outcome, gives its item up without running the handler, with a
-    /// reason that says so and no exception. After each write, or its refusal by the fence, it raises
-    /// <see cref="AttemptEnded"/>. It deletes the queue's expired items in batches of
+    /// retry after the queue's backoff, for a failure or a <see cref="WorkHandlerResult.Retry"/>; giving up, at the
+    /// queue's attempt limit or for a <see cref="WorkHandlerResult.GiveUp"/>; or a defer, at any attempt, for a
+    /// <see cref="WorkHandlerResult.Defer"/>, which makes the item due again after its delay with the attempt given
+    /// back. A claim beyond the attempt limit, which follows an attempt whose lease ended without an outcome, gives its
+    /// item up without running the handler, with a reason that says so and no exception. After each write, or its
+    /// refusal by the fence, it raises <see cref="AttemptEnded"/>. It deletes the queue's expired items in batches of
     /// <see cref="WorkWorkerOptions.RetentionBatchSize"/>, as a paragraph below says.
     /// </para>
     /// <para>
     /// Once an attempt has run for <see cref="WorkWorkerOptions.AttemptTimeout"/>, the worker cancels the handler's
     /// token and renews the lease of that attempt no more; that is all the timeout does. The handler's result then
     /// counts as usual: <see cref="WorkHandlerResult.Completed"/> completes the item while the fence still holds, a
-    /// retry retries and a give-up gives up. A failure after the timeout, a throw or a <see langword="null"/> result
-    /// alike, is recorded as the timeout: <see cref="WorkAttemptEndedEventArgs.Exception"/> is a
-    /// <see cref="TimeoutException"/>, and the reason written is that exception's text, which names
-    /// <c>AttemptTimeout</c>. After a stop began, the rule of the stop below applies, also after the timeout; a
-    /// failure after the timeout is recorded as the timeout also when the stop releases the attempt, so the
-    /// <see cref="WorkAttemptEndedEventArgs.Exception"/> of the release is then the <see cref="TimeoutException"/> as
-    /// well.
+    /// retry retries, a give-up gives up and a defer defers. A failure after the timeout, a throw or a
+    /// <see langword="null"/> result alike, is recorded as the timeout:
+    /// <see cref="WorkAttemptEndedEventArgs.Exception"/> is a <see cref="TimeoutException"/>, and the reason written is
+    /// that exception's text, which names <c>AttemptTimeout</c>. After a stop began, the rule of the stop below
+    /// applies, also after the timeout; a failure after the timeout is recorded as the timeout also when the stop
+    /// releases the attempt, so the <see cref="WorkAttemptEndedEventArgs.Exception"/> of the release is then the
+    /// <see cref="TimeoutException"/> as well.
     /// </para>
     /// <para>
     /// The token of a handler is cancelled when the stop begins, at the attempt's timeout, when the fence refuses a
@@ -264,14 +265,18 @@ public sealed class WorkWorker
     /// Because a set of a signal wakes one member of the group, a worker that knows of claimable work it does not take
     /// sets the queue's key itself: after a claim that filled its free lanes and found more claimable work, when a due
     /// time it knows of is reached while no lane is free, once for that time, after it released an item at its stop,
-    /// and once at its stop when a completion, a retry or a give-up of its own ended an attempt since its last claim,
-    /// because a stopping worker claims nothing. While no lane is free it does not wait for its signal, which a set then
-    /// hands to another member or leaves pending for its next wait. After any other write of its own that ends an
-    /// attempt, it takes what that write made claimable on the lane the write freed, such as a completion of an item
-    /// that an enqueue marked to run again, or the next item of a scope whose hold the write ended. After a retry, it
-    /// waits at most the retry's delay, unless another transaction keeps a due item locked, when it waits as the
-    /// paragraph above says. A worker whose claims keep its lanes full still looks once its last look is an idle bound
-    /// old, so that it deletes expired items and reports its gauges.
+    /// and once at its stop when a completion, a retry, a defer or a give-up of its own ended an attempt since its last
+    /// claim, because a stopping worker claims nothing. While no lane is free it does not wait for its signal, which a
+    /// set then hands to another member or leaves pending for its next wait. After any other write of its own that ends
+    /// an attempt, it takes what that write made claimable on the lane the write freed, such as a completion of an item
+    /// that an enqueue marked to run again, or the next item of a scope whose hold the write ended. After a retry or a
+    /// defer, it waits at most its delay, unless another transaction keeps a due item locked, when it waits as the
+    /// paragraph above says. It remembers one claimable time, the earliest it knows: when a look finds an earlier due
+    /// item that no other worker knows of, such as one committed without a wake, one left by a holder that died, or a
+    /// later one known to this worker alone, and the claim of that item fills its lanes, no other worker is told of a
+    /// later due time, such as that of its retry or defer, and that item starts when a lane of this worker frees, or at
+    /// the latest at another worker's idle bound. A worker whose claims keep its lanes full still looks once its last
+    /// look is an idle bound old, so that it deletes expired items and reports its gauges.
     /// </para>
     /// <para>
     /// At the earliest time the database says an item expires, a finished run after the queue's
@@ -283,11 +288,12 @@ public sealed class WorkWorker
     /// </para>
     /// <para>
     /// When <paramref name="stoppingToken"/> is cancelled, the worker cancels the token of every running handler and
-    /// waits for each. An attempt that ends after the stop began with anything but
-    /// <see cref="WorkHandlerResult.Completed"/> is released, also one whose
-    /// <see cref="WorkWorkerOptions.AttemptTimeout"/> had passed: the item is waiting at once with the attempts it had
-    /// before the claim, so a failure during a stop keeps neither its reason nor its backoff. Each outcome is written
-    /// once; a write that fails leaves its item to its lease. The task completes once every handler has ended.
+    /// waits for each. An attempt that ends after the stop began with <see cref="WorkHandlerResult.Defer"/> is written
+    /// as a defer, as before the stop. One that ends with anything but <see cref="WorkHandlerResult.Completed"/> or
+    /// <see cref="WorkHandlerResult.Defer"/> is released, also one whose <see cref="WorkWorkerOptions.AttemptTimeout"/>
+    /// had passed: the item is waiting at once with the attempts it had before the claim, so a failure during a stop
+    /// keeps neither its reason nor its backoff. Each outcome is written once; a write that fails leaves its item to
+    /// its lease. The task completes once every handler has ended.
     /// </para>
     /// <para>
     /// A database error never ends the run: the statement that failed raises <see cref="Failed"/>, and the worker
@@ -705,10 +711,11 @@ public sealed class WorkWorker
     }
 
     // Takes the attempt that ended out of the lanes and reports how it ended: AttemptEnded after its write, Failed when
-    // the write failed, which leaves the item to its lease, and nothing when the run was cancelled. After a retry the
-    // claimable time it knows is at most the retry's delay away, also when the freed lane claims without a look; after a
-    // release it hands the signal on with no token, because the stop has cancelled its own; a completion, a retry
-    // or a give-up is remembered until the next claim, for the hand-on of the stop. False when the write failed.
+    // the write failed, which leaves the item to its lease, and nothing when the run was cancelled. After a retry or a
+    // defer the claimable time it knows is at most its delay away, also when the freed lane claims without a look;
+    // after a release it hands the signal on with no token, because the stop has cancelled its own; a completion, a
+    // retry, a defer or a give-up is remembered until the next claim, for the hand-on of the stop. False when the write
+    // failed.
     private async Task<bool> EndAttemptAsync(WorkLanes lanes)
     {
         Task<WorkAttemptEndedEventArgs> ended = lanes.TakeEnded();
@@ -729,7 +736,8 @@ public sealed class WorkWorker
         KeyValuePair<string, object?> tag = WorkMetrics.Tag(Queue);
 
         // Before the raise: the measurement, so that a collector has it once the attempt was reported, and before both
-        // the now of a retry's write, so that neither a slow collector nor a slow subscriber moves its deadline.
+        // the now of the write of a retry or a defer, so that neither a slow collector nor a slow subscriber moves its
+        // deadline.
         switch (attempt.Outcome)
         {
             case WorkAttemptOutcomeEnum.Completed:
@@ -738,8 +746,7 @@ public sealed class WorkWorker
                 break;
 
             case WorkAttemptOutcomeEnum.Retried:
-                TimeSpan delay = AttemptPolicy.GetRetryDelay(attempt.Item.Attempt, Queue.RetryDelay, Queue.MaxRetryDelay);
-                _wait = _wait.Retried(Client.TimeProvider.GetUtcNow() + delay);
+                _wait = _wait.DueAgain(Client.TimeProvider.GetUtcNow() + attempt.Delay!.Value);
                 WorkMetrics.Retries.Add(1, tag);
                 _endedSincePass = true;
                 break;
@@ -747,6 +754,18 @@ public sealed class WorkWorker
             case WorkAttemptOutcomeEnum.Dead:
                 WorkMetrics.Dead.Add(1, tag);
                 _endedSincePass = true;
+                break;
+
+            // As after a retry, and unlike after a release, nothing is handed on at once: the item is not claimable
+            // before its delay; the freed lane claims what the end of its hold made claimable, a stop hands it on.
+            case WorkAttemptOutcomeEnum.Deferred:
+                _wait = _wait.DueAgain(Client.TimeProvider.GetUtcNow() + attempt.Delay!.Value);
+                WorkMetrics.Deferrals.Add(1, tag);
+                _endedSincePass = true;
+                break;
+
+            case WorkAttemptOutcomeEnum.Released:
+            case WorkAttemptOutcomeEnum.Refused:
                 break;
         }
 

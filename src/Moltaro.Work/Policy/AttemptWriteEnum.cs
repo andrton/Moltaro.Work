@@ -14,4 +14,8 @@ internal enum AttemptWriteEnum
 
     // The item is waiting again at once, with the attempt given back, because the stop ended it.
     Release = 4,
+
+    // The item is waiting again after the handler's delay, with the attempt given back, because the handler deferred
+    // it.
+    Defer = 5,
 }

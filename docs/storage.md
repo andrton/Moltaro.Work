@@ -17,7 +17,8 @@ concurrently.
 - **Time.** Every time is the database's. Due times, lease ends and retention are compared with the
   database's clock, and no operation takes an instant from the caller. An enqueue takes a delay,
   counted from the database's now, where `null` or zero means at once; "now plus the enqueue's delay"
-  below is the due time it asks for. A retry takes a delay too, the backoff of its attempt.
+  below is the due time it asks for. A retry takes a delay too, the backoff of its attempt, and so
+  does a release: zero at a worker's stop, the handler's delay for a defer.
 - **The fence.** A fenced write — heartbeat, complete, retry, give up, release — applies only to an
   item that is held with the claim's fence: held, and its fence is the one the claim was given.
   Otherwise it writes nothing and reports the refusal: `false`, or the claim among those
@@ -57,7 +58,7 @@ What each operation does to an item, all times by the database's clock:
 | Complete | Held, with the claim's fence | Coalescing: deleted, or waiting at `again_due_at` with `attempts` 0; log: deleted; run: finished |
 | Retry | Held, with the claim's fence | Waiting at now plus the retry's delay, the backoff, with the reason |
 | Give up | Held, with the claim's fence | Dead with the reason; a coalescing item with a mark is revived at once, as by an enqueue: waiting at `again_due_at`, `attempts` 0, the reason kept |
-| Release | Held, with the claim's fence | Waiting at now, with the attempts it had before the claim; a mark stays, as with a retry |
+| Release | Held, with the claim's fence | Waiting at now plus the release's delay, with the attempts it had before the claim; a mark stays, as with a retry, and so does the reason. A worker releases at its stop with no delay, and writes a handler's defer as a release with the handler's delay |
 | Requeue | Dead | Waiting at now, `attempts` 0, the reason kept |
 | Delete expired | Finished, at or after `finished_at` plus the queue's finished retention; dead, at or after `finished_at` plus its dead retention | Deleted, at most the batch, the oldest `finished_at` first whichever the state; an item that another transaction locks is skipped |
 
@@ -169,7 +170,7 @@ database below links it, and this document says what it means.
 | `again_due_at` | The mark "run again" of a coalescing item: the earliest due time that an enqueue asked for while the item was held. A retry or a release keeps it, so a waiting item can carry it too |
 | `lease_until` | When a held item's lease ends; set exactly while the item is held |
 | `fence` | Grows by one with every claim and is never reset |
-| `attempts` | The claims since the item was added, revived or requeued, less those a release gave back |
+| `attempts` | The claims since the item was added, revived or requeued, less those a release or a defer gave back |
 | `enqueued_at` | When the enqueue added the item |
 | `claimed_at` | When the item was last claimed |
 | `finished_at` | When the item finished or died; set exactly for those two states |
@@ -233,9 +234,9 @@ ORDER BY enqueued_at DESC
 A run is waiting (1) or held (2) while it is active. After success it is finished (3), with its
 attempts, its times and its last reason, for the queue's finished retention; given up, it is dead
 (4), with the reason, for the dead retention, and its `id` is what a requeue takes. `attempts`
-counts its claims since it was added or requeued, less those a release gave back, `claimed_at` is
-its last claim and `finished_at` the time it finished or died. A coalescing or log item is deleted
-after success, so only its waiting, held and dead rows are there.
+counts its claims since it was added or requeued, less those a release or a defer gave back,
+`claimed_at` is its last claim and `finished_at` the time it finished or died. A coalescing or log
+item is deleted after success, so only its waiting, held and dead rows are there.
 
 ## PostgreSQL
 

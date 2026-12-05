@@ -120,7 +120,7 @@ public static readonly WorkQueue MailOut = new(
 
 | Option of `WorkQueueOptions` | Default | Range | What it sets |
 | --- | --- | --- | --- |
-| `AttemptLimit` | 10 | 1 to 1000 | The most attempts of an item before it is dead. An attempt is one claim, so a lease that ends without a completion counts as one |
+| `AttemptLimit` | 10 | 1 to 1000 | The most attempts of an item before it is dead. An attempt is one claim, so a lease that ends without a completion counts as one; a defer gives its claim back, so it never counts |
 | `RetryDelay` | 10 seconds | Above zero, at most 3650 days | The delay after the first failed attempt; it doubles after each further one, up to `MaxRetryDelay` |
 | `MaxRetryDelay` | 1 hour | At least `RetryDelay`, at most 3650 days | The longest delay before a retry |
 | `FinishedRetention` | 7 days | Above zero, at most 3650 days | How long a finished run is kept before it is deleted. Only a run is ever finished |
@@ -173,15 +173,18 @@ A handler implements `IWorkHandler` for the items of one queue.
   complete the same item, but it does not make the handler's effects exactly-once.
 - **It returns the outcome of its attempt:** `WorkHandlerResult.Completed`;
   `WorkHandlerResult.Retry`, with a reason or without one, which counts the attempt as a failure
-  does: the item is due again after the queue's backoff, or dead at the attempt limit; or
+  does: the item is due again after the queue's backoff, or dead at the attempt limit;
   `WorkHandlerResult.GiveUp` with a reason, when the item cannot succeed, so that it is dead at
-  once. The worker writes the outcome; the handler writes nothing of the item.
+  once; or `WorkHandlerResult.Defer` with a delay, when the item cannot run yet, as
+  [Deferring an item](#deferring-an-item) says. The worker writes the outcome; the handler writes
+  nothing of the item.
 - **An exception it throws is a failure,** and so is a `null` result: the item is retried after
   the backoff and is dead at the attempt limit. The reason kept with a failed attempt is the
   exception's `ToString()`, cut to at most 4000 characters.
 - **Its token is cancelled** when the worker's stop begins, at the attempt timeout, and when the
   lease of the attempt is lost. After a stop began, an attempt that ends with anything but
-  `Completed` is released: the item is waiting again at once, with the attempts it had before.
+  `Completed` or `Defer` is released: the item is waiting again at once, with the attempts it had
+  before.
 - **It may be called from several threads at once,** one per lane. In a generic host each item
   gets a service scope and a handler of its own.
 
@@ -205,6 +208,51 @@ if (item.Attempt == 1)
 
 A dead item stays until its dead retention ends. `WorkClient.RequeueAsync` puts it back, with
 its attempts counted from zero, as sample 05 does once the cause is fixed.
+
+### Deferring an item
+
+Retry is for an attempt that failed: it counts, backs off, and ends dead at the limit, so that a
+cause that never clears is seen. Defer is for an item that the handler knows must wait for a
+condition it can check, such as other work that has to end first: waiting counts nothing and
+never ends on its own.
+
+`WorkHandlerResult.Defer` is no failure: the item is waiting again, due the delay after the
+database's now when the worker writes the defer, after the handler returned, so a long handler
+defers from its end. The attempt is given back, so the claim after it has the same attempt
+number. Sample 12 defers a build of an application while an
+apply of the same application runs, as the application's own table says:
+
+```csharp
+if (applyRuns)
+{
+    Console.WriteLine($"An apply of {application} runs: the build, attempt {item.Attempt}, waits a second.");
+
+    return WorkHandlerResult.Defer(TimeSpan.FromSeconds(1));
+}
+```
+
+A defer waits for a condition that the library does not see, such as work of another queue or
+another system. The check is the handler's own and keeps nothing from starting after it. Two
+items of one queue that must never run at once share a scope instead.
+
+- **No reason, no backoff, no limit:** a defer stores no reason, and the item keeps the one it
+  had; the queue's backoff does not apply; and it is written as a defer also at the attempt
+  limit and after the worker's stop began, so deferring never makes an item dead.
+- **The hold ends:** the lease ends and so does the hold of the item's scope, so another item of
+  the scope may run while the deferred one waits. A holder whose lease was reclaimed cannot
+  defer: its attempt ends as `Refused`.
+- **A coalescing item** waits after a defer with the attempts it had before the claim. When the
+  attempt that deferred was attempt 1, an enqueue of its key makes the due time the earlier of
+  the two, so an enqueue due at once ends the defer: the handler may then run before its delay,
+  and checks its condition again. When it was a later attempt, the enqueue keeps the due time, as
+  for a retry. A mark to run again, from an enqueue while the item was held, stays through the
+  defer: the item still waits for its delay, and runs once more after the run that completes it.
+- **A log or run item** keeps its key active while it waits after a defer.
+- **Each deferral costs** a claim, a run of the handler, one write and the look that follows
+  it, so a short delay is the application polling its own condition.
+- **A zero delay** makes the item due at once, so a handler that keeps deferring by zero has its
+  item claimed again and again. A delay is zero to 3650 days; any other gives
+  `ArgumentOutOfRangeException`.
 
 ## Deployment
 
@@ -244,8 +292,8 @@ at their idle bound, so a missing wake shows as a rising count. See [Metrics](#m
 
 A worker that `AddWorkWorker` registers writes these lines through the container's
 `ILoggerFactory`, in the category `Moltaro.Work.WorkWorker`. Their named values are structured
-properties; the message text is not part of the contract. A completed attempt, a released one
-and a retry that the handler asked for write nothing.
+properties; the message text is not part of the contract. A completed attempt, a released one,
+a deferred one and a retry that the handler asked for write nothing.
 
 | Level | When | Values |
 | --- | --- | --- |
@@ -297,6 +345,7 @@ of the package `OpenTelemetry.Extensions.Hosting` does the same.
 | `moltaro.work.completions` | Counter, `{item}` | `moltaro_work_completions_total` | Each attempt reported as `Completed` |
 | `moltaro.work.retries` | Counter, `{item}` | `moltaro_work_retries_total` | Each attempt reported as `Retried` |
 | `moltaro.work.dead` | Counter, `{item}` | `moltaro_work_dead_total` | Each attempt reported as `Dead` |
+| `moltaro.work.deferrals` | Counter, `{item}` | `moltaro_work_deferrals_total` | Each attempt reported as `Deferred`; a deferral is not a retry, so `retries` does not count it |
 | `moltaro.work.idle_claims` | Counter, `{item}` | `moltaro_work_idle_claims_total` | The items a worker found only at its idle bound |
 | `moltaro.work.depth` | Gauge, `{item}` | `moltaro_work_depth` | The queue's waiting items, due or not |
 | `moltaro.work.oldest_due_age` | Gauge, `s` | `moltaro_work_oldest_due_age_seconds` | How long the oldest due item has waited, 0 when none is due |
@@ -331,6 +380,17 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **A lost wake costs up to an idle bound:** without a reachable signal host, or without
   `WakeAsync` after a commit, new items start at the workers' idle bound.
   [Deployment](#deployment).
+- **A due time can wait for an idle bound:** a worker remembers one claimable time, the
+  earliest it knows. When a look finds an earlier due item that no other worker knows of, such
+  as one committed without a wake, one left by a holder that died, or a later one known to this
+  worker alone, and the claim of it fills the worker's lanes, no other worker is told of a later
+  due time, such as that of the worker's own retry or defer. That item starts when a lane of the
+  worker frees, or at the latest at another worker's idle bound.
+  [How a worker wakes](explanations/waking.md).
+- **No limit to deferring:** an item whose handler keeps deferring waits forever, is never dead
+  and writes no log line; the counter `moltaro.work.deferrals` shows it, and a handler that
+  needs a bound keeps one in its own data and gives the item up.
+  [Deferring an item](#deferring-an-item).
 - **One schema version:** version 1 is the only one, and bringing a database up to a later
   version comes with that version. [The schema](storage.md#the-schema-version-1).
 - **Limits that the schema fixes:** a queue name is at most 100 characters, a key and a scope

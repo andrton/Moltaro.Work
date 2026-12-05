@@ -214,7 +214,7 @@ public sealed class HandOutWorkStore : IWorkStore
         return Task.FromResult(!RefusesWrites);
     }
 
-    public Task<bool> ReleaseAsync(WorkClaim claim, CancellationToken cancellationToken)
+    public Task<bool> ReleaseAsync(WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
     {
         return Task.FromResult(!RefusesWrites);
     }
