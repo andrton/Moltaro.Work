@@ -14,8 +14,9 @@ namespace Moltaro.Work;
 public sealed class WorkWorkerOptions
 {
     /// <summary>
-    /// The number of handlers that run at once, and the most items one claim asks for: a claim asks for as many as
-    /// there are free lanes. 1 to 1000; 1 by default.
+    /// The number of attempts and reports of dead items that run at once, each on a lane of its own, and the most items
+    /// one claim, or reports one take, asks for: a claim or a take asks for as many as there are free lanes. 1 to 1000;
+    /// 1 by default.
     /// </summary>
     public int Lanes { get; set; } = 1;
 
@@ -25,7 +26,9 @@ public sealed class WorkWorkerOptions
     /// </summary>
     /// <remarks>
     /// An item whose lease ends without a completion may be claimed again by any worker, and that counts as an
-    /// attempt.
+    /// attempt. It is also the lease of each take of a report of a dead item, which no heartbeat renews: the call of
+    /// <see cref="IWorkHandler.HandleDeadAsync"/> has its token cancelled at that lease's end, and a report not
+    /// completed by then may be taken again by any worker.
     /// </remarks>
     public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromSeconds(30);
 

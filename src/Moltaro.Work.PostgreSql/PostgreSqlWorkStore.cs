@@ -366,7 +366,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 return new WorkNextDue(
                     UntilClaimable: DurationOf(reader, 0),
                     UntilExpired: DurationOf(reader, 1),
-                    UntilReport: null,
+                    UntilReport: DurationOf(reader, 4),
                     Depth: reader.GetInt64(2),
                     OldestDueAge: DurationOf(reader, 3));
             },
@@ -399,13 +399,53 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        throw new NotSupportedException("The report of dead items is not implemented yet.");
+        return InOwnTransactionAsync<IReadOnlyList<WorkDeadReport>>(
+            async (connection, transaction) =>
+            {
+                await using var take = new NpgsqlCommand(TakeReportsSql, connection, transaction);
+                take.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
+                take.Parameters.Add(new NpgsqlParameter<int>("count", count));
+                take.Parameters.Add(new NpgsqlParameter<long>("lease", ToMicroseconds(lease)));
+
+                await using NpgsqlDataReader reader = await take.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+
+                // The first statement's one row is the setting it made; the second statement's rows are the reports.
+                await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
+                var reports = new List<WorkDeadReport>(count);
+
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    var item = new WorkItem(
+                        queue,
+                        id: reader.GetInt64(0),
+                        key: reader.IsDBNull(1) ? null : reader.GetString(1),
+                        scope: reader.IsDBNull(2) ? null : reader.GetString(2),
+                        payload: reader.IsDBNull(3) ? null : reader.GetString(3),
+                        attempt: reader.GetInt32(4));
+
+                    reports.Add(new WorkDeadReport(item, reason: reader.GetString(5), fence: reader.GetInt64(6)));
+                }
+
+                return reports;
+            },
+            commitWithoutToken: false,
+            cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<bool> CompleteReportAsync(WorkDeadReport report, CancellationToken cancellationToken)
     {
-        throw new NotSupportedException("The report of dead items is not implemented yet.");
+        return InOwnTransactionAsync(
+            async (connection, transaction) =>
+            {
+                await using var complete = new NpgsqlCommand(CompleteReportSql, connection, transaction);
+                complete.Parameters.Add(new NpgsqlParameter<long>("item_id", report.Item.Id));
+                complete.Parameters.Add(new NpgsqlParameter<long>("fence", report.Fence));
+
+                return await complete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
+            },
+            commitWithoutToken: false,
+            cancellationToken);
     }
 
     // Adds a waiting item of the key, or coalesces into the item of the key while it waits or is held: one row per key
@@ -819,6 +859,11 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // key in every state. A coalescing item with a mark is revived at once instead, as an enqueue of a dead item would
     // revive it: waiting at the mark's due time, with its attempts at zero and the reason kept. A log or run item
     // never has a mark. Every expression reads the row as it was before this update.
+    // An item that became dead gets its pending report in the same statement, due at the database's now, with the
+    // claim's fence, which the update keeps; it replaces the stale report of an earlier death, and a revived item gets
+    // none. The insert reads the row that the update returns, so it locks the report after the item, the lock order of
+    // docs/storage.md. A take that has locked the stale report deletes it, because it reads the item as held; the
+    // insert waits for that take and then inserts, and the conflict of a stale report that no take holds updates it.
     private static readonly string GiveUpSql = EndingHold(
         """
         UPDATE moltaro_work_item
@@ -831,6 +876,17 @@ public sealed class PostgreSqlWorkStore : IWorkStore
             finished_at = CASE WHEN again_due_at IS NULL THEN statement_timestamp() END,
             reason = @reason
         WHERE id = @id AND state = 2 AND fence = @fence
+        """,
+        """
+        reported AS (
+            INSERT INTO moltaro_work_report (item_id, queue, fence, due_at)
+            SELECT id, queue, fence, statement_timestamp()
+            FROM written
+            WHERE state = 4
+            ON CONFLICT (item_id) DO UPDATE
+            SET fence = excluded.fence,
+                due_at = excluded.due_at
+        ),
         """);
 
     // A released item is waiting after the delay, zero for a stop and the handler's for a defer, with the attempt of
@@ -906,6 +962,63 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         WHERE item.id = expired.id
         """;
 
+    // The take of a queue's due reports (rule 13), two statements in one round trip, by the lock order of docs/storage.md.
+    // The first locks up to the count of due reports, the earliest first, through the index on queue and due_at, and
+    // skips those another transaction locks: a give-up that replaces one, another take, or a completion. It locks no
+    // item, and keeps the ids it locked in a setting of the transaction. A report that a transaction changed and
+    // committed after the statement's snapshot is locked in its latest version and judged by its due_at there. The
+    // second statement reads anew: each locked report with its item as the latest commit left it, so that no item is
+    // older than the report locked. A report whose item is dead with its fence is live: its due time moves to the
+    // database's now plus the lease, and it comes back as the item was last claimed, with the item's reason. Every
+    // other locked report is stale, its item requeued, revived, claimed again or deleted, and is deleted.
+    private const string TakeReportsSql =
+        """
+        SELECT set_config('moltaro_work.taken', coalesce(array_agg(item_id)::text, '{}'), true)
+        FROM (
+            SELECT item_id
+            FROM moltaro_work_report
+            WHERE queue = @queue AND due_at <= statement_timestamp()
+            ORDER BY due_at
+            LIMIT @count
+            FOR UPDATE SKIP LOCKED
+        ) AS due;
+
+        WITH locked AS (
+            SELECT item_id, fence, due_at
+            FROM moltaro_work_report
+            WHERE item_id = ANY (current_setting('moltaro_work.taken')::bigint[])
+        ),
+        live AS (
+            SELECT locked.item_id, locked.fence, locked.due_at,
+                item.item_key, item.scope, item.payload, item.attempts, item.reason
+            FROM locked
+            JOIN moltaro_work_item AS item ON item.id = locked.item_id AND item.state = 4 AND item.fence = locked.fence
+        ),
+        stale AS (
+            DELETE FROM moltaro_work_report AS report
+            USING locked
+            WHERE report.item_id = locked.item_id
+                AND NOT EXISTS (SELECT FROM live WHERE live.item_id = locked.item_id)
+        ),
+        leased AS (
+            UPDATE moltaro_work_report AS report
+            SET due_at = statement_timestamp() + @lease * interval '1 microsecond'
+            FROM live
+            WHERE report.item_id = live.item_id
+        )
+        SELECT item_id, item_key, scope, payload, attempts, reason, fence
+        FROM live
+        ORDER BY due_at, item_id
+        """;
+
+    // The completion of a report: the row is deleted while it has the report's fence, in one statement that locks the
+    // report alone.
+    private const string CompleteReportSql =
+        """
+        DELETE FROM moltaro_work_report
+        WHERE item_id = @item_id AND fence = @fence
+        """;
+
     // The next due times of a queue, in one statement, as durations in microseconds from statement_timestamp(), the
     // database's now; negative once the time has passed, and NULL where there is none. An item is claimable at once
     // while a held item's lease has ended, and otherwise when the earliest waiting item without a scope, or of a scope
@@ -921,7 +1034,9 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // the ended index, as the earliest waiting item is, so that no statistics taken before a backlog make it read the
     // whole range: the look after every batch of a delete pass reads it while the range is largest. For the gauges, the
     // statement counts the queue's waiting items through the waiting index, whose time grows with them, and reads the
-    // earliest due one from its first entry; the age is NULL when no waiting item is due.
+    // earliest due one from its first entry; the age is NULL when no waiting item is due. The next report is the
+    // earliest due_at of the queue's pending reports, read from the first entry of its range of the index on queue and
+    // due_at, a stale report included: zero once one is due.
     private const string NextDueSql =
         """
         SELECT
@@ -967,7 +1082,14 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 WHERE queue = @queue AND state = 1 AND due_at <= statement_timestamp()
                 ORDER BY due_at
                 LIMIT 1
-            ) AS oldest_due_age
+            ) AS oldest_due_age,
+            ceil(extract(epoch FROM (
+                SELECT due_at
+                FROM moltaro_work_report
+                WHERE queue = @queue
+                ORDER BY due_at
+                LIMIT 1
+            ) - statement_timestamp()) * 1000000)::bigint AS until_report
         """;
 
     // Completes a coalescing item, in a transaction of the store's own, as CompleteCoalescingSql says.
@@ -1198,15 +1320,17 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // Makes a fenced write that ends a hold, an UPDATE or a DELETE of the row of the item held with the claim's fence,
     // the one statement that also ends the hold of the item's scope: it deletes the scope row that names the item after
     // the write locked and changed the item's row, because the delete reads the row the write returns. An item without a
-    // scope has no row, and a write that the fence refused returns none, so it deletes nothing. The statement returns
+    // scope has no row, and a write that the fence refused returns none, so it deletes nothing. also is a further
+    // statement of the WITH that reads the written row, ending with a comma; the give-up's report. The statement returns
     // whether the write changed the item's row.
-    private static string EndingHold(string write)
+    private static string EndingHold(string write, string also = "")
     {
         return $"""
             WITH written AS (
                 {write}
-                RETURNING id, queue, scope
+                RETURNING id, queue, scope, state, fence
             ),
+            {also}
             freed AS (
                 DELETE FROM moltaro_work_scope AS hold
                 USING written

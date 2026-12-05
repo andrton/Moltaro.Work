@@ -70,24 +70,25 @@
 <main>
   <h1>How a worker wakes without polling</h1>
 
-  <p class="lead">An explanation for a developer who uses the library, not a specification. The rules are <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#rules">concept §3, "Rules"</a> 2, 3 and 11 and decision D7, and every case in which a worker sends a statement while nothing is due is in <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md#what-waiting-costs">What waiting costs</a>. The same text without the animation is in <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/explanations/waking.md">waking.md</a>.</p>
+  <p class="lead">An explanation for a developer who uses the library, not a specification. The rules are <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#rules">concept §3, "Rules"</a> 2, 3, 11 and 13 and decisions D7 and D17, and every case in which a worker sends a statement while nothing is due is in <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md#what-waiting-costs">What waiting costs</a>. The same text without the animation is in <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/explanations/waking.md">waking.md</a>.</p>
 
   <p class="tests">Every step below is held by a test of the worker's pure wait state, which runs without a database, and most also by a case of the conformance suite, which runs on each database.</p>
 
   <h2>The idea</h2>
 
-  <blockquote>A worker waits for its queue's signal, or until the earliest time its last look said something becomes claimable or expires, and never longer than its idle bound. While it waits it sends no statement.</blockquote>
+  <blockquote>A worker waits for its queue's signal, or until the earliest time its last look said something becomes claimable, has a report to take or expires, and never longer than its idle bound. While it waits it sends no statement.</blockquote>
 
   <p>A commit and its <code>WakeAsync</code> set the queue's signal, so new work starts at once. A due time the worker learned from its last look wakes it at that time. The idle bound, one minute by default, covers what neither tells it: a wake lost with a process that died, or a holder that died with its lease.</p>
 
   <h2>The parts</h2>
 
   <ul>
-    <li><b>Look.</b> One statement that asks the database how long until the queue next has an item to claim, and how long until an item expires. The worker adds both to its own now after the look. The idle bound counts from the last look.</li>
+    <li><b>Look.</b> One statement that asks the database how long until the queue next has an item to claim, how long until its next report of a dead item may be taken, and how long until an item expires. The worker adds each to its own now after the look. The idle bound counts from the last look.</li>
+    <li><b>Take.</b> One round trip that takes as many due reports of dead items as the worker has free lanes, each for a lease, and runs the handler's <code>HandleDeadAsync</code> for each on a lane.</li>
     <li><b>Claim.</b> One statement that takes as many due items as the worker has free lanes, and says whether more is claimable.</li>
     <li><b>Wait state.</b> What the worker remembers between passes: the time of its last look, the times that look found, and a few marks that the steps below name. Each step of the worker's loop changes it by one transition of the internal type <code>WaitState</code>, which takes the time as input and is tested without a database.</li>
-    <li><b>Deadline.</b> What ends a wait when no signal comes first, with its kind: <i>Claimable</i>, to claim; <i>IdleBound</i>, to look; <i>HandOn</i>, to set the queue's signal for another worker; and <i>Expired</i>, to delete a batch of expired items. <code>GetDeadline</code> chooses it.</li>
-    <li><b>Lanes.</b> The handlers a worker runs at once. While a lane is free the worker waits for its signal with the deadline; while none is free it waits for an attempt to end, with a timer for the deadline, and leaves the signal to another worker.</li>
+    <li><b>Deadline.</b> What ends a wait when no signal comes first, with its kind: <i>Claimable</i>, to claim; <i>IdleBound</i>, to look; <i>HandOn</i>, to set the queue's signal for another worker; <i>Expired</i>, to delete a batch of expired items; and <i>Report</i>, to take due reports, only while a lane is free. <code>GetDeadline</code> chooses it.</li>
+    <li><b>Lanes.</b> The attempts and reports a worker runs at once. While a lane is free the worker waits for its signal with the deadline; while none is free it waits for an attempt or a report to end, with a timer for the deadline, and leaves the signal to another worker.</li>
   </ul>
 
   <h2>Step by step</h2>
@@ -95,7 +96,7 @@
   <p>The steps follow worker 1, with one lane and an idle bound of one minute, and worker 2, a second worker of the same queue. Times are by worker 1's clock.</p>
 
   <figure>
-    <svg viewBox="0 0 900 470" role="img" aria-label="An application, worker 1 with one lane and worker 2, the database with the queue's items, and the wait state of worker 1: its last look, the claimable time and the expiry that look found, the time before which no delete comes, its two marks, and the deadline of its wait with its kind. A message moves to the database for each statement, and a signal moves from the application or from worker 1 to a worker.">
+    <svg viewBox="0 0 900 500" role="img" aria-label="An application, worker 1 with one lane and worker 2, the database with the queue's items, and the wait state of worker 1: its last look, the claimable time and the expiry that look found, the time before which no delete comes, the report time, its three marks, and the deadline of its wait with its kind. A message moves to the database for each statement, and a signal moves from the application or from worker 1 to a worker.">
       <defs>
         <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
           <path class="tip" d="M0 0 L10 5 L0 10 z"/>
@@ -119,7 +120,7 @@
       <path class="flow" d="M150 302 L150 346" stroke-dasharray="5 4"/>
       <text class="small" x="160" y="330">signal</text>
 
-      <rect class="box" x="20" y="350" width="270" height="90" rx="8"/>
+      <rect class="box" x="20" y="350" width="270" height="126" rx="8"/>
       <text class="name" x="36" y="378">Worker 2</text>
       <text id="w2" x="36" y="406"></text>
 
@@ -127,7 +128,7 @@
       <path class="flow" marker-end="url(#tip)" d="M292 225 L352 225"/>
 
       <text class="head" x="360" y="30">Database</text>
-      <rect class="box" x="360" y="40" width="214" height="400" rx="10"/>
+      <rect class="box" x="360" y="40" width="214" height="436" rx="10"/>
       <text id="clock" class="mono" x="376" y="72"></text>
       <path class="flow" d="M372 86 L562 86"/>
       <text id="it1" class="small" x="376" y="112"></text>
@@ -135,7 +136,7 @@
       <text id="it3" class="small" x="376" y="160"></text>
 
       <text class="head" x="600" y="30">Wait state of worker 1</text>
-      <rect class="box" x="600" y="40" width="280" height="400" rx="10"/>
+      <rect class="box" x="600" y="40" width="280" height="436" rx="10"/>
       <text class="small" x="616" y="72">last look</text>
       <text id="lookedAt" class="mono" x="864" y="72" text-anchor="end"></text>
       <text class="small" x="616" y="100">claimable at</text>
@@ -148,13 +149,17 @@
       <text id="zero" class="mono" x="864" y="184" text-anchor="end"></text>
       <text class="small" x="616" y="212">after an empty claim</text>
       <text id="empty" class="mono" x="864" y="212" text-anchor="end"></text>
-      <path class="flow" d="M612 232 L868 232"/>
-      <text class="small" x="616" y="262">deadline</text>
-      <text id="kind" class="name" x="616" y="292"></text>
-      <text id="at" class="mono" x="616" y="318"></text>
-      <path class="flow" d="M612 344 L868 344"/>
-      <text class="small" x="616" y="374">transition</text>
-      <text id="transition" class="mono" x="616" y="400"></text>
+      <text class="small" x="616" y="240">report at</text>
+      <text id="reportAt" class="mono" x="864" y="240" text-anchor="end"></text>
+      <text class="small" x="616" y="268">after an empty take</text>
+      <text id="emptyTake" class="mono" x="864" y="268" text-anchor="end"></text>
+      <path class="flow" d="M612 288 L868 288"/>
+      <text class="small" x="616" y="318">deadline</text>
+      <text id="kind" class="name" x="616" y="348"></text>
+      <text id="at" class="mono" x="616" y="374"></text>
+      <path class="flow" d="M612 400 L868 400"/>
+      <text class="small" x="616" y="430">transition</text>
+      <text id="transition" class="mono" x="616" y="456"></text>
 
       <g id="mapp" class="msg" opacity="0"><circle r="8"/><text id="mappt" x="-14" y="-10" text-anchor="end"></text></g>
       <g id="mw1" class="msg" opacity="0"><circle r="8"/><text id="mw1t" x="-14" y="-10" text-anchor="end"></text></g>
@@ -184,6 +189,7 @@
       <li><b>The look under a backlog.</b> A backlog keeps every claim of worker 1 filling its lane and finding more, so each freed lane claims at once, and no look comes. At 10:07:15 its last look, at 10:06:15, is an idle bound old (<code>IsLookIdleBoundOld</code>), so the claim that fills its lane hands on as in step 6 and is followed by a look. That look finds the backlog still due, which worker 1 hands on again at once (<code>HandOnReached</code>), and an item that expires at 10:07:30, for which a timer waits (<i>Expired</i>). Held by <code>WaitStateTests.A_claim_that_filled_the_lanes_is_followed_by_a_look_once_the_last_look_is_an_idle_bound_old</code>, <code>WaitDeadlineTests.Without_a_free_lane_a_reached_claimable_time_is_handed_on_at_once</code> and <code>RetentionConformance.A_worker_whose_claims_keep_its_lanes_full_deletes_an_expired_item_at_most_an_idle_bound_late</code>.</li>
       <li><b>A full batch of deletes.</b> At 10:07:30 worker 1 deletes a batch of expired items, 1,000, its batch size, and looks. The look finds more expired items, so the next batch follows at once (<code>Deleted</code> after a full batch), after a hand-on of the backlog that the look finds too (<code>HandOnReached</code>). Held by <code>WaitStateTests.After_a_full_batch_the_next_delete_comes_at_the_expiry_its_look_found</code>, <code>WaitDeadlineTests.Without_a_free_lane_the_hand_on_wins_a_tie_with_the_expiry</code>, <code>RetentionConformance.A_worker_deletes_an_expired_item_at_its_expiry_without_a_signal</code> and <code>RetentionConformance.An_item_that_falls_due_during_a_busy_workers_delete_pass_after_a_look_that_found_nothing_claimable_is_handed_on</code>.</li>
       <li><b>A batch that took fewer.</b> The next batch deletes 200, fewer than its size, and the look at 10:07:31 still finds an expired item: a transaction keeps it locked. So no delete comes before 10:08:31, an idle bound after that look (<code>Deleted</code> after a batch that took fewer), and a later look does not move that time. The backlog that the look finds is handed on again (<code>HandOnReached</code>). Held by <code>WaitStateTests.After_a_delete_that_took_fewer_than_its_batch_the_next_waits_an_idle_bound_from_the_look_that_followed_it</code>, <code>WaitDeadlineTests.Without_a_free_lane_a_reached_expiry_waits_until_the_instant_before_which_no_delete_is_due</code>, <code>RetentionConformance.A_delete_behind_a_reviving_enqueue_costs_no_statement_until_its_commit_and_wake</code> and <code>RetentionConformance.An_item_that_falls_due_during_a_busy_workers_delete_pass_after_a_look_that_found_nothing_claimable_is_handed_on</code>.</li>
+      <li><b>A report of a dead item.</b> At 10:09:00 the handler of <code>invoice-9</code> gives it up, and the give-up that worker 1 writes also writes the item's pending report, due at once (<code>ReportDue</code>). So the freed lane takes the report before it claims, and runs the handler's <code>HandleDeadAsync</code>, which throws. A report that failed is due again a lease after its take, at 10:09:30 (<code>ReportDue</code>), and the look after it finds the same: the deadline is 10:09:30 (<i>Report</i>), a deadline only while a lane is free. Then worker 1 takes the report again; the call succeeds, and the worker completes the report. A report that another worker's give-up or a crash left behind, the look finds, as it finds a claimable time (<code>Looked</code>), and a take spends only a report time it has reached (<code>ReportsTaken</code>). A take that finds nothing at once after a look that said a report was due, because a transaction locks the report, makes a reached report time count as none until the idle bound, as an empty claim does in step 7. Held by <code>WaitStateTests.A_due_report_makes_the_report_time_the_earlier_of_its_instant_and_the_one_the_look_found</code>, <code>WaitStateTests.A_take_spends_a_report_time_it_reached_and_no_later_one</code>, <code>WaitDeadlineTests.With_a_free_lane_the_worker_waits_until_a_report_time_that_is_its_idle_bound_away</code>, <code>WaitDeadlineTests.Without_a_free_lane_a_report_time_is_no_deadline</code>, <code>WaitDeadlineTests.After_an_empty_take_behind_a_look_that_said_zero_a_reached_report_time_counts_as_none</code>, <code>DeadReportsConformance.A_report_that_throws_is_taken_again_after_its_lease_until_a_call_succeeds_and_each_failure_raises_Failed_with_its_item</code> and <code>DeadReportsConformance.A_due_report_locked_by_an_open_transaction_costs_no_statement_until_the_idle_bound</code>.</li>
     </ol>
 
   </details>
@@ -198,66 +204,73 @@
     <li><b>A due item starts at its due time.</b> A worker with a free lane claims it then; a worker without one hands it on to a worker that waits. A later due time that no other worker knows of, such as that of a worker's own retry or defer, can wait for an idle bound once the claim of an earlier item fills that worker's lanes, a <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#limitations">limitation</a>.</li>
     <li><b>A dead holder costs at most an idle bound after its lease.</b> A look finds the ended lease at once, and the next look comes at the latest an idle bound after the last.</li>
     <li><b>Expired items are deleted in bounded batches,</b> at their expiry or at most an idle bound later, also by a worker whose lanes are busy.</li>
+    <li><b>A dead item is reported without polling.</b> A worker takes the report of its own give-up on the lane it freed, and a report that its look found at that time, or at most an idle bound later, once a lane is free; a report that failed is taken again once per lease.</li>
   </ul>
 </main>
 <script>
 (function () {
-  // STEPS: 11
+  // STEPS: 12
   var BUSY = "lane: ";
   var FREE = "lane: free";
 
   // One entry per item of the list "All steps as text", in the same order. st: the wait state after the step, as
-  // [last look, claimable at, expires at, no delete before, returned zero, after an empty claim]; dl: the deadline, as
+  // [last look, claimable at, expires at, no delete before, returned zero, after an empty claim, report at, after an
+  // empty take]; dl: the deadline, as
   // [kind, at]; sig: the signal of the step, "wake" from the application or "handon" from worker 1.
   var steps = [
     { now: "10:00:00", app: "", lane: FREE, waits: "waits for its signal until 10:01:00", sent: ["sent: a claim, which took nothing,", "and a look"],
       w2: "waits for its signal", items: ["no item"],
-      st: ["10:00:00", "", "", "", "no", "no"], dl: ["IdleBound", "10:01:00"], tr: "Looked", w1msg: "claim, look" },
+      st: ["10:00:00", "", "", "", "no", "no", "", "no"], dl: ["IdleBound", "10:01:00"], tr: "Looked", w1msg: "claim, look" },
     { now: "10:01:00", app: "", lane: FREE, waits: "waits for its signal until 10:02:00", sent: ["sent: one look", ""],
       w2: "waits for its signal", items: ["no item"],
-      st: ["10:01:00", "", "", "", "no", "no"], dl: ["IdleBound", "10:02:00"], tr: "Looked", w1msg: "look" },
+      st: ["10:01:00", "", "", "", "no", "no", "", "no"], dl: ["IdleBound", "10:02:00"], tr: "Looked", w1msg: "look" },
     { now: "10:01:10", app: "commits invoice-2, due in 30 s; wakes", lane: FREE, waits: "waits for its signal until 10:01:40",
       sent: ["sent: a claim, which took nothing,", "and a look"], w2: "waits for its signal", items: ["invoice-2 waits, due 10:01:40"],
-      st: ["10:01:10", "10:01:40", "", "", "no", "no"], dl: ["Claimable", "10:01:40"], tr: "Looked",
+      st: ["10:01:10", "10:01:40", "", "", "no", "no", "", "no"], dl: ["Claimable", "10:01:40"], tr: "Looked",
       appmsg: "commit", sig: "wake", w1msg: "claim, look" },
     { now: "10:01:20", app: "commits invoice-1, due at once; wakes", lane: BUSY + "invoice-1", waits: "a timer until 10:01:40",
       sent: ["sent: a claim, which took invoice-1", ""], w2: "waits for its signal",
       items: ["invoice-1 held by worker 1", "invoice-2 waits, due 10:01:40"],
-      st: ["10:01:10", "10:01:40", "", "", "no", "no"], dl: ["HandOn", "10:01:40"], tr: "Claimed",
+      st: ["10:01:10", "10:01:40", "", "", "no", "no", "", "no"], dl: ["HandOn", "10:01:40"], tr: "Claimed",
       appmsg: "commit", sig: "wake", w1msg: "claim" },
     { now: "10:01:40", app: "", lane: BUSY + "invoice-1", waits: "waits for its attempt's end",
       sent: ["sent: no statement; a signal", "for another worker"], w2: "woken: claimed invoice-2",
       items: ["invoice-1 held by worker 1", "invoice-2 held by worker 2"],
-      st: ["10:01:10", "", "", "", "no", "no"], dl: ["none", "while the lane is busy"], tr: "HandOnReached", sig: "handon" },
+      st: ["10:01:10", "", "", "", "no", "no", "", "no"], dl: ["none", "while the lane is busy"], tr: "HandOnReached", sig: "handon" },
     { now: "10:02:00", app: "commits three items; wakes once", lane: BUSY + "invoice-11", waits: "waits for its attempt's end",
       sent: ["sent: a claim, which found more,", "then a signal for another worker"], w2: "woken: claimed invoice-12",
       items: ["invoice-11 held by worker 1", "invoice-12 held by worker 2", "invoice-13 waits for a lane"],
-      st: ["10:01:45", "", "", "", "no", "no"], dl: ["none", "while the lane is busy"], tr: "none; the worker hands on",
+      st: ["10:01:45", "", "", "", "no", "no", "", "no"], dl: ["none", "while the lane is busy"], tr: "none; the worker hands on",
       appmsg: "commit", sig: "handon", w1msg: "claim" },
     { now: "10:05:00", app: "a transaction keeps invoice-3 locked", lane: FREE, waits: "waits for its signal until 10:06:00",
       sent: ["sent: a look, a claim that took nothing,", "and a look"], w2: "waits for its signal",
       items: ["invoice-3 due, locked by", "a transaction"],
-      st: ["10:05:00", "10:05:00", "", "", "yes", "yes"], dl: ["IdleBound", "10:06:00"], tr: "Looked, after an empty claim",
+      st: ["10:05:00", "10:05:00", "", "", "yes", "yes", "", "no"], dl: ["IdleBound", "10:06:00"], tr: "Looked, after an empty claim",
       w1msg: "look, claim, look" },
     { now: "10:06:10", app: "", lane: FREE, waits: "waits for its signal until 10:06:20",
       sent: ["sent: the retry of invoice-5", ""], w2: "waits for its signal",
       items: ["invoice-5 waits for its retry,", "due 10:06:20"],
-      st: ["10:06:00", "10:06:20", "", "", "no", "no"], dl: ["Claimable", "10:06:20"], tr: "DueAgain", w1msg: "retry" },
+      st: ["10:06:00", "10:06:20", "", "", "no", "no", "", "no"], dl: ["Claimable", "10:06:20"], tr: "DueAgain", w1msg: "retry" },
     { now: "10:07:15", app: "", lane: BUSY + "an item of the backlog", waits: "a timer until 10:07:30",
       sent: ["sent: a claim, which found more, a signal,", "a look, and a signal again"], w2: "busy with the backlog",
       items: ["a backlog of due items", "an item that expires at 10:07:30"],
-      st: ["10:07:15", "", "10:07:30", "", "yes", "no"], dl: ["Expired", "10:07:30"], tr: "Looked, HandOnReached",
+      st: ["10:07:15", "", "10:07:30", "", "yes", "no", "", "no"], dl: ["Expired", "10:07:30"], tr: "Looked, HandOnReached",
       sig: "handon", w1msg: "claim, look" },
     { now: "10:07:30", app: "", lane: BUSY + "an item of the backlog", waits: "a timer that is due at once",
       sent: ["sent: a delete, which took 1,000,", "and a look; a signal for the backlog"], w2: "busy with the backlog",
       items: ["1,000 expired items deleted", "more expired items"],
-      st: ["10:07:30", "", "10:07:30", "", "yes", "no"], dl: ["Expired", "10:07:30, at once"], tr: "Deleted (full), HandOnReached",
+      st: ["10:07:30", "", "10:07:30", "", "yes", "no", "", "no"], dl: ["Expired", "10:07:30, at once"], tr: "Deleted (full), HandOnReached",
       sig: "handon", w1msg: "delete, look" },
     { now: "10:07:31", app: "", lane: BUSY + "an item of the backlog", waits: "a timer until 10:08:31",
       sent: ["sent: a delete, which took 200,", "and a look; a signal for the backlog"], w2: "busy with the backlog",
       items: ["200 expired items deleted", "an expired item, locked by", "a transaction"],
-      st: ["10:07:31", "", "10:07:31", "10:08:31", "yes", "no"], dl: ["Expired", "10:08:31"], tr: "Deleted (fewer), HandOnReached",
-      sig: "handon", w1msg: "delete, look" }
+      st: ["10:07:31", "", "10:07:31", "10:08:31", "yes", "no", "", "no"], dl: ["Expired", "10:08:31"], tr: "Deleted (fewer), HandOnReached",
+      sig: "handon", w1msg: "delete, look" },
+    { now: "10:09:00", app: "", lane: FREE, waits: "waits for its signal until 10:09:30",
+      sent: ["sent: the give-up, a take, a look;", "a look after the report threw"], w2: "waits for its signal",
+      items: ["invoice-9 dead", "its report, due again 10:09:30"],
+      st: ["10:09:00", "", "", "", "no", "no", "10:09:30", "no"], dl: ["Report", "10:09:30"], tr: "ReportsTaken, ReportDue",
+      w1msg: "give-up, take, look" }
   ];
 
   var $ = function (id) { return document.getElementById(id); };
@@ -267,7 +280,7 @@
     wake: [[150, 108], [150, 142]],
     handon: [[150, 304], [150, 342]]
   };
-  var STATE = ["lookedAt", "claimableAt", "expiredAt", "deleteNotBefore", "zero", "empty"];
+  var STATE = ["lookedAt", "claimableAt", "expiredAt", "deleteNotBefore", "zero", "empty", "reportAt", "emptyTake"];
 
   function place(el, xy) { el.style.transform = "translate(" + xy[0] + "px," + xy[1] + "px)"; }
 

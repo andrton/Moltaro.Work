@@ -29,9 +29,10 @@ namespace Moltaro.Work;
 /// one whose scope is held included, and no held item whose lease has ended.
 /// </param>
 /// <remarks>
-/// The times are durations, not instants, so that no two clocks are compared: the worker adds the shorter of
-/// <paramref name="UntilClaimable"/> and <paramref name="UntilExpired"/>, bounded by its idle bound, to the now of its
-/// client's clock to find the deadline of its wait. <paramref name="Depth"/> and <paramref name="OldestDueAge"/> are
+/// The times are durations, not instants, so that no two clocks are compared: the worker adds the shortest of
+/// <paramref name="UntilClaimable"/>, <paramref name="UntilReport"/> and <paramref name="UntilExpired"/>, bounded by its
+/// idle bound, to the now of its client's clock to find the deadline of its wait; <paramref name="UntilReport"/> only
+/// while it has a free lane. <paramref name="Depth"/> and <paramref name="OldestDueAge"/> are
 /// what the gauges of <see cref="WorkMetrics"/> report.
 /// </remarks>
 public readonly record struct WorkNextDue(

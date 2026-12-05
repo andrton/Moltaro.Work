@@ -368,7 +368,7 @@ public sealed class SqlServerWorkStore : IWorkStore
                 return new WorkNextDue(
                     UntilClaimable: DurationOf(reader, 0),
                     UntilExpired: DurationOf(reader, 1),
-                    UntilReport: null,
+                    UntilReport: DurationOf(reader, 4),
                     Depth: reader.GetInt64(2),
                     OldestDueAge: DurationOf(reader, 3));
             },
@@ -401,13 +401,50 @@ public sealed class SqlServerWorkStore : IWorkStore
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        throw new NotSupportedException("The report of dead items is not implemented yet.");
+        return InOwnTransactionAsync<IReadOnlyList<WorkDeadReport>>(
+            async (connection, transaction) =>
+            {
+                await using var take = new SqlCommand(TakeReportsSql, connection, transaction);
+                take.Parameters.Add(QueueParameter(queue));
+                take.Parameters.Add(new SqlParameter("@count", SqlDbType.Int) { Value = count });
+                take.Parameters.AddRange(DurationParameters("lease", lease));
+
+                await using SqlDataReader reader = await take.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                var reports = new List<WorkDeadReport>(count);
+
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    var item = new WorkItem(
+                        queue,
+                        id: reader.GetInt64(0),
+                        key: reader.IsDBNull(1) ? null : reader.GetString(1),
+                        scope: reader.IsDBNull(2) ? null : reader.GetString(2),
+                        payload: reader.IsDBNull(3) ? null : reader.GetString(3),
+                        attempt: reader.GetInt32(4));
+
+                    reports.Add(new WorkDeadReport(item, reason: reader.GetString(5), fence: reader.GetInt64(6)));
+                }
+
+                return reports;
+            },
+            commitWithoutToken: false,
+            cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<bool> CompleteReportAsync(WorkDeadReport report, CancellationToken cancellationToken)
     {
-        throw new NotSupportedException("The report of dead items is not implemented yet.");
+        return InOwnTransactionAsync(
+            async (connection, transaction) =>
+            {
+                await using var complete = new SqlCommand(CompleteReportSql, connection, transaction);
+                complete.Parameters.Add(new SqlParameter("@item_id", SqlDbType.BigInt) { Value = report.Item.Id });
+                complete.Parameters.Add(new SqlParameter("@fence", SqlDbType.BigInt) { Value = report.Fence });
+
+                return (int)(await complete.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))! == 1;
+            },
+            commitWithoutToken: false,
+            cancellationToken);
     }
 
     // The error that the insert of a key raises where a unique index holds that key: of the index of the active keys,
@@ -872,6 +909,13 @@ public sealed class SqlServerWorkStore : IWorkStore
     // its key in every state. A coalescing item with a mark is revived at once instead, as an enqueue of a dead item
     // would revive it: waiting at the mark's due time, with its attempts at zero and the reason kept. A log or
     // run item never has a mark. Every expression reads the row as it was before this update.
+    //
+    // An item that became dead, one without a mark, gets its pending report in the same batch, due at the batch's now,
+    // with the claim's fence, which the update keeps: the update of the stale report of an earlier death, else an
+    // insert; a revived item gets none. Both come after the item's row was locked, the lock order of docs/storage.md.
+    // The update waits for a take that has locked the stale report, which reads the item as held and deletes the
+    // report; the update then finds no row, and the insert, whose plain read sees the take's commit, adds the report.
+    // No other transaction adds a report of the item, because a give-up of the item holds its row.
     private static readonly string GiveUpSql = EndingHold(
         """
         UPDATE moltaro_work_item
@@ -883,6 +927,20 @@ public sealed class SqlServerWorkStore : IWorkStore
             attempts = CASE WHEN again_due_at IS NULL THEN attempts ELSE 0 END,
             finished_at = CASE WHEN again_due_at IS NULL THEN @now END,
             reason = @reason
+        """,
+        """
+        UPDATE report
+        SET fence = @fence,
+            due_at = @now
+        FROM @written AS written
+        JOIN moltaro_work_report AS report WITH (FORCESEEK) ON report.item_id = written.id
+        WHERE written.again_due_at IS NULL;
+
+        INSERT INTO moltaro_work_report (item_id, queue, fence, due_at)
+        SELECT written.id, written.queue, @fence, @now
+        FROM @written AS written
+        WHERE written.again_due_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM moltaro_work_report AS report WHERE report.item_id = written.id);
         """);
 
     // A released item is waiting after the delay, zero for a stop and the handler's for a defer, with the attempt of
@@ -975,6 +1033,77 @@ public sealed class SqlServerWorkStore : IWorkStore
         SELECT @@ROWCOUNT;
         """;
 
+    // The take of a queue's due reports (rule 13), in one batch, by the lock order of docs/storage.md. The first statement
+    // reads the due reports in the order of due_at and item_id through the index on queue and due_at, as a plain read on
+    // the statement's snapshot, and locks each through the primary key WITH (UPDLOCK, READPAST), as a claim locks its
+    // items: a report that another transaction locks, a give-up that replaces it, another take or a completion, is
+    // skipped, and a report that changed and committed after the snapshot is judged by its due_at as it is then. It
+    // locks no item. The second statement reads anew, on a snapshot of its own taken after the reports were locked, each
+    // locked report's item as the latest commit left it: a report whose item is dead with its fence is live, and its due
+    // time moves to the batch's now plus the lease; every other locked report is stale, its item requeued, revived,
+    // claimed again or deleted, and is deleted. The live reports come back as their items were last claimed, with the
+    // items' reasons. The table keeps SQL Server's lock escalation, unlike the item table: a statement of a take locks at
+    // most 1,000 reports, at most three locks each, the row and an old and a new entry of the index on queue and due_at,
+    // below the 5,000 locks of one statement at which SQL Server escalates; a give-up and a completion lock one report.
+    private static readonly string TakeReportsSql =
+        $"""
+        SET NOCOUNT ON;
+        {Now}
+        DECLARE @locked TABLE (item_id bigint PRIMARY KEY, fence bigint NOT NULL, due_at datetime2(6) NOT NULL);
+        DECLARE @live TABLE (
+            item_id bigint PRIMARY KEY,
+            fence bigint NOT NULL,
+            due_at datetime2(6) NOT NULL,
+            item_key nvarchar(200) NULL,
+            scope nvarchar(200) NULL,
+            payload nvarchar(max) NULL,
+            attempts int NOT NULL,
+            reason nvarchar(4000) NOT NULL);
+
+        INSERT INTO @locked (item_id, fence, due_at)
+        SELECT TOP (@count) locked.item_id, locked.fence, locked.due_at
+        FROM moltaro_work_report AS due WITH (INDEX (moltaro_work_report_due))
+        CROSS APPLY (
+            SELECT report.item_id, report.fence, report.due_at
+            FROM moltaro_work_report AS report WITH (UPDLOCK, READPAST, FORCESEEK)
+            WHERE report.item_id = due.item_id AND report.due_at <= @now
+        ) AS locked
+        WHERE due.queue = @queue AND due.due_at <= @now
+        ORDER BY due.due_at, due.item_id;
+
+        INSERT INTO @live (item_id, fence, due_at, item_key, scope, payload, attempts, reason)
+        SELECT locked.item_id, locked.fence, locked.due_at, item.item_key, item.scope, item.payload, item.attempts, item.reason
+        FROM @locked AS locked
+        JOIN moltaro_work_item AS item WITH (FORCESEEK) ON item.id = locked.item_id
+        WHERE item.state = 4 AND item.fence = locked.fence;
+
+        DELETE report
+        FROM @locked AS locked
+        JOIN moltaro_work_report AS report WITH (FORCESEEK) ON report.item_id = locked.item_id
+        WHERE NOT EXISTS (SELECT 1 FROM @live AS live WHERE live.item_id = locked.item_id);
+
+        UPDATE report
+        SET due_at = DATEADD(microsecond, @lease_microseconds, DATEADD(second, @lease_seconds, @now))
+        FROM @live AS live
+        JOIN moltaro_work_report AS report WITH (FORCESEEK) ON report.item_id = live.item_id;
+
+        SELECT item_id, item_key, scope, payload, attempts, reason, fence
+        FROM @live
+        ORDER BY due_at, item_id;
+        """;
+
+    // The completion of a report: the row is deleted while it has the report's fence, in one statement that locks the
+    // report alone. It returns the count of rows it deleted.
+    private const string CompleteReportSql =
+        """
+        SET NOCOUNT ON;
+
+        DELETE FROM moltaro_work_report
+        WHERE item_id = @item_id AND fence = @fence;
+
+        SELECT @@ROWCOUNT;
+        """;
+
     // The next due times of a queue, in one batch, as durations in microseconds from the database's now; negative once
     // the time has passed, and NULL where there is none. An item is claimable at once while a held item's lease has
     // ended, and otherwise when the earliest waiting item without a scope, or of a scope that has no row, is due: a
@@ -990,7 +1119,9 @@ public sealed class SqlServerWorkStore : IWorkStore
     // index, so that no statistics taken before a backlog make it read the whole range: the look after every batch of a
     // delete pass reads it while the range is largest. For the gauges, the batch counts the queue's waiting items
     // through the waiting index, whose time grows with them, and reads the earliest due one from its first entry; the
-    // age is NULL when no waiting item is due. Each statement reads its own snapshot, a moment apart.
+    // age is NULL when no waiting item is due. The next report is the earliest due_at of the queue's pending reports,
+    // read from the first entry of its range of the index on queue and due_at, a stale report included. Each statement
+    // reads its own snapshot, a moment apart.
     private static readonly string NextDueSql =
         $"""
         SET NOCOUNT ON;
@@ -1040,7 +1171,16 @@ public sealed class SqlServerWorkStore : IWorkStore
                 FROM moltaro_work_item
                 WHERE queue = @queue AND state = 1 AND due_at <= @now
                 ORDER BY due_at
-            );
+            ),
+            DATEDIFF_BIG(
+                microsecond,
+                @now,
+                (
+                    SELECT TOP (1) due_at
+                    FROM moltaro_work_report
+                    WHERE queue = @queue
+                    ORDER BY due_at
+                ));
         """;
 
     // The schema's version, NULL where the schema is missing: no table moltaro_work_schema in the connection's default
@@ -1384,20 +1524,22 @@ public sealed class SqlServerWorkStore : IWorkStore
 
     // Makes a fenced write that ends a hold, the head of an UPDATE or a DELETE of the row of the item held with the
     // claim's fence, into the one batch that also ends the hold of the item's scope: OUTPUT INTO carries the item that
-    // the write changed to the delete of its scope row, which comes after the write locked and changed the item's row.
-    // The batch locks the entry of the item's key first.
-    private static string EndingHold(string write)
+    // the write changed, with the mark it had, to the delete of its scope row, which comes after the write locked and
+    // changed the item's row. also holds further statements that read @written before that delete: the give-up's
+    // report. The batch locks the entry of the item's key first.
+    private static string EndingHold(string write, string also = "")
     {
         return $"""
             SET NOCOUNT ON;
             {Now}
-            {HeldTable("@written", "")}
+            {HeldTable("@written", ", again_due_at datetime2(6) NULL")}
             {LockKeyEntry}
 
             {write}
-            OUTPUT deleted.id, deleted.queue, deleted.scope INTO @written
+            OUTPUT deleted.id, deleted.queue, deleted.scope, deleted.again_due_at INTO @written
             WHERE id = @id AND state = 2 AND fence = @fence;
 
+            {also}
             {FreeScope("@written")}
             """;
     }

@@ -57,13 +57,17 @@ internal readonly record struct WaitState(
     // report counts before the idle bound.
     public WaitState ReportDue(DateTimeOffset at)
     {
-        throw new NotSupportedException("The report of dead items is not implemented yet.");
+        return this with
+        {
+            ReportAt = ReportAt <= at ? ReportAt : at,
+            AfterEmptyTake = false,
+        };
     }
 
     // A take sent at sentAt took what was due then, so it spends a ReportAt it reached and no later one.
     public WaitState ReportsTaken(DateTimeOffset sentAt)
     {
-        throw new NotSupportedException("The report of dead items is not implemented yet.");
+        return ReportAt <= sentAt ? this with { ReportAt = null } : this;
     }
 
     // A delete, once the look that follows it was taken: after one that took fewer than its batch, none included, no
@@ -104,13 +108,15 @@ internal readonly record struct WaitState(
     }
 
     // The deadline of the wait. A delete is due at ExpiredAt, or at DeleteNotBefore when that is later. With a free lane:
-    // the earlier of Claimable at ClaimableAt and Expired at that instant, Claimable at a tie, when the Claimable is at
-    // most idleBound after LookedAt and the Expired less, else IdleBound at LookedAt plus idleBound. Without one: the
-    // earlier of HandOn at ClaimableAt and Expired at that instant, HandOn at a tie, or null. A ClaimableAt that
-    // the look found reached counts as none with a free lane when AfterEmptyClaim.
+    // the earliest of Claimable at ClaimableAt, Report at ReportAt and Expired at that instant, in that order at a tie,
+    // when the Claimable or the Report is at most idleBound after LookedAt and the Expired less, else IdleBound at
+    // LookedAt plus idleBound. Without one: the earlier of HandOn at ClaimableAt and Expired at that instant, HandOn at
+    // a tie, or null; a report needs a lane, so ReportAt counts for nothing. A ClaimableAt that the look found reached
+    // counts as none with a free lane when AfterEmptyClaim, and so does a reached ReportAt when AfterEmptyTake.
     public WaitDeadline? GetDeadline(TimeSpan idleBound, bool laneFree)
     {
         DateTimeOffset? claimableAt = ClaimableAt;
+        DateTimeOffset? reportAt = ReportAt;
         DateTimeOffset? expiredAt = ExpiredAt;
 
         // After a delete that took fewer than its batch the expired items left are locked, by a requeue or an enqueue
@@ -134,13 +140,25 @@ internal readonly record struct WaitState(
             claimableAt = null;
         }
 
-        // The look at the idle bound goes before a delete at the same instant, so that the claim at once after it is
-        // still told apart for idle_claims.
+        // The reached report is one a transaction locks, and no wake comes at its end; the idle bound covers it.
+        if (AfterEmptyTake && reportAt <= LookedAt)
+        {
+            reportAt = null;
+        }
+
+        // An item that is due goes before a report of the same instant, and a report before a batch of deletes. The
+        // look at the idle bound goes before a delete at the same instant, so that the claim at once after it is still
+        // told apart for idle_claims.
         WaitDeadline? next = Earlier(claimableAt, WaitDeadlineEnum.Claimable, expiredAt);
 
-        if (next is { Kind: WaitDeadlineEnum.Claimable } claimable && claimable.At - LookedAt <= idleBound)
+        if (reportAt is { } report && IsReportFirst(report, next))
         {
-            return claimable;
+            next = new WaitDeadline(report, WaitDeadlineEnum.Report);
+        }
+
+        if (next is { Kind: WaitDeadlineEnum.Claimable or WaitDeadlineEnum.Report } taking && taking.At - LookedAt <= idleBound)
+        {
+            return taking;
         }
 
         if (next is { Kind: WaitDeadlineEnum.Expired } expired && expired.At - LookedAt < idleBound)
@@ -149,6 +167,18 @@ internal readonly record struct WaitState(
         }
 
         return new WaitDeadline(LookedAt + idleBound, WaitDeadlineEnum.IdleBound);
+    }
+
+    // Whether a report at reportAt comes before next: when there is none, when it is earlier, or at the instant of a
+    // batch of deletes; a claim of the same instant goes first.
+    private static bool IsReportFirst(DateTimeOffset reportAt, WaitDeadline? next)
+    {
+        if (next is not { } other)
+        {
+            return true;
+        }
+
+        return reportAt < other.At || (reportAt == other.At && other.Kind == WaitDeadlineEnum.Expired);
     }
 
     // The earlier of claimableAt, as kind, and Expired at expiredAt; claimableAt at a tie, so that a claim that is due

@@ -32,7 +32,7 @@ public abstract class DeadReportsConformance
     // Rule 6: the holder of the last attempt died, so the next claim is beyond the attempt limit, and the worker gives
     // the item up without its handler. Its report comes once: once the worker has stopped, nothing more came, and no
     // report is pending.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_item_dead_at_a_claim_beyond_the_attempt_limit_is_reported_once_as_last_claimed_with_the_reason_of_that_claim()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -72,7 +72,7 @@ public abstract class DeadReportsConformance
 
     // A queue of one attempt: the handler gives invoice-1 up with its reason, and invoice-2 fails at its only attempt,
     // whose reason is the text of the exception.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_give_up_by_the_handler_and_a_failure_at_the_attempt_limit_are_reported_with_their_reasons()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -115,7 +115,7 @@ public abstract class DeadReportsConformance
 
     // The report fails twice and then succeeds. Each failure raises Failed with the item, and the report is taken again
     // at the end of its lease from its take, which both clocks reach.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_report_that_throws_is_taken_again_after_its_lease_until_a_call_succeeds_and_each_failure_raises_Failed_with_its_item()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -170,7 +170,7 @@ public abstract class DeadReportsConformance
 
     // The crash cases: the give-up of invoice-7 committed with no worker to report it, and the report of invoice-8 was
     // taken by a worker that died during its call, whose lease the database's clock then passed.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_dead_item_whose_report_no_worker_completed_is_reported_by_the_next_worker()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -204,7 +204,7 @@ public abstract class DeadReportsConformance
         Assert.Equal(0, await CountReportsAsync(neverTaken.ItemId, cancellationToken));
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_taken_report_is_not_returned_again_before_its_lease_ends_and_is_after_it()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -230,7 +230,7 @@ public abstract class DeadReportsConformance
     }
 
     // Each taker has a store of its own, as the workers of several processes do, and takes until it finds nothing.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Many_takers_at_once_never_return_one_report_twice_within_its_lease()
     {
         const int batch = 40;
@@ -257,7 +257,7 @@ public abstract class DeadReportsConformance
     }
 
     // An enqueue while the item was held marked it to run again; its give-up revives it, so it is not dead.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_coalescing_item_revived_at_its_give_up_gets_no_report()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -278,7 +278,7 @@ public abstract class DeadReportsConformance
     // The report of the first death was taken before the requeue, and its lease then ended; the next take finds the
     // item waiting, not dead with the report's fence, and drops the report. The item dies again with the fence of its
     // new claim: the completion of the first report is refused, and the new report stays until its own completion.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_requeued_items_report_is_dropped_by_the_next_take_and_its_next_death_is_reported_with_the_fence_of_its_claim()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -316,7 +316,7 @@ public abstract class DeadReportsConformance
     // take does with a stale report: it locks the report, whose item a requeue made waiting and a new claim holds, and
     // then deletes it. The give-up of the new claim locks the item and waits for that report; once the transaction
     // commits, the give-up adds the new report.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_give_up_that_waits_for_a_take_dropping_the_stale_report_of_its_item_leaves_the_new_report_pending()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -349,7 +349,7 @@ public abstract class DeadReportsConformance
     }
 
     // Retention deletes the dead item and writes nothing else; the next take finds no dead item with the report's fence.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_report_whose_dead_item_retention_deleted_is_dropped_by_the_next_take()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -366,7 +366,7 @@ public abstract class DeadReportsConformance
     }
 
     // The time is a duration from the database's now, as the time until the next claimable item is.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_time_until_the_next_report_is_zero_once_one_is_due_the_rest_of_its_lease_once_taken_and_null_when_none_is_pending()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -392,7 +392,7 @@ public abstract class DeadReportsConformance
     // nothing at once after a look that said zero, and a second look that says zero, the worker waits for its signal or
     // its idle bound, with no timer that would wake it sooner, so it sends no statement. At the idle bound it looks
     // and takes the report, which the transaction no longer locks: the look and the take are all it sent since.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_due_report_locked_by_an_open_transaction_costs_no_statement_until_the_idle_bound()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -436,7 +436,7 @@ public abstract class DeadReportsConformance
     // whose reports become stale, takes again, which drops them, and completes the reports it took: each give-up and
     // each completion is one statement, as the rule "Statements" of docs/storage.md fixes it, and each take one round
     // trip.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_give_up_and_a_completion_each_cost_one_statement_per_item_and_a_take_one_round_trip()
     {
         const int batch = 10;
@@ -489,7 +489,7 @@ public abstract class DeadReportsConformance
 
     // Rule 3: the idle worker of a queue whose dead item was reported sends what the idle worker of an empty queue
     // sends: until it waits, the same statements; then none before its idle bound, and one look at it.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_idle_worker_of_a_queue_whose_dead_items_were_reported_sends_what_one_of_an_empty_queue_sends()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -539,7 +539,7 @@ public abstract class DeadReportsConformance
 
     // A scoped queue: the next item of a dead item's scope is claimed while that dead item's report is taken and
     // pending.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_taken_report_holds_no_scope()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -561,7 +561,7 @@ public abstract class DeadReportsConformance
     // Two lanes: the worker's first claim takes the one claimable item, whose handler runs until the case releases it,
     // and the take after its look asks for the one lane left: of the two due reports it takes one, whose call runs
     // until the case releases it. The other report is still due, so a take of the case returns it.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_report_takes_a_lane_so_that_a_worker_takes_no_more_reports_than_it_has_free_lanes()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -608,7 +608,7 @@ public abstract class DeadReportsConformance
     // One lane and two due reports: the worker takes one, whose call ends at its token's cancellation once the case lets
     // it. The stop cancels it, and the lane it frees during the stop takes nothing. Once the run has ended, the other
     // report is due and untaken, and the cancelled one is pending, due again at the end of its lease.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_running_report_is_cancelled_at_the_stop_and_stays_pending_and_no_report_is_taken_after_the_stop_began()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();

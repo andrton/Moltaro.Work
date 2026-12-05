@@ -1,6 +1,5 @@
 using System.Collections.Concurrent;
 using Moltaro.Signals;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Tests.Workers;
@@ -23,7 +22,7 @@ public sealed class DeadReportTests
 
     // One lane: the claim of item 7 reports more claimable work, so the lane that its give-up frees would claim item 8;
     // the report of item 7, due at that give-up, goes first.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_due_report_goes_before_a_claim_on_the_lane_that_its_give_up_freed()
     {
         using CancellationTokenSource deadline = StartDeadline();
@@ -67,7 +66,7 @@ public sealed class DeadReportTests
     }
 
     // The report was pending before the worker started, so its take is sent while the clock still shows the start.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_reports_token_is_cancelled_at_the_end_of_its_lease_from_its_take()
     {
         using CancellationTokenSource deadline = StartDeadline();
@@ -108,7 +107,7 @@ public sealed class DeadReportTests
     // One lane: after the give-up of item 7 its report takes the lane and fails. The worker raises Failed with the item
     // and claims item 8 at once on the lane that the report freed, while the clock stays where it was: no failure delay
     // holds the claim back.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_report_that_threw_raises_Failed_with_its_item_and_delays_no_pass()
     {
         using CancellationTokenSource deadline = StartDeadline();
@@ -152,7 +151,7 @@ public sealed class DeadReportTests
     // One lane and two pending reports: the worker takes one, whose call stops when its token is cancelled. The stop
     // cancels it; the call then fails, which raises nothing, and the report stays pending. The lane it freed takes
     // nothing, because no take comes after the stop began.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_report_that_the_stop_cancelled_raises_no_Failed_stays_pending_and_no_report_is_taken_after_the_stop_began()
     {
         using CancellationTokenSource deadline = StartDeadline();
@@ -188,7 +187,7 @@ public sealed class DeadReportTests
     // The give-up of item 7 committed, with its report, and then failed, as when the connection broke before the
     // result came back. The worker raises Failed without an item, and its look after the failure delay finds the report
     // due and takes it.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_give_up_whose_result_was_lost_leaves_its_report_to_be_taken_after_the_failure_delay()
     {
         using CancellationTokenSource deadline = StartDeadline();
@@ -232,7 +231,7 @@ public sealed class DeadReportTests
     // The call succeeds, and the completion of the report fails and writes nothing. The worker raises Failed without an
     // item, as for a write that failed, and the report, leased at its take, is taken again at the end of that lease and
     // called again; that completion succeeds.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_completion_of_a_report_that_failed_leaves_the_report_to_be_taken_again_after_its_lease()
     {
         using CancellationTokenSource deadline = StartDeadline();

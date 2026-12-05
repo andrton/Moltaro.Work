@@ -17,8 +17,8 @@ TCP whose host runs in one of your processes.
 
 ## Status
 
-Version 0.1.1; the [changelog](CHANGELOG.md) says what changed in each version. Defer and
-schema version 2, below, are on `main` and come with the next version. Versions stay 0.x until
+Version 0.1.1; the [changelog](CHANGELOG.md) says what changed in each version. Defer, schema
+version 2 and the report of dead items, below, are on `main` and come with the next version. Versions stay 0.x until
 a first production adopter runs on the library, so the API may still change.
 
 It runs on .NET 10 with one of three databases:
@@ -37,6 +37,8 @@ database an application can:
 - run workers, in a .NET generic host or without one, each with several handlers at once;
 - have failed items retried with a backoff, given up as dead items with their reason, and
   requeue a dead item;
+- have every dead item reported to its handler, at least once, also one that died without its
+  handler after its worker crashed;
 - defer an item that cannot run yet without spending an attempt; the metric
   `moltaro.work.deferrals` counts each deferral;
 - run at most one item of a scope, such as a customer, at a time;
@@ -271,6 +273,7 @@ order. `dotnet run --project Moltaro.Work.Samples`, from `src`, runs them all on
 | [`10-Recurring`](src/Moltaro.Work.Samples/10-Recurring) | Recurring work: a coalescing handler that enqueues its own key with a delay |
 | [`11-Metrics`](src/Moltaro.Work.Samples/11-Metrics) | The metrics of a worker, collected with OpenTelemetry |
 | [`12-Defer`](src/Moltaro.Work.Samples/12-Defer) | A build deferred while an apply of the same application runs, completed at its first attempt |
+| [`13-DeadItems`](src/Moltaro.Work.Samples/13-DeadItems) | A run record in the application's table that the report of a dead export makes failed, for an export given up by its handler and one that failed until its attempt limit |
 
 ## Performance
 
@@ -339,9 +342,9 @@ from `src`, with the variables of [Building](#building).
 - A schema is brought up, never down: a process of 0.1 that applies the schema or runs workers,
   started on schema version 2, does not keep running, so a rollback past the upgrade goes to 0.2
   or later. On MySQL, a call of 0.1 beside the upgrade, or an upgrade stopped halfway, may let 0.1
-  start on version 2 until the next `ApplySchemaAsync` of 0.2, which is harmless, as version 2
-  only adds a table. See
-  [Upgrading from 0.1](docs/guide.md#upgrading-from-01).
+  start on version 2 until the next `ApplySchemaAsync` of 0.2: it runs, as version 2 only adds a
+  table, but the items its workers give up are never reported, as are those of a worker of 0.1
+  that already ran during the upgrade. See [Upgrading from 0.1](docs/guide.md#upgrading-from-01).
 
 The [guide](docs/guide.md#limitations) lists every limitation, each with where it is
 explained. How the library differs from other tools is in

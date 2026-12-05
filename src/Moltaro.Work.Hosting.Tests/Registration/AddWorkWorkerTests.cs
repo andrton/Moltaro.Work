@@ -4,7 +4,6 @@ using Microsoft.Extensions.Logging;
 using Moltaro.Signals;
 using Moltaro.Signals.Hosting;
 using Moltaro.Work.Hosting.Tests.Doubles;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Hosting.Tests.Registration;
@@ -67,7 +66,7 @@ public sealed class AddWorkWorkerTests
 
     // The handler gives the item up, and the report of the dead item reaches the same handler type, resolved in a scope
     // of its own.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_handler_gets_the_report_of_a_dead_item_in_a_scope_of_its_own()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -236,7 +235,7 @@ public sealed class AddWorkWorkerTests
 
     // The item's report fails after its give-up: the first warning of the worker is that of the report, the dead item
     // being an error.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_report_whose_handler_threw_is_logged_as_a_warning_FailedReport_with_its_queue_item_and_exception()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

@@ -60,8 +60,8 @@ public interface IWorkHandler
     /// <param name="reason">The reason the item was given up with, as the item keeps it.</param>
     /// <param name="cancellationToken">
     /// Cancelled when the worker's stop begins, and when the report's lease, <see cref="WorkWorkerOptions.LeaseDuration"/>
-    /// from its take, ends: a call longer than the lease never completes, and one that ignores its token may run beside
-    /// the next taker's call for the same item.
+    /// from its take, ends: a call that stops at its token and runs longer than the lease never completes, and one that
+    /// ignores its token may run beside the next taker's call for the same item.
     /// </param>
     /// <returns>A task that completes when the report is done.</returns>
     /// <remarks>
@@ -70,6 +70,12 @@ public interface IWorkHandler
     /// crash of the worker. It is written to be idempotent, like <see cref="HandleAsync"/>. It may come after a requeue
     /// that came meanwhile. It never comes for a coalescing item that its give-up revived, and does not come once the
     /// item was requeued or revived before its report, or deleted by retention.
+    /// </para>
+    /// <para>
+    /// A call that completes successfully is followed by the completion of the report, also one that completes after
+    /// the report's lease or after the worker's stop began. The completion deletes the report while it has the fence of
+    /// the death it reports, and is refused, writing nothing, when another taker has completed the report already or a
+    /// later death of the item replaced it.
     /// </para>
     /// <para>
     /// It runs on a lane of the worker, beside attempts, and may run on several threads at once. An exception or a

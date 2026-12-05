@@ -14,7 +14,7 @@ from Stage 2 of Epic 1 on, by the owner's decision of 29 November 2026: the arch
 review runs once per stage, not after every sprint. A third is new here, by the owner's
 decision of 5 December 2026: a technical writer reviews the documentation that a reader
 meets, beside the independent reviewer; see [Review](#review). The accepted
-decisions of this project are the decisions D1–D16 of the [concept](../concept.md). A decision that needs more than a row of its table gets a
+decisions of this project are the decisions D1–D17 of the [concept](../concept.md). A decision that needs more than a row of its table gets a
 record of its own in `docs/decisions`, created when the first such decision is.
 
 ## Three tracks

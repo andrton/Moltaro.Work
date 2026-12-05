@@ -15,7 +15,7 @@ The documents of Moltaro.Work, in the order to read them:
 7. [Storage](storage.md): the provider contract, what the schemas of PostgreSQL, SQL Server
    and MySQL mean, and what each database needs.
 8. [The concept](concept.md): where the library comes from, its shapes and rules, providers,
-   decisions D1–D16, non-goals and quality bar. It is the authority for what the library
+   decisions D1–D17, non-goals and quality bar. It is the authority for what the library
    guarantees.
 
 Each explanation is also a self-contained HTML page, which GitHub Pages serves and which opens

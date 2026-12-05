@@ -1,5 +1,4 @@
 using Moltaro.Work.Policy;
-using Moltaro.Work.TestSupport;
 
 namespace Moltaro.Work.Tests.Policy;
 
@@ -154,7 +153,7 @@ public sealed class WaitStateTests
 
     // After a give-up of this worker the report is due at its now, and after a report that failed at the end of its
     // lease, also when the freed lane takes without a look: the time moves the report time earlier, never later.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void A_due_report_makes_the_report_time_the_earlier_of_its_instant_and_the_one_the_look_found()
     {
         DateTimeOffset dueAt = Now + TimeSpan.FromSeconds(10);
@@ -168,7 +167,7 @@ public sealed class WaitStateTests
     }
 
     // The report that a give-up of this worker made is not the one a transaction locks, so it is taken at once.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void After_an_empty_take_a_due_report_counts_again_before_the_idle_bound()
     {
         WaitState afterEmptyTake = LookAt(Now, untilClaimable: null, untilReport: TimeSpan.Zero, afterEmptyTake: true);
@@ -182,7 +181,7 @@ public sealed class WaitStateTests
 
     // The take took what was due when it was sent, so a free lane waits for the idle bound, not for that time; a later
     // time is still waited for.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void A_take_spends_a_report_time_it_reached_and_no_later_one()
     {
         WaitDeadline? reached = LookAt(Now, untilClaimable: null, untilReport: TimeSpan.Zero)

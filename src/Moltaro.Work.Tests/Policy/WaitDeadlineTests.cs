@@ -199,7 +199,7 @@ public sealed class WaitDeadlineTests
     }
 
     // Rule 13: a report of a dead item that may be taken within the idle bound is waited for, as a claimable time is.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void With_a_free_lane_the_worker_waits_until_a_report_time_that_is_its_idle_bound_away()
     {
         DateTimeOffset reportAt = Now + IdleBound;
@@ -221,7 +221,7 @@ public sealed class WaitDeadlineTests
 
     // A look that said zero for a report, or a give-up of this worker: the deadline has come, so the worker takes at
     // once.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void With_a_free_lane_a_reached_report_time_is_a_deadline_that_has_come()
     {
         WaitDeadline? deadline = new WaitState(Now, ReportAt: Now).GetDeadline(IdleBound, laneFree: true);
@@ -229,7 +229,7 @@ public sealed class WaitDeadlineTests
         Assert.Equal(new WaitDeadline(Now, WaitDeadlineEnum.Report), deadline);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void With_a_free_lane_a_report_time_before_the_claimable_time_and_the_expiry_is_the_deadline()
     {
         DateTimeOffset reportAt = Now + TimeSpan.FromSeconds(10);
@@ -255,7 +255,7 @@ public sealed class WaitDeadlineTests
     }
 
     // The report goes before the batch of deletes of the same instant, which it does not keep waiting.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void With_a_free_lane_the_report_time_wins_a_tie_with_the_expiry()
     {
         WaitDeadline? deadline = new WaitState(Now, ExpiredAt: Now, ReportAt: Now)
@@ -300,7 +300,7 @@ public sealed class WaitDeadlineTests
     }
 
     // The report that could not be taken does not hide a later one, which is taken at its own time.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void After_an_empty_take_a_report_time_still_to_come_is_waited_for()
     {
         DateTimeOffset reportAt = Now + TimeSpan.FromSeconds(30);
