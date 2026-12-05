@@ -95,9 +95,10 @@ public sealed class StaleStatisticsTests : IClassFixture<MySqlDatabase>
         await transaction.RollbackAsync(cancellationToken);
     }
 
-    // 10,000 due items over 20 scopes, written in the order of their due times, the items of each scope due in one block:
+    // 5,000 due items over 20 scopes, written in the order of their due times, the items of each scope due in one block:
     // the claim of 20 takes the first item of each scope, without reading the waiting items before an item once per item
-    // it passes over.
+    // it passes over. The burst is half the other providers' because the walk reads two index entries per item, and the
+    // forced index rules out the plan that their size guards against.
     [Fact]
     public async Task A_scoped_claim_after_a_burst_of_scopes_due_in_blocks_that_the_statistics_predate_takes_one_item_of_each_scope_within_a_second()
     {
@@ -113,12 +114,12 @@ public sealed class StaleStatisticsTests : IClassFixture<MySqlDatabase>
             database,
             Burst("queue, state, item_key, scope, due_at, enqueued_at")
             + """
-            SELECT @queue, 1, CONCAT('invoice-', g), CONCAT('customer-', (g - 1) DIV 500),
-                UTC_TIMESTAMP(6) - INTERVAL (20000 - g) * 1000 MICROSECOND, UTC_TIMESTAMP(6)
+            SELECT @queue, 1, CONCAT('invoice-', g), CONCAT('customer-', (g - 1) DIV 250),
+                UTC_TIMESTAMP(6) - INTERVAL (10000 - g) * 1000 MICROSECOND, UTC_TIMESTAMP(6)
             FROM numbers
             """,
             queue,
-            10000,
+            5000,
             cancellationToken);
 
         var watch = Stopwatch.StartNew();
@@ -127,7 +128,7 @@ public sealed class StaleStatisticsTests : IClassFixture<MySqlDatabase>
             .WaitAsync(Bound, cancellationToken);
         TestContext.Current.TestOutputHelper?.WriteLine($"The claim took {watch.Elapsed.TotalMilliseconds} ms.");
 
-        string[] firsts = Enumerable.Range(0, 20).Select(scope => $"invoice-{scope * 500 + 1}").ToArray();
+        string[] firsts = Enumerable.Range(0, 20).Select(scope => $"invoice-{scope * 250 + 1}").ToArray();
         Assert.Equal(firsts.Order(), claimed.Claims.Select(claim => claim.Item.Key).Order());
     }
 
