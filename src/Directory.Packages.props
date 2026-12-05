@@ -4,19 +4,21 @@
   </PropertyGroup>
   <!-- Every package version of the repository is declared here, added by the sprint that first needs it. -->
   <ItemGroup>
-    <PackageVersion Include="Microsoft.Data.SqlClient" Version="8.0.0" />
+    <PackageVersion Include="Microsoft.Data.SqlClient" Version="6.1.1" />
     <PackageVersion Include="Microsoft.Extensions.Hosting" Version="10.0.15" />
-    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.15" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.0" />
     <!-- Tests only: the fake clock of the tests, as in Moltaro.Signals. -->
     <PackageVersion Include="Microsoft.Extensions.TimeProvider.Testing" Version="10.11.0" />
     <PackageVersion Include="Moltaro.Signals" Version="0.1.0" />
     <PackageVersion Include="Moltaro.Signals.Hosting" Version="0.1.0" />
-    <PackageVersion Include="MySqlConnector" Version="3.0.0" />
-    <PackageVersion Include="Npgsql" Version="11.0.0" />
-    <!-- Samples only: the latest provider for net10.0, whose dependency admits Npgsql 11. -->
+    <PackageVersion Include="MySqlConnector" Version="2.6.1" />
+    <PackageVersion Include="Npgsql" Version="10.0.0" />
+    <!-- Samples only: EF Core 10's provider for PostgreSQL, with which sample 09 enqueues in the transaction of a DbContext. -->
     <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="10.0.4" />
     <!-- Samples only: the in-memory exporter of OpenTelemetry, with which sample 11 collects the metrics. -->
     <PackageVersion Include="OpenTelemetry.Exporter.InMemory" Version="1.21.0" />
+    <!-- The SQL Server provider: lifts the System.Security.Cryptography.Pkcs 9.0.4 that Microsoft.Data.SqlClient 6.1.1 brings above its security advisories, as EF Core 10's provider for SQL Server does. -->
+    <PackageVersion Include="System.Security.Cryptography.Pkcs" Version="10.0.13" />
     <PackageVersion Include="xunit.v3" Version="4.0.3" />
     <PackageVersion Include="xunit.v3.assert" Version="4.0.3" />
     <PackageVersion Include="xunit.v3.extensibility.core" Version="4.0.3" />

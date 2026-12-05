@@ -19,6 +19,16 @@ where they are missing, or by the application with the provider's script and its
 tool. The application owns the driver's data source that the store is created over, and
 disposes it.
 
+The packages need .NET 10 and the Microsoft.Extensions abstractions 10.0 or later, and fit
+beside EF Core 10 and its providers. Each provider needs its driver at the version below or
+later; its tests run on that version:
+
+| Database | Driver |
+| --- | --- |
+| PostgreSQL | Npgsql 10.0.0 |
+| SQL Server | Microsoft.Data.SqlClient 6.1.1 |
+| MySQL | MySqlConnector 2.6.1 |
+
 ### PostgreSQL
 
 - **Version.** PostgreSQL 15 or later.
