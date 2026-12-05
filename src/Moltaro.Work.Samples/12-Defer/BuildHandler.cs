@@ -2,7 +2,7 @@ using Npgsql;
 
 namespace Moltaro.Work.Samples.Defer;
 
-// The handler of builds: the payload names the application to build. A build must not run while an apply of the same
+// The handler of builds: the payload names the application to build. A build waits while an apply of the same
 // application runs, which the application's table sample_apply says. While one runs, the build cannot run yet: the
 // handler defers it for a second, so that the worker claims it again then, at the same attempt, and never gives it up
 // for waiting.

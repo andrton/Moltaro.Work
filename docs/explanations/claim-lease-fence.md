@@ -67,7 +67,8 @@ two items belong to one scope, `customer-7`.
    The item is held with fence 2, so the completion is refused and writes nothing; so is A's
    heartbeat, and a retry, a give-up, a release or a defer would be too. Held by
    `The_heartbeat_and_the_completion_of_a_holder_whose_item_was_claimed_again_are_refused` and
-   `A_retry_a_give_up_or_a_release_with_a_reclaimed_fence_is_refused_and_writes_nothing`.
+   the theory `A_retry_a_give_up_or_a_release_with_a_reclaimed_fence_is_refused_and_writes_nothing`,
+   whose case `defer` holds the defer.
 7. **The current holder completes.** B's handler ends, and B completes with fence 2. The
    write applies, and the coalescing item is deleted. Held by
    `Of_two_holders_of_one_item_only_the_current_one_completes_it`.

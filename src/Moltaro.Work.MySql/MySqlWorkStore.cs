@@ -877,8 +877,8 @@ public sealed class MySqlWorkStore : IWorkStore
         """;
 
     // A released item is waiting after the delay, zero for a stop and the handler's for a defer, with the attempt of
-    // this claim given back, because the stop or the defer, not the item, ended it; the reason and a mark stay, as with
-    // a retry.
+    // this claim given back, because the stop or the defer, not the item, ended it; a mark stays, as with a retry, and
+    // so does the reason.
     private const string Release =
         """
         UPDATE moltaro_work_step AS step

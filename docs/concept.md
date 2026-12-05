@@ -46,7 +46,8 @@ database.
   schema. The first release ships providers for PostgreSQL, SQL Server and MySQL.
 - **Enqueuing joins the caller's own transaction.** An item exists if and only if the
   business write that created it commits.
-- **Workers** claim items in batches, run their handlers, and complete, retry or give up.
+- **Workers** claim items in batches, run their handlers, and complete, retry, defer or give
+  up.
   They wake through [Moltaro.Signals](https://github.com/andrton/Moltaro.Signals) when new
   work is committed, and on their own at the earliest due time. There is no fixed polling
   interval.
@@ -124,7 +125,7 @@ dashboard.
    lets two holders complete the same item.
 10. **Scope serializes.** In a queue that declares scopes, an item is not claimed while
     another item of its scope is held. A scope serializes; it does not order: an item waiting
-    for a retry lets the next item of its scope run first.
+    for a retry, or deferred, lets the next item of its scope run first.
 11. **Nothing grows forever.** Every queue has a retention for finished items and one for
     dead items, and deletion runs in bounded batches.
 12. **The database's clock decides.** Due times and lease ends are compared with the time of

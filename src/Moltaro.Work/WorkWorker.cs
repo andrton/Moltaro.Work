@@ -271,8 +271,11 @@ public sealed class WorkWorker
     /// an attempt, it takes what that write made claimable on the lane the write freed, such as a completion of an item
     /// that an enqueue marked to run again, or the next item of a scope whose hold the write ended. After a retry or a
     /// defer, it waits at most its delay, unless another transaction keeps a due item locked, when it waits as the
-    /// paragraph above says. A worker whose claims keep its lanes full still looks once its last look is an idle bound
-    /// old, so that it deletes expired items and reports its gauges.
+    /// paragraph above says. Only this worker knows of that delay, and it forgets it when the look of the lane the
+    /// write freed finds an earlier due item, one committed without a wake or left by a holder that died, whose claim
+    /// fills its lanes: no key is set at the delay's end, and the item starts at the latest at another worker's idle
+    /// bound. A worker whose claims keep its lanes full still looks once its last look is an idle bound old, so that it
+    /// deletes expired items and reports its gauges.
     /// </para>
     /// <para>
     /// At the earliest time the database says an item expires, a finished run after the queue's

@@ -58,7 +58,7 @@ What each operation does to an item, all times by the database's clock:
 | Complete | Held, with the claim's fence | Coalescing: deleted, or waiting at `again_due_at` with `attempts` 0; log: deleted; run: finished |
 | Retry | Held, with the claim's fence | Waiting at now plus the retry's delay, the backoff, with the reason |
 | Give up | Held, with the claim's fence | Dead with the reason; a coalescing item with a mark is revived at once, as by an enqueue: waiting at `again_due_at`, `attempts` 0, the reason kept |
-| Release | Held, with the claim's fence | Waiting at now plus the release's delay, with the attempts it had before the claim; the reason and a mark stay, as with a retry. A worker releases at its stop with no delay, and writes a handler's defer as a release with the handler's delay |
+| Release | Held, with the claim's fence | Waiting at now plus the release's delay, with the attempts it had before the claim; a mark stays, as with a retry, and so does the reason. A worker releases at its stop with no delay, and writes a handler's defer as a release with the handler's delay |
 | Requeue | Dead | Waiting at now, `attempts` 0, the reason kept |
 | Delete expired | Finished, at or after `finished_at` plus the queue's finished retention; dead, at or after `finished_at` plus its dead retention | Deleted, at most the batch, the oldest `finished_at` first whichever the state; an item that another transaction locks is skipped |
 

@@ -120,7 +120,7 @@ public static readonly WorkQueue MailOut = new(
 
 | Option of `WorkQueueOptions` | Default | Range | What it sets |
 | --- | --- | --- | --- |
-| `AttemptLimit` | 10 | 1 to 1000 | The most attempts of an item before it is dead. An attempt is one claim, so a lease that ends without a completion counts as one |
+| `AttemptLimit` | 10 | 1 to 1000 | The most attempts of an item before it is dead. An attempt is one claim, so a lease that ends without a completion counts as one; a defer gives its claim back, so it never counts |
 | `RetryDelay` | 10 seconds | Above zero, at most 3650 days | The delay after the first failed attempt; it doubles after each further one, up to `MaxRetryDelay` |
 | `MaxRetryDelay` | 1 hour | At least `RetryDelay`, at most 3650 days | The longest delay before a retry |
 | `FinishedRetention` | 7 days | Above zero, at most 3650 days | How long a finished run is kept before it is deleted. Only a run is ever finished |
@@ -211,10 +211,16 @@ its attempts counted from zero, as sample 05 does once the cause is fixed.
 
 ### Deferring an item
 
-`WorkHandlerResult.Defer` is for an item that cannot run yet, which is no failure: the item is
-waiting again, due the delay after the database's now, with the attempt given back, so the claim
-after it has the same attempt number. Sample 12 defers a build of an application while an apply
-of the same application runs, as the application's own table says:
+Retry is for an attempt that failed: it counts, backs off, and ends dead at the limit, so that a
+cause that never clears is seen. Defer is for an item that the handler knows must wait for a
+condition it can check, such as other work that has to end first: waiting counts nothing and
+never ends on its own.
+
+`WorkHandlerResult.Defer` is no failure: the item is waiting again, due the delay after the
+database's now when the worker writes the defer, after the handler returned, so a long handler
+defers from its end. The attempt is given back, so the claim after it has the same attempt
+number. Sample 12 defers a build of an application while an
+apply of the same application runs, as the application's own table says:
 
 ```csharp
 if (applyRuns)
@@ -225,17 +231,25 @@ if (applyRuns)
 }
 ```
 
+A defer waits for a condition that the library does not see, such as work of another queue or
+another system. The check is the handler's own and keeps nothing from starting after it. Two
+items of one queue that must never run at once share a scope instead.
+
 - **No reason, no backoff, no limit:** a defer stores no reason, and the item keeps the one it
   had; the queue's backoff does not apply; and it is written as a defer also at the attempt
   limit and after the worker's stop began, so deferring never makes an item dead.
 - **The hold ends:** the lease ends and so does the hold of the item's scope, so another item of
   the scope may run while the deferred one waits. A holder whose lease was reclaimed cannot
   defer: its attempt ends as `Refused`.
-- **A coalescing item** waits after a defer with the attempts it had before the claim. While
-  those are at zero, an enqueue of its key makes the due time the earlier of the two, so an
-  enqueue due at once ends the defer; after a failed attempt the enqueue keeps the due time, as
+- **A coalescing item** waits after a defer with the attempts it had before the claim. When the
+  attempt that deferred was attempt 1, an enqueue of its key makes the due time the earlier of
+  the two, so an enqueue due at once ends the defer: the handler may then run before its delay,
+  and checks its condition again. When it was a later attempt, the enqueue keeps the due time, as
   for a retry. A mark to run again, from an enqueue while the item was held, stays through the
-  defer. The key of a log or run item stays active while its item waits.
+  defer: the item still waits for its delay, and runs once more after the run that completes it.
+- **A log or run item** keeps its key active while it waits after a defer.
+- **Each deferral costs** a claim, a run of the handler and one write, so a short delay is the
+  application polling its own condition.
 - **A zero delay** makes the item due at once, so a handler that keeps deferring by zero has its
   item claimed again and again. A delay is zero to 3650 days; any other gives
   `ArgumentOutOfRangeException`.
@@ -366,6 +380,15 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **A lost wake costs up to an idle bound:** without a reachable signal host, or without
   `WakeAsync` after a commit, new items start at the workers' idle bound.
   [Deployment](#deployment).
+- **A retry's or a defer's due time can wait for an idle bound:** only the worker that wrote it
+  knows it, and when a due item that only that worker's look found, one committed without a
+  wake or left by a dead holder, fills its lanes, no worker is woken at that due time; the item
+  then starts at the latest at another worker's idle bound.
+  [How a worker wakes](explanations/waking.md).
+- **No limit to deferring:** an item whose handler keeps deferring waits forever, is never dead
+  and writes no log line; the counter `moltaro.work.deferrals` shows it, and a handler that
+  needs a bound keeps one in its own data and gives the item up.
+  [Deferring an item](#deferring-an-item).
 - **One schema version:** version 1 is the only one, and bringing a database up to a later
   version comes with that version. [The schema](storage.md#the-schema-version-1).
 - **Limits that the schema fixes:** a queue name is at most 100 characters, a key and a scope

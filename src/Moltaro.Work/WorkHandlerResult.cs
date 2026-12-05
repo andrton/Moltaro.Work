@@ -94,24 +94,31 @@ public sealed class WorkHandlerResult
 
     /// <summary>
     /// Puts the item back without counting the attempt: it is waiting again, due <paramref name="delay"/> after the
-    /// database's now, with the attempts it had before this claim.
+    /// database's now when the worker writes the defer, after the handler returned, with the attempts it had before
+    /// this claim.
     /// </summary>
     /// <param name="delay">
-    /// How long after the database's now the item is due again; zero makes it due at once.
+    /// How long after the database's now at the write the item is due again, so a long handler defers from its end;
+    /// zero makes it due at once.
     /// </param>
     /// <returns>A new result whose <see cref="Kind"/> is <see cref="WorkHandlerResultEnum.Defer"/>.</returns>
     /// <remarks>
     /// <para>
-    /// The item's reason and a mark to run again are unchanged, and the lease and the hold of the item's scope end
-    /// with the write. A defer is not a failure: no reason is stored, no backoff applies and there is no limit to how
-    /// often an item is deferred. It is written as a defer also at the queue's attempt limit and after the worker's
-    /// stop began. A holder whose lease was reclaimed cannot defer: the fence refuses the write, and the attempt
-    /// ends as <see cref="WorkAttemptOutcomeEnum.Refused"/>.
+    /// The item's reason is unchanged, and the lease and the hold of the item's scope end with the write. A defer is
+    /// not a failure: no reason is stored, no backoff applies and there is no limit to how often an item is deferred.
+    /// It is written as a defer also at the queue's attempt limit and after the worker's stop began. A holder whose
+    /// lease was reclaimed cannot defer: the fence refuses the write, and the attempt ends as
+    /// <see cref="WorkAttemptOutcomeEnum.Refused"/>.
     /// </para>
     /// <para>
-    /// While the item waits, an enqueue of a coalescing item moves its due time earlier only while the item's
-    /// attempts are at zero, and the key of a log or run item stays active. A zero delay makes the item due at once,
-    /// so a handler that keeps deferring by zero has its item claimed again and again.
+    /// While a coalescing item waits, an enqueue of its key moves its due time earlier only when the attempt that
+    /// deferred was attempt 1, so the handler may run before its delay, and checks its condition again. A mark to run
+    /// again, from an enqueue while the item was held, stays through the defer: the item still waits for its delay,
+    /// and runs once more after the run that completes it.
+    /// </para>
+    /// <para>
+    /// The key of a log or run item stays active while the item waits. A zero delay makes the item due at once, so a
+    /// handler that keeps deferring by zero has its item claimed again and again.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentOutOfRangeException">

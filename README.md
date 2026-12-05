@@ -17,8 +17,9 @@ TCP whose host runs in one of your processes.
 
 ## Status
 
-Version 0.1.1; the [changelog](CHANGELOG.md) says what changed in each version. Versions stay
-0.x until a first production adopter runs on the library, so the API may still change.
+Version 0.1.1; the [changelog](CHANGELOG.md) says what changed in each version. Defer, below,
+is on `main` and comes with the next version. Versions stay 0.x until a first production
+adopter runs on the library, so the API may still change.
 
 It runs on .NET 10 with one of three databases:
 
@@ -35,8 +36,8 @@ database an application can:
 - run workers, in a .NET generic host or without one, each with several handlers at once;
 - have failed items retried with a backoff, given up as dead items with their reason, and
   requeue a dead item;
-- defer an item that cannot run yet, without counting an attempt, each deferral counted in the
-  metric `moltaro.work.deferrals`;
+- defer an item that cannot run yet without spending an attempt; the metric
+  `moltaro.work.deferrals` counts each deferral;
 - run at most one item of a scope, such as a customer, at a time;
 - keep finished runs for their history, and have finished runs and dead items deleted after
   their retentions;
