@@ -142,13 +142,14 @@ A provider implements the store operations of the core for one database:
 - complete, retry, give up and release with a delay, all fenced;
 - requeue;
 - the earliest due time;
-- apply the schema where it is missing;
+- apply the schema where it is missing or older;
 - check the database: the schema's version and the settings the provider needs;
 - delete expired items in a batch.
 
-It ships the schema of the core's tables as a versioned script and applies it where it is
-missing; an application with a migration tool of its own applies the script with that tool
-instead.
+It ships the schema of the core's tables as a versioned script per version, the first creating
+the tables and each later one bringing the version before it up, and applies the scripts that a
+database lacks; an application with a migration tool of its own applies the scripts with that
+tool instead.
 
 Every provider passes one conformance suite against a real database in CI, including its
 concurrency cases:
@@ -189,7 +190,7 @@ the host stops.
 | D8 | A database-neutral core with a provider package per database: PostgreSQL, SQL Server and MySQL in the first release, held by one conformance suite | SQL has no standard claim, so neutrality means a provider per database; .NET applications on any of the three can use the library |
 | D9 | No advisory locks; the scope rule and fences use tables and unique constraints | Every provider can keep them in the same way |
 | D10 | The core's decisions are a pure component, tested deterministically with a fake clock | Correctness does not depend on a database to test |
-| D11 | Each provider ships its schema as a versioned script and applies it where it is missing; an application may apply the script with its own migration tool instead | An application needs no code of its own to create the tables, and the library imposes no migration framework |
+| D11 | Each provider ships its schema as a versioned script per version, each later one bringing the version before it up, and applies the scripts that a database lacks, where the schema is missing or older; an application may apply the scripts with its own migration tool instead | An application needs no code of its own to create or upgrade the tables, and the library imposes no migration framework |
 | D12 | A hosting package for the .NET generic host | Registration in a few lines; the core stays free of hosting |
 | D13 | .NET 10, Apache-2.0, a public GitHub repository, English documentation | The same as its sibling projects |
 | D14 | Versions stay 0.x until a first production adopter runs on the library | Freedom to fix the design before promising compatibility |

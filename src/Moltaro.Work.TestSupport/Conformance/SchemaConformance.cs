@@ -31,7 +31,7 @@ public abstract class SchemaConformance
 
     // The check does not apply the schema: a worker that starts before the application applied it is refused. Version 2
     // is the version every store of this build needs.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Where_the_schema_is_missing_the_check_of_the_database_refuses_it_naming_the_version_it_needs()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -45,7 +45,7 @@ public abstract class SchemaConformance
     }
 
     // As a worker of 0.2 starts on a database that 0.1 created: the message says how to bring it up.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_check_of_the_database_refuses_version_1_naming_both_versions_and_how_to_bring_it_up()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -62,7 +62,7 @@ public abstract class SchemaConformance
     }
 
     // The items that 0.1 left in the database stay, and the store claims them after the upgrade.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_database_of_version_1_with_items_is_brought_to_version_2_and_its_items_are_claimed_after_it()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -143,7 +143,7 @@ public abstract class SchemaConformance
         await first.CheckDatabaseAsync(cancellationToken);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Two_calls_at_once_on_an_empty_database_end_with_one_version_row_which_is_2()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -156,7 +156,7 @@ public abstract class SchemaConformance
         Assert.Equal([2], await empty.ReadSchemaVersionsAsync(cancellationToken));
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Two_calls_at_once_on_a_database_of_version_1_end_with_one_version_row_which_is_2()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -171,7 +171,7 @@ public abstract class SchemaConformance
     }
 
     // A migration tool applies each script once, in the order of the versions, without the store.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_scripts_of_versions_1_and_2_applied_in_order_give_a_database_that_the_check_accepts()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

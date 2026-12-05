@@ -20,9 +20,11 @@ namespace Moltaro.Work.MySql;
 /// application with a migration tool of its own applies the scripts with that tool instead. Either is done before a
 /// worker of this version runs. MySQL commits every <c>CREATE TABLE</c> at once, so a call of
 /// <see cref="ApplySchemaAsync"/> or a run of a script that fails halfway leaves tables behind. Each script creates each
-/// table only where it is missing and writes its version last, so the version proves the tables: where it is missing,
-/// <see cref="ApplySchemaAsync"/> runs the script as it is, which completes what a call, a script or a migration tool
-/// that failed halfway left.
+/// table only where it is missing and writes its version last, so a version proves the tables of its step: where the
+/// version is missing or earlier, <see cref="ApplySchemaAsync"/> runs the scripts after it as they are, which completes
+/// what a call, a script or a migration tool that failed halfway left. The version write of version 2 inserts 2 and
+/// deletes 1. A row 1 that a run of the script of version 1 inserts after that write changes nothing, because the store
+/// reads the highest version, and the next call of <see cref="ApplySchemaAsync"/> deletes it.
 /// </para>
 /// <para>
 /// The transactions of its own operations run at READ COMMITTED, which it sets on each. The caller's transaction of
@@ -62,7 +64,7 @@ public sealed class MySqlWorkStore : IWorkStore
     /// version of a database's schema, and <see cref="GetSchemaScript"/> gives the script of each version up to this
     /// one.
     /// </summary>
-    public const int SchemaVersion = 1;
+    public const int SchemaVersion = 2;
 
     // The script of each version, at the index of the version less one, read once from the assembly's resources.
     private static readonly string[] SchemaScripts = [.. Enumerable.Range(1, SchemaVersion).Select(ReadSchemaScript)];
@@ -147,7 +149,7 @@ public sealed class MySqlWorkStore : IWorkStore
     /// <inheritdoc/>
     public async Task CheckDatabaseAsync(CancellationToken cancellationToken)
     {
-        (int? version, bool logBin, string binlogFormat) = await InOwnTransactionAsync(
+        (int? version, _, bool logBin, string binlogFormat) = await InOwnTransactionAsync(
             (connection, transaction) => ReadVersionAsync(connection, transaction, cancellationToken),
             commitWithoutToken: false,
             cancellationToken).ConfigureAwait(false);
@@ -416,7 +418,7 @@ public sealed class MySqlWorkStore : IWorkStore
             cancellationToken);
     }
 
-    // The error of an insert of a primary key that another row holds: of the version row that another call of
+    // The error of an insert of a primary key that another row holds: of the row of version 1 that another call of
     // ApplySchemaAsync, or a migration tool, inserted.
     private const int DuplicateEntry = 1062;
 
@@ -1119,8 +1121,14 @@ public sealed class MySqlWorkStore : IWorkStore
     private const string FindVersionTableSql =
         "SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'moltaro_work_schema'";
 
-    // The schema's version, with the settings of binary logging of the session in the same statement.
-    private const string ReadVersionSql = "SELECT version, @@log_bin, @@binlog_format FROM moltaro_work_schema";
+    // The schema's version, the highest of its rows, and the lowest, with the settings of binary logging of the session in
+    // the same statement.
+    private const string ReadVersionSql =
+        "SELECT MAX(version), MIN(version), @@log_bin, @@binlog_format FROM moltaro_work_schema";
+
+    // Deletes the rows of the versions before @version: a row 1 that a run of the script of version 1 inserted after the
+    // version write of version 2.
+    private const string DeleteEarlierVersionsSql = "DELETE FROM moltaro_work_schema WHERE version < @version";
 
     // The enqueue, in one command in the caller's transaction, at its isolation, as EnqueueKeyedSql says for an item with
     // a key: one round trip, which locks the rows of its key and the item's row and no other record. A database error
@@ -1294,34 +1302,44 @@ public sealed class MySqlWorkStore : IWorkStore
         return new OperationCanceledException("The operation was cancelled through its token.", exception, cancellationToken);
     }
 
-    // Reads the schema's version and, where there is none, runs the schema script as it is, in one command, then reads
-    // the version again. The script creates each table only where it is missing and writes the version row last, so the
-    // row proves the tables, and the script completes what a call, a script or a migration tool that failed halfway
-    // left, whose CREATE TABLE statements MySQL committed one by one. Two calls at once may both find no version: a
-    // CREATE TABLE of the later one waits for the earlier one's and then finds the table, and its insert of the version
-    // row fails as a duplicate entry, the row that the other call inserted after every table; the call goes on and reads
-    // it. No advisory lock is needed. It runs outside a transaction, which each CREATE TABLE would commit, and keeps the
-    // cancellation rule as InOwnTransactionAsync does.
+    // Reads the schema's version and runs the scripts of the steps after it up to SchemaVersion, each as it is, in one
+    // command, then reads the version again. Each script creates its tables only where they are missing and writes its
+    // version last, so a version proves the tables of its step, and a script completes what a call, a script or a
+    // migration tool that failed halfway left, whose CREATE TABLE statements MySQL committed one by one. Two calls at once
+    // may both find a step missing: a CREATE TABLE of the later one waits for the earlier one's and then finds the table.
+    // The later one's insert of the row 1 fails as a duplicate entry, the row that the other call inserted after every
+    // table of version 1, and the call goes on with step 2, whose version write inserts 2 where it is missing and
+    // deletes 1. A run of the script of version 1 that inserts its row 1 after another call's write of version 2 leaves
+    // a row 1 beside 2: the store reads the highest version, and a call that finds a row of an earlier version beside
+    // SchemaVersion deletes it. No advisory lock is needed. It runs outside a transaction, which each CREATE TABLE would
+    // commit, and keeps the cancellation rule as InOwnTransactionAsync does.
     private async Task ApplySchemaWhereMissingAsync(CancellationToken cancellationToken)
     {
         try
         {
             await using var connection = (MySqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-            (int? version, _, _) = await ReadVersionAsync(connection, null, cancellationToken).ConfigureAwait(false);
+            (int? found, _, _, _) = await ReadVersionAsync(connection, null, cancellationToken).ConfigureAwait(false);
 
-            if (version is null)
+            foreach (int step in MissingSteps(found))
             {
                 try
                 {
-                    await using var apply = new MySqlCommand(GetSchemaScript(1), connection);
+                    await using var apply = new MySqlCommand(GetSchemaScript(step), connection);
                     await apply.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
                 }
                 catch (MySqlException exception) when (exception.Number == DuplicateEntry)
                 {
-                    // The other call's version row.
+                    // The other call's row of version 1, which the script of version 1 inserts last.
                 }
+            }
 
-                (version, _, _) = await ReadVersionAsync(connection, null, cancellationToken).ConfigureAwait(false);
+            (int? version, int? lowest, _, _) = await ReadVersionAsync(connection, null, cancellationToken).ConfigureAwait(false);
+
+            if (version == SchemaVersion && lowest < SchemaVersion)
+            {
+                await using var delete = new MySqlCommand(DeleteEarlierVersionsSql, connection);
+                delete.Parameters.Add(new MySqlParameter("@version", MySqlDbType.Int32) { Value = SchemaVersion });
+                await delete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             }
 
             CheckSchemaVersion(version);
@@ -1332,9 +1350,28 @@ public sealed class MySqlWorkStore : IWorkStore
         }
     }
 
-    // The schema's version, with the settings of binary logging of the session, or no version where the version table or
-    // its row is missing. The row proves the tables, which the script creates before it.
-    private static async Task<(int? Version, bool LogBin, string BinlogFormat)> ReadVersionAsync(
+    // The versions whose scripts bring a schema of version found up to SchemaVersion, in order: every version where
+    // there is no schema, the versions after found where it is earlier, and none where found is SchemaVersion or a
+    // version that this store cannot bring up, which CheckSchemaVersion refuses.
+    private static IEnumerable<int> MissingSteps(int? found)
+    {
+        if (found is null)
+        {
+            return Enumerable.Range(1, SchemaVersion);
+        }
+
+        if (found is >= 1 and < SchemaVersion)
+        {
+            return Enumerable.Range(found.Value + 1, SchemaVersion - found.Value);
+        }
+
+        return [];
+    }
+
+    // The schema's version, the highest of its rows, and the lowest, with the settings of binary logging of the session,
+    // or no version where the version table or its rows are missing. A version proves the tables of its step, which its
+    // script creates before it.
+    private static async Task<(int? Version, int? Lowest, bool LogBin, string BinlogFormat)> ReadVersionAsync(
         MySqlConnection connection,
         MySqlTransaction? transaction,
         CancellationToken cancellationToken)
@@ -1343,22 +1380,24 @@ public sealed class MySqlWorkStore : IWorkStore
         {
             if (await find.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is null)
             {
-                return (null, false, "");
+                return (null, null, false, "");
             }
         }
 
         await using var read = new MySqlCommand(ReadVersionSql, connection, transaction);
         await using MySqlDataReader reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
 
-        if (!await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+        if (reader.IsDBNull(0))
         {
-            return (null, false, "");
+            return (null, null, false, "");
         }
 
-        return (reader.GetInt32(0), reader.GetInt64(1) == 1, reader.GetString(2));
+        return (reader.GetInt32(0), reader.GetInt32(1), reader.GetInt64(2) == 1, reader.GetString(3));
     }
 
-    // Refuses a schema that is missing or of another version than the one this store needs, naming both.
+    // Refuses a schema that is missing or of another version than the one this store needs, naming both, and says how
+    // to bring a missing or an earlier one up. Version 1, the one earlier version, takes the script of SchemaVersion.
     private static void CheckSchemaVersion(int? found)
     {
         if (found is null)
@@ -1367,6 +1406,14 @@ public sealed class MySqlWorkStore : IWorkStore
                 $"The database has no schema of Moltaro.Work, and the MySQL store needs version {SchemaVersion}: "
                 + "apply it with ApplySchemaAsync, or apply the scripts of GetSchemaScript, in the order of their versions, with the "
                 + "application's migration tool.");
+        }
+
+        if (found is >= 1 and < SchemaVersion)
+        {
+            throw new InvalidOperationException(
+                $"The database has version {found} of the schema of Moltaro.Work, and the MySQL store needs version {SchemaVersion}: "
+                + $"ApplySchemaAsync brings the database up, or the application's migration tool does with the script of version {SchemaVersion}, "
+                + $"which GetSchemaScript({SchemaVersion}) returns.");
         }
 
         if (found != SchemaVersion)

@@ -42,7 +42,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     /// version of a database's schema, and <see cref="GetSchemaScript"/> gives the script of each version up to this
     /// one.
     /// </summary>
-    public const int SchemaVersion = 1;
+    public const int SchemaVersion = 2;
 
     // The script of each version, at the index of the version less one, read once from the assembly's resources.
     private static readonly string[] SchemaScripts = [.. Enumerable.Range(1, SchemaVersion).Select(ReadSchemaScript)];
@@ -1030,55 +1030,86 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         return microseconds <= 0 ? TimeSpan.Zero : TimeSpan.FromTicks(microseconds * TimeSpan.TicksPerMicrosecond);
     }
 
-    // Reads the schema's version and applies the script where the schema is missing, in one transaction, all or
-    // nothing. Two calls at once may both find it missing: the CREATE TABLE of the later one waits for the earlier
-    // one's transaction and, once that committed, fails as a duplicate, and the later call reads what the earlier one
-    // created. No advisory lock is needed.
+    // Reads the schema's version and applies the steps after it up to SchemaVersion in one transaction, all or nothing:
+    // every step where the schema is missing, none where SchemaVersion is in place. Two calls at once may both find a
+    // step missing: the CREATE TABLE of the later one waits for the earlier one's transaction and, once that committed,
+    // fails as a duplicate. The later call then reads the version again and applies the steps still missing in a new
+    // transaction, so a call that loses to a call of 0.1 on an empty database applies step 2. A call loses only to a
+    // step that another call committed, so it loses at most once per step; a duplicate after which the version did not
+    // move was of something else, and is the database's error. No advisory lock is needed.
     private async Task ApplySchemaWhereMissingAsync(CancellationToken cancellationToken)
     {
         await using DbConnection connection = await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
         int? version;
 
-        try
+        while (true)
         {
-            await using DbTransaction transaction = await connection
-                .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
-                .ConfigureAwait(false);
+            // The version that the attempt found, before its steps.
+            int? found = null;
 
-            version = await ReadSchemaVersionAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
-
-            if (version is null)
+            try
             {
-                await using DbCommand apply = connection.CreateCommand();
-                apply.Transaction = transaction;
-                apply.CommandText = GetSchemaScript(1);
+                await using DbTransaction transaction = await connection
+                    .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+                    .ConfigureAwait(false);
 
-                await apply.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-                version = SchemaVersion;
+                found = await ReadSchemaVersionAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
+                version = found;
+
+                foreach (int step in MissingSteps(found))
+                {
+                    await using DbCommand apply = connection.CreateCommand();
+                    apply.Transaction = transaction;
+                    apply.CommandText = GetSchemaScript(step);
+
+                    await apply.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                    version = step;
+                }
+
+                await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+
+                break;
             }
-
-            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-        }
-        catch (PostgresException exception)
-            when (exception.SqlState is PostgresErrorCodes.UniqueViolation or PostgresErrorCodes.DuplicateTable)
-        {
-            // The other call's tables, once it committed; without them the duplicate was of something else, and it is
-            // the database's error.
-            await using DbTransaction transaction = await connection
-                .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
-                .ConfigureAwait(false);
-
-            version = await ReadSchemaVersionAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
-
-            if (version is null)
+            catch (PostgresException exception)
+                when (exception.SqlState is PostgresErrorCodes.UniqueViolation or PostgresErrorCodes.DuplicateTable)
             {
-                throw;
-            }
+                // The other call's steps, once it committed.
+                int? reached;
 
-            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                await using (DbTransaction transaction = await connection
+                    .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+                    .ConfigureAwait(false))
+                {
+                    reached = await ReadSchemaVersionAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
+                    await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                if (reached is null || reached <= (found ?? 0))
+                {
+                    throw;
+                }
+            }
         }
 
         CheckSchemaVersion(version);
+    }
+
+    // The versions whose scripts bring a schema of version found up to SchemaVersion, in order: every version where
+    // there is no schema, the versions after found where it is earlier, and none where found is SchemaVersion or a
+    // version that this store cannot bring up, which CheckSchemaVersion refuses.
+    private static IEnumerable<int> MissingSteps(int? found)
+    {
+        if (found is null)
+        {
+            return Enumerable.Range(1, SchemaVersion);
+        }
+
+        if (found is >= 1 and < SchemaVersion)
+        {
+            return Enumerable.Range(found.Value + 1, SchemaVersion - found.Value);
+        }
+
+        return [];
     }
 
     // The version of the schema, or null where the schema is missing: no table moltaro_work_schema along the
@@ -1106,7 +1137,8 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         return (int?)await read.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    // Refuses a schema that is missing or of another version than the one this store needs, naming both.
+    // Refuses a schema that is missing or of another version than the one this store needs, naming both, and says how
+    // to bring a missing or an earlier one up. Version 1, the one earlier version, takes the script of SchemaVersion.
     private static void CheckSchemaVersion(int? found)
     {
         if (found is null)
@@ -1115,6 +1147,14 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 $"The database has no schema of Moltaro.Work, and the PostgreSQL store needs version {SchemaVersion}: "
                 + "apply it with ApplySchemaAsync, or apply the scripts of GetSchemaScript, in the order of their versions, with the "
                 + "application's migration tool.");
+        }
+
+        if (found is >= 1 and < SchemaVersion)
+        {
+            throw new InvalidOperationException(
+                $"The database has version {found} of the schema of Moltaro.Work, and the PostgreSQL store needs version {SchemaVersion}: "
+                + $"ApplySchemaAsync brings the database up, or the application's migration tool does with the script of version {SchemaVersion}, "
+                + $"which GetSchemaScript({SchemaVersion}) returns.");
         }
 
         if (found != SchemaVersion)

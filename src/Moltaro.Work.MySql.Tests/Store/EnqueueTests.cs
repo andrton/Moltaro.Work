@@ -169,7 +169,7 @@ public sealed class EnqueueTests : IClassFixture<MySqlDatabase>
         await caller.RollbackAsync(cancellationToken);
         await using DbCommand read = calling.CreateCommand();
         read.CommandText = "SELECT version FROM moltaro_work_schema";
-        Assert.Equal(1, Convert.ToInt32(await read.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture));
+        Assert.Equal(MySqlWorkStore.SchemaVersion, Convert.ToInt32(await read.ExecuteScalarAsync(cancellationToken), System.Globalization.CultureInfo.InvariantCulture));
         await holder.RollbackAsync(cancellationToken);
     }
 

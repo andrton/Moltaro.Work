@@ -54,6 +54,7 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         await CreateAsync(readCommittedSnapshot: true, cancellationToken);
         await ApplySchemaScriptAsync(1, cancellationToken);
+        await ApplySchemaScriptAsync(2, cancellationToken);
     }
 
     public override async ValueTask DisposeAsync()

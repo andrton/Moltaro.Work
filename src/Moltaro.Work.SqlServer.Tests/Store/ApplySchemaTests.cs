@@ -1,7 +1,6 @@
 using System.Data.Common;
 using Microsoft.Data.SqlClient;
 using Moltaro.Work.SqlServer.Tests.Database;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Conformance;
 
 namespace Moltaro.Work.SqlServer.Tests.Store;
@@ -35,7 +34,7 @@ public sealed class ApplySchemaTests
     // A call of version 1, as a process of 0.1 makes it, has applied the script of version 1 in its transaction and not
     // committed: the call of this store finds no schema, and its CREATE TABLE waits for that transaction. Once it
     // committed, the call reads version 1 and applies step 2.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_call_that_loses_to_a_call_of_version_1_on_an_empty_database_applies_step_2()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

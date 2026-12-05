@@ -17,9 +17,9 @@ TCP whose host runs in one of your processes.
 
 ## Status
 
-Version 0.1.1; the [changelog](CHANGELOG.md) says what changed in each version. Defer, below,
-is on `main` and comes with the next version. Versions stay 0.x until a first production
-adopter runs on the library, so the API may still change.
+Version 0.1.1; the [changelog](CHANGELOG.md) says what changed in each version. Defer and
+schema version 2, below, are on `main` and come with the next version. Versions stay 0.x until
+a first production adopter runs on the library, so the API may still change.
 
 It runs on .NET 10 with one of three databases:
 
@@ -30,7 +30,8 @@ It runs on .NET 10 with one of three databases:
 What each needs is in the guide's [checklists](docs/guide.md#before-you-start). On each
 database an application can:
 
-- apply the library's schema to its database;
+- apply the library's schema to its database, and bring a database of 0.1 up to schema
+  version 2;
 - enqueue coalescing, log and run items in the transaction of its business write, and wake
   the workers after the commit;
 - run workers, in a .NET generic host or without one, each with several handlers at once;
@@ -335,7 +336,8 @@ from `src`, with the variables of [Building](#building).
 - There is no read API: an application reads the tables with its own SQL.
 - Without a reachable signal host, or without `WakeAsync` after a commit, new work starts only
   at the workers' idle bound.
-- Schema version 1 is the only one so far.
+- A schema is brought up, never down: once a database has schema version 2, a worker of 0.1
+  refuses it at its start.
 
 The [guide](docs/guide.md#limitations) lists every limitation, each with where it is
 explained. How the library differs from other tools is in

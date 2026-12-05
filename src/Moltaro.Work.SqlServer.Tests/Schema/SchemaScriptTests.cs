@@ -1,6 +1,5 @@
 using System.Data.Common;
 using Moltaro.Work.SqlServer.Tests.Database;
-using Moltaro.Work.TestSupport;
 
 namespace Moltaro.Work.SqlServer.Tests.Schema;
 
@@ -15,7 +14,7 @@ public sealed class SchemaScriptTests
         _database = database;
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_script_applies_to_an_empty_database_and_records_its_version_which_is_SchemaVersion()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

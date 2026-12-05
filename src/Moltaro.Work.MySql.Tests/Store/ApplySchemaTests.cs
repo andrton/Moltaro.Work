@@ -1,6 +1,5 @@
 using System.Data.Common;
 using Moltaro.Work.MySql.Tests.Database;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Conformance;
 using MySqlConnector;
 
@@ -41,7 +40,7 @@ public sealed class ApplySchemaTests : IClassFixture<MySqlDatabase>
     // version 2 up to its version write, so that the table of reports exists while the version is still 1.
     [Theory]
     [InlineData(1, ItemTable)]
-    [InlineData(2, VersionWrite2, Skip = SkipReason.NotImplemented)]
+    [InlineData(2, VersionWrite2)]
     public async Task A_call_after_one_that_failed_halfway_creates_the_missing_tables(int version, string stop)
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -65,7 +64,7 @@ public sealed class ApplySchemaTests : IClassFixture<MySqlDatabase>
     // reports of the command it cancelled. Once that transaction rolled back, a new call completes the schema.
     [Theory]
     [InlineData(1, ItemTable)]
-    [InlineData(2, VersionWrite2, Skip = SkipReason.NotImplemented)]
+    [InlineData(2, VersionWrite2)]
     public async Task An_apply_that_waits_for_another_transaction_ends_cancelled_when_its_token_is_cancelled(int version, string stop)
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -96,7 +95,7 @@ public sealed class ApplySchemaTests : IClassFixture<MySqlDatabase>
     // Another call, of 0.1 or of this build, ran the script of version 1 up to its version row, which its transaction
     // still holds: the call of this store finds no version, and its insert of the version row waits for that
     // transaction. Once it committed, the call goes on from version 1 and applies step 2.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_call_that_loses_the_row_of_version_1_to_another_call_applies_step_2()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -122,7 +121,7 @@ public sealed class ApplySchemaTests : IClassFixture<MySqlDatabase>
     // A run of the script of version 1 that began before the schema reached version 2, by a process of 0.1, inserts
     // its version row after the version write of version 2. The store reads the highest version, so the check accepts
     // the database, and the next call deletes the row 1.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_row_of_version_1_inserted_after_version_2_is_gone_after_the_next_call()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

@@ -61,6 +61,7 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         await CreateAsync(cancellationToken);
         await ApplySchemaScriptAsync(1, cancellationToken);
+        await ApplySchemaScriptAsync(2, cancellationToken);
     }
 
     public override async ValueTask DisposeAsync()
