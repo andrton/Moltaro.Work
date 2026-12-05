@@ -183,7 +183,9 @@ database below links it, and this document says what it means.
 
 Its indexes serve one operation each: the unique index on `queue` and `active_key`, where
 `active_key` is set, for one item per key, which MySQL has not; the waiting items of a queue in the
-order of `due_at` and `id`, for claims;
+order of `due_at` and `id`, for claims; the waiting items of each scope of a queue in the order of
+`due_at` and `id`, for the claim of a scoped queue, which checks with one seek that no earlier due
+item of an item's scope waits;
 the held items of a queue by `lease_until`, for leases that ended; the finished and dead items of a
 queue by `state` and `finished_at`, for retention, so that the finished and the dead items each have a
 range of their own under the retention of their state.
@@ -384,11 +386,13 @@ and, once it committed, leaves its item out with a warning instead of failing wi
   of the two fails as a deadlock victim (1213), as a `MySqlException`: its worker reports it
   through `Failed` and claims again after its `FailureDelay`.
 
-MySQL has no partial index. The waiting, held and ended indexes begin with `queue` and then
+MySQL has no partial index. The waiting, held, ended and scoped indexes begin with `queue` and then
 `state`, which the partial indexes of the other databases filter on or, for the ended one, have as
 their second column as well. Without a partial index the ended index holds every row, so it is
 updated on every change of an item's state, the price of a retention that reads a range of its own
-per state.
+per state. The scoped index, `queue`, `state`, `scope`, `due_at` and `id`, holds every row as well,
+so every enqueue and every change of an item's state updates it, the price of a scoped claim that
+checks with one seek that no earlier due item of an item's scope waits.
 `datetime(6)` keeps microseconds and holds UTC, because it has no time zone. The collations
 `ascii_bin` and `utf8mb4_0900_bin` compare bytes and code points, and `utf8mb4_0900_bin` does not
 pad.

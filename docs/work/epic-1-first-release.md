@@ -352,6 +352,14 @@ here for the owner, with the sprint and the reason.
   Their parameters and the provider contract of `docs/storage.md` say so. SQL Server's heartbeat relies on it: one
   `VALUES` takes at most 1,000 rows, and its batch then sends 2,002 of SQL Server's 2,100 parameters. The owner decided
   it on 1 December 2026, after the architect's review of Stage 4. S15A makes it.
+- **S16A, the index of scoped queues.** The three version-1 scripts gain the index `moltaro_work_item_scoped`: on
+  PostgreSQL and SQL Server on `(queue, scope, due_at, id)` where `state = 1 AND scope IS NOT NULL`, on MySQL on `(queue,
+  state, scope, due_at, id)`, which holds every row there. It serves one operation, the scoped claim's check that no
+  earlier due item of an item's scope waits, so that the scoped claim and the next claimable time walk the waiting items
+  in due order instead of reading every due item of the queue. Each script's comment and `docs/storage.md` say so. The
+  owner's rule of 1 December 2026 adds it on every provider, because one scoped claim of 20 took more than 100 ms on each
+  in the coordinator's run of S16. Version 1 is changed in place while the schema is a draft; a database created from
+  version 1 before S16A lacks the index, and its claims stay correct and can be slow. S16A makes it.
 
 ## Open questions
 

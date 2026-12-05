@@ -13,9 +13,11 @@ CREATE TABLE IF NOT EXISTS moltaro_work_schema (
 ) ENGINE = InnoDB;
 
 -- state: 1 waiting, 2 held, 3 finished, 4 dead.
--- MySQL has no partial index. The waiting, held and ended indexes begin with queue and then state, so that in the ended
--- one the finished and the dead items each have a range of their own, under the retention of their state; without a
--- partial index it is updated on every change of state.
+-- MySQL has no partial index. The waiting, held, ended and scoped indexes begin with queue and then state, so that in the
+-- ended one the finished and the dead items each have a range of their own, under the retention of their state; without
+-- a partial index it is updated on every change of state. The scoped index holds the items of each scope in the order of
+-- due_at and id: the claim of a scoped queue checks with one seek that no earlier due item of an item's scope waits. It
+-- holds every row, so every enqueue and every change of an item's state updates it.
 CREATE TABLE IF NOT EXISTS moltaro_work_item (
     id           bigint       NOT NULL AUTO_INCREMENT,
     queue        varchar(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
@@ -38,7 +40,8 @@ CREATE TABLE IF NOT EXISTS moltaro_work_item (
     CONSTRAINT moltaro_work_item_finished CHECK ((state >= 3) = (finished_at IS NOT NULL)),
     INDEX moltaro_work_item_waiting (queue, state, due_at, id),
     INDEX moltaro_work_item_held (queue, state, lease_until),
-    INDEX moltaro_work_item_ended (queue, state, finished_at)
+    INDEX moltaro_work_item_ended (queue, state, finished_at),
+    INDEX moltaro_work_item_scoped (queue, state, scope, due_at, id)
 ) ENGINE = InnoDB;
 
 -- A row exists exactly while an item holds its key: a coalescing item in every state, a log or run item while it waits
