@@ -20,8 +20,9 @@ tool. The application owns the driver's data source that the store is created ov
 disposes it.
 
 The packages need .NET 10 and the Microsoft.Extensions abstractions 10.0 or later, and fit
-beside EF Core 10 and its providers. Each provider needs its driver at the version below or
-later; its tests run on that version:
+beside EF Core 10 and its providers. In a generic host, Moltaro.Signals.Hosting 0.1.0 needs
+Microsoft.Extensions.Hosting.Abstractions 10.0.15 or later. Each provider needs its driver at
+the version below or later; its tests run on that version:
 
 | Database | Driver |
 | --- | --- |
