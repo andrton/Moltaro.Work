@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Moltaro.Work.Policy;
 
 namespace Moltaro.Work;
@@ -84,7 +85,8 @@ internal sealed class WorkAttempt : IDisposable
         {
             WorkHandlerResultEnum.Completed => AttemptEndEnum.Completed,
             WorkHandlerResultEnum.GiveUp => AttemptEndEnum.GiveUp,
-            _ => AttemptEndEnum.Retry,
+            WorkHandlerResultEnum.Retry or null => AttemptEndEnum.Retry,
+            _ => throw new UnreachableException(),
         };
 
         AttemptWriteEnum write = AttemptPolicy.GetWrite(end, item.Attempt, queue.AttemptLimit, _stoppingToken.IsCancellationRequested);
@@ -94,7 +96,8 @@ internal sealed class WorkAttempt : IDisposable
             AttemptWriteEnum.Complete => await CompleteAsync().ConfigureAwait(false),
             AttemptWriteEnum.Retry => await RetryAsync(ReasonOf(result, failure), failure).ConfigureAwait(false),
             AttemptWriteEnum.GiveUp => await GiveUpAsync(ReasonOf(result, failure), failure).ConfigureAwait(false),
-            _ => await ReleaseAsync(failure).ConfigureAwait(false),
+            AttemptWriteEnum.Release => await ReleaseAsync(failure).ConfigureAwait(false),
+            _ => throw new UnreachableException(),
         };
     }
 

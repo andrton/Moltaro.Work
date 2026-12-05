@@ -747,6 +747,10 @@ public sealed class WorkWorker
                 WorkMetrics.Dead.Add(1, tag);
                 _endedSincePass = true;
                 break;
+
+            case WorkAttemptOutcomeEnum.Released:
+            case WorkAttemptOutcomeEnum.Refused:
+                break;
         }
 
         Raise(AttemptEnded, attempt);
