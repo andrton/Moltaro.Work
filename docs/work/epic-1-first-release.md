@@ -746,7 +746,7 @@ sprint.
 | S16 | The measurements and the explanations | Light | Done, in three review rounds |
 | S16A | The index of scoped queues, on all three providers, whose scoped claim met the owner's rule in S16 | Full | Done, in two review rounds, with a breaker |
 | S17 | Merged into S16 | — | — |
-| S18 | The release of 0.1.0 | Light | Not started |
+| S18 | The release of 0.1.0 | Light | In progress: the technical writer reviews the documentation |
 
 A sprint of Stages 2–5 starts only once its stage's contract is approved.
 
@@ -3090,4 +3090,20 @@ provider's `StaleStatisticsTests` alone (#29), both merged.
   - `src/PackageReadme.md`: `Directory.Build.props` (`PackageReadmeFile`) and `Directory.Build.targets`, which packs
     `../README.md`, both change. Nothing compiles the package README's code, and no sample builds a SQL Server or MySQL
     store, so its snippet comes from a compiled sample.
+- **The technical writer,** by the owner's decision of 5 December 2026: a role of this sprint only, held
+  by a fresh Opus 5.5 agent at `xhigh`, as a review of a document is. It reads the documentation as a
+  reader meets it on GitHub and on nuget.org: the repository's front page and description, `README.md`,
+  `docs`, the explanations in both forms, the samples, the package README. It judges how they present
+  the library to a team choosing how to run its background work, how they explain to a developer how
+  the library works and how to use it, and whether they are accurate. It reports findings and edits
+  nothing. It works twice:
+  1. **Before the brief is completed,** on `main` at `49d7bba`. The coordinator weighs its findings:
+     one that changes no behavior and no guarantee becomes part of this brief's acceptance; one that
+     would change the contract or a guarantee goes to the owner. The owner's rule on `README.md` of
+     4 December 2026 holds: it is for users, short and readable, with no progress of epics or sprints.
+  2. **Beside the independent reviewer,** on the sprint's head, against the same lenses and this brief.
+     Its findings are weighed as the reviewer's are.
+
+  Then a planner completes this brief from the writer's findings and the hard points above, the author
+  carries it out, and the review repeats as [Review](process.md#review) says.
 - **Out of scope.** Any change of behavior.
