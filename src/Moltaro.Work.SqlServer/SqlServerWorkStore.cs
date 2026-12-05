@@ -21,8 +21,8 @@ namespace Moltaro.Work.SqlServer;
 /// Its tables are those of the scripts of <see cref="GetSchemaScript"/>, up to version <see cref="SchemaVersion"/>, in
 /// the connection's default schema. <see cref="ApplySchemaAsync"/> applies the scripts of the versions that are
 /// missing, in one transaction, all or nothing; an application with a migration tool of its own applies the scripts
-/// with that tool instead. Either is done before a worker of this version runs. Lock escalation is off for the item table, so that a large claim or delete never locks every
-/// queue.
+/// with that tool instead. Either is done before a worker of this version runs. Lock escalation is off for the item
+/// table, so that a large claim or delete never locks every queue.
 /// </para>
 /// <para>
 /// Every session that changes the tables, the caller's included, needs the SET options of filtered indexes:
@@ -1278,7 +1278,8 @@ public sealed class SqlServerWorkStore : IWorkStore
         if (found != SchemaVersion)
         {
             throw new InvalidOperationException(
-                $"The database has version {found} of the schema of Moltaro.Work, and the SQL Server store needs version {SchemaVersion}.");
+                $"The database has version {found} of the schema of Moltaro.Work, and the SQL Server store needs version {SchemaVersion}. "
+                + "A later version of the schema needs a later version of Moltaro.Work.");
         }
     }
 

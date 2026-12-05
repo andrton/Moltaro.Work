@@ -1160,7 +1160,8 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         if (found != SchemaVersion)
         {
             throw new InvalidOperationException(
-                $"The database has version {found} of the schema of Moltaro.Work, and the PostgreSQL store needs version {SchemaVersion}.");
+                $"The database has version {found} of the schema of Moltaro.Work, and the PostgreSQL store needs version {SchemaVersion}. "
+                + "A later version of the schema needs a later version of Moltaro.Work.");
         }
     }
 

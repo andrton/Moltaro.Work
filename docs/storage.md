@@ -220,12 +220,13 @@ released it, and the script of version 2 brings a schema of version 1 up to vers
   version is neither its own nor an earlier one. `CheckDatabaseAsync` refuses an earlier one too,
   naming both versions and saying that `ApplySchemaAsync`, or the script of version 2, brings it
   up: a worker on version 1 ends its run.
-- **Calls at once** end with one version row, 2, also beside a call of 0.1; the section of each
-  database says how.
+- **Calls at once** end with one version row, 2, also beside a call of 0.1, except that on MySQL a
+  late row 1 of a call of 0.1 may stay beside it until the next `ApplySchemaAsync`; the section of
+  each database says how.
 - **0.1 beside version 2.** A process of 0.1 refuses version 2 in `ApplySchemaAsync` and
-  `CheckDatabaseAsync`, so a worker of 0.1 does not start on it; one that already runs keeps
-  working, because version 2 only adds a table. An enqueue of either version works on a schema of
-  either version.
+  `CheckDatabaseAsync`, so a worker of 0.1 does not start on it, apart from MySQL while such a
+  late row 1 stays, which lets 0.1 start; one that already runs keeps working, because version 2
+  only adds a table. An enqueue of either version works on a schema of either version.
 
 Rules every provider keeps:
 
@@ -372,9 +373,10 @@ and, once it committed, leaves its item out with a warning instead of failing wi
   migration tool, completes what a run that failed halfway left. The version write of version 2
   inserts the row 2 where it is missing and deletes the row 1. A run of the script of version 1
   that began before another call reached version 2 may insert its row 1 after that write: the
-  store reads the highest version, so that row changes nothing, and the next `ApplySchemaAsync`
-  deletes it. The tables are created in the connection's database, its default schema, where the
-  store looks for them.
+  store reads the highest version, so that row changes nothing for it, and the next
+  `ApplySchemaAsync` deletes it. Until then a process of 0.1, which reads the row 1, starts on
+  version 2 and works as on version 1, because version 2 only adds a table. The tables are
+  created in the connection's database, its default schema, where the store looks for them.
 - **Isolation.** The store's own transactions run at READ COMMITTED, which it sets on each. The
   caller's transaction of an enqueue may run at any isolation. MySqlConnector sets the level of
   each transaction it begins for the session, REPEATABLE READ where none is named, so only a

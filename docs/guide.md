@@ -41,8 +41,8 @@ the version below or later; its tests run on that version:
   connection's `search_path`, and brings a schema of version 1 up. A role without the right to
   create tables applies [version 1](../src/Moltaro.Work.PostgreSql/Schema/version-1.sql) and
   [version 2](../src/Moltaro.Work.PostgreSql/Schema/version-2.sql), which
-  `PostgreSqlWorkStore.GetSchemaScript(1)` and `(2)` return, in that order, with its own
-  migration tool.
+  `PostgreSqlWorkStore.GetSchemaScript(1)` and `(2)` return, in that order (on a database of
+  0.1, version 2 alone), with its own migration tool.
 - **Store.** A `PostgreSqlWorkStore` over an `NpgsqlDataSource`. In a generic host, as sample
   04 registers it:
 
@@ -68,7 +68,7 @@ The details are in [storage, PostgreSQL](storage.md#postgresql).
   [version 1](../src/Moltaro.Work.SqlServer/Schema/version-1.sql) and
   [version 2](../src/Moltaro.Work.SqlServer/Schema/version-2.sql), which
   `SqlServerWorkStore.GetSchemaScript(1)` and `(2)` return, each one batch without `GO`, in that
-  order, with its own migration tool.
+  order (on a database of 0.1, version 2 alone), with its own migration tool.
 - **Store.** A `SqlServerWorkStore` over a data source of Microsoft.Data.SqlClient; its
   constructor opens no connection. In a generic host, the application registers the
   `DbDataSource` that `SqlClientFactory.Instance.CreateDataSource(connectionString)` returns as
@@ -97,8 +97,8 @@ The details are in [storage, SQL Server](storage.md#sql-server).
   tables behind, and the next `ApplySchemaAsync` completes them. A user without the right to
   create tables applies [version 1](../src/Moltaro.Work.MySql/Schema/version-1.sql) and
   [version 2](../src/Moltaro.Work.MySql/Schema/version-2.sql), which
-  `MySqlWorkStore.GetSchemaScript(1)` and `(2)` return, in that order, with its own migration
-  tool.
+  `MySqlWorkStore.GetSchemaScript(1)` and `(2)` return, in that order (on a database of 0.1,
+  version 2 alone), with its own migration tool.
 - **Store.** A `MySqlWorkStore` over a `MySqlDataSource` of MySqlConnector; its constructor
   opens no connection. In a generic host, the application registers its `MySqlDataSource` as a
   singleton, and `AddWork` creates the store over it, as on PostgreSQL. The store over its data
@@ -296,25 +296,36 @@ at their idle bound, so a missing wake shows as a rising count. See [Metrics](#m
 
 ### Upgrading from 0.1
 
-The next version needs schema version 2, which adds one table, `moltaro_work_report`, to the
-tables of 0.1; its workers refuse version 1 at their start. So the database comes first, then
-the workers:
+0.2 needs schema version 2, which adds one table, `moltaro_work_report`, to the tables of 0.1;
+its workers refuse version 1 at their start. So the database comes first, then the workers:
 
-1. Bring the database to version 2: `ApplySchemaAsync` of the new version's store does it, or a
+1. Bring the database to version 2: `ApplySchemaAsync` of the store of 0.2 does it, or a
    migration tool applies the script of version 2, which `GetSchemaScript(2)` returns. It may
    run while the processes of 0.1 work: creating the table takes no lock on the item table, and
    a process of 0.1 that already runs keeps working on version 2.
-2. Deploy the processes of the new version. A worker that starts on version 1 ends its run with
-   an `InvalidOperationException` that names both versions and says how to bring the database
-   up.
+2. Deploy the processes of 0.2. A worker that starts on version 1 ends its run with an
+   `InvalidOperationException` that names both versions and says how to bring the database up.
+   A process that only enqueues may be deployed before or after the upgrade: an enqueue of
+   either version works on a schema of either version.
 
 An application that calls `ApplySchemaAsync` at its start, as sample 04 does, makes both steps
-in one deployment: its first new process brings the database up before its workers run, and
-several processes may call it at once. A process of 0.1 that starts after the upgrade, one
-restarted during a rollout or after a rollback, refuses version 2: its workers end their run.
-Nothing brings a schema down. A migration tool applies each script once, in the order of the
-versions: the scripts of versions 1 and 2 to a new database, the script of version 2 to a
-database of 0.1. [The schema](storage.md#the-schema-version-2) says what each step does.
+in one deployment: its first process of 0.2 brings the database up before its workers run, and
+several processes may call it at once.
+
+A process of 0.1 started after the upgrade, by a restart during a rollout or by a rollback,
+does not keep running. Its `ApplySchemaAsync` at its start refuses version 2, so the
+application does not start; without that call, its workers' check refuses version 2, and a
+worker whose run fails stops a generic host, by .NET's default. So a rollback goes to a build of
+0.2 or later; nothing brings a schema down. On MySQL, a call of 0.1 that ran beside the upgrade
+may leave a row of version 1 beside the row 2 until the next `ApplySchemaAsync` of 0.2; a
+process of 0.1 that reads it starts, and works as on version 1, because version 2 only adds a
+table.
+
+`SchemaScript` of 0.1 is gone: `GetSchemaScript(1)` returns its text, and `GetSchemaScript(2)`
+the step of version 2, so a migration that used `SchemaScript` changes with the package update.
+A migration tool applies each script once, in the order of the versions: the scripts of
+versions 1 and 2 to a new database, the script of version 2 to a database of 0.1.
+[The schema](storage.md#the-schema-version-2) says what each step does.
 
 ## Log lines
 
@@ -419,8 +430,10 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   and writes no log line; the counter `moltaro.work.deferrals` shows it, and a handler that
   needs a bound keeps one in its own data and gives the item up.
   [Deferring an item](#deferring-an-item).
-- **No downgrade:** a database brought to schema version 2 stays there, and a worker of 0.1
-  refuses it at its start, while one that already runs keeps working.
+- **No downgrade:** a database brought to schema version 2 stays there. A process of 0.1 started
+  on it does not keep running, refused by its `ApplySchemaAsync` or its workers' check, so a
+  rollback goes to a build of 0.2 or later; one that already runs keeps working, and on MySQL a
+  call of 0.1 beside the upgrade may let 0.1 start until the next `ApplySchemaAsync` of 0.2.
   [Upgrading from 0.1](#upgrading-from-01).
 - **Limits that the schema fixes:** a queue name is at most 100 characters, a key and a scope
   at most 200, and a key or a scope does not end with a space, because SQL Server ignores

@@ -100,8 +100,8 @@ builder.Services.AddWorkWorker<PriceListHandler>(Queues.PriceLists, options => o
 
 using IHost app = builder.Build();
 
-// The schema of Moltaro.Work, applied where it is missing through the container's store, before the start
-// runs the worker.
+// The schema of Moltaro.Work, applied where it is missing or older through the container's store, before
+// the start runs the worker.
 await app.Services.GetRequiredService<IWorkStore>().ApplySchemaAsync(cancellationToken);
 
 await app.StartAsync(cancellationToken);

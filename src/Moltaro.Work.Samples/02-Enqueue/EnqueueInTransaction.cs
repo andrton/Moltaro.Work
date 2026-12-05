@@ -6,9 +6,9 @@ using Npgsql;
 
 namespace Moltaro.Work.Samples.Enqueue;
 
-// Sending work: the store applies the schema of Moltaro.Work where it is missing; then a business write and a
-// coalescing enqueue in one transaction of the application, which the application commits before it wakes the workers
-// of the queue. The item exists if and only if the invoice line does.
+// Sending work: the store applies the schema of Moltaro.Work where it is missing or older; then a business write and
+// a coalescing enqueue in one transaction of the application, which the application commits before it wakes the
+// workers of the queue. The item exists if and only if the invoice line does.
 internal static class EnqueueInTransaction
 {
     public static async Task RunAsync(string connectionString, CancellationToken cancellationToken)
@@ -28,8 +28,8 @@ internal static class EnqueueInTransaction
 
         await using var signals = new SignalHost(signalOptions);
 
-        // Once at the start of the application: the tables of Moltaro.Work are created where they are missing, and
-        // nothing changes where they are in place.
+        // Once at the start of the application: the tables of Moltaro.Work are created where they are missing, an older
+        // version of them is brought up, and nothing changes where the store's version is in place.
         await store.ApplySchemaAsync(cancellationToken);
 
         Console.WriteLine($"The schema of Moltaro.Work, version {PostgreSqlWorkStore.SchemaVersion}, is in place.");

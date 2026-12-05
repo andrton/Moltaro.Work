@@ -7,9 +7,12 @@ namespace Moltaro.Work.SqlServer.Tests.Store;
 
 // ApplySchemaAsync of SqlServerWorkStore. As every operation of the store, a token that is already cancelled gives a
 // cancelled task before anything else; nothing listens on port 1 of the loopback address, so a call that opened a
-// connection would fail. A call runs every step it applies in one transaction; a call that loses to another call's
-// transaction, whose CREATE TABLE then fails as a duplicate, reads the version again and applies the steps still
-// missing. What the call applies otherwise is stated by the conformance cases of the area Schema.
+// connection would fail. A call runs every step it applies in one transaction. Its read of the version waits for a table
+// that another transaction created and has not committed, so a call that starts after another call's CREATE TABLE
+// reads the version that call commits. Only two calls that both read before either creates a table meet the duplicate,
+// error 2714, after which the loser reads the version again and applies the steps still missing; the conformance cases
+// of calls at once reach that path by chance. What the call applies otherwise is stated by the conformance cases of the
+// area Schema.
 public sealed class ApplySchemaTests
 {
     private readonly SqlServerDatabase _database;
@@ -32,8 +35,9 @@ public sealed class ApplySchemaTests
     }
 
     // A call of version 1, as a process of 0.1 makes it, has applied the script of version 1 in its transaction and not
-    // committed: the call of this store finds no schema, and its CREATE TABLE waits for that transaction. Once it
-    // committed, the call reads version 1 and applies step 2.
+    // committed: the call of this store waits in its read of the version, because SQL Server's OBJECT_ID waits for the
+    // uncommitted table. Once that transaction committed, the read finds version 1 and the call applies step 2 in its
+    // first transaction, without meeting the duplicate.
     [Fact]
     public async Task A_call_that_loses_to_a_call_of_version_1_on_an_empty_database_applies_step_2()
     {
