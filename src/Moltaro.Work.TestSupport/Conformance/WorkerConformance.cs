@@ -983,9 +983,10 @@ public abstract class WorkerConformance
         await Assert.ThrowsAsync<ObjectDisposedException>(() => run.WaitAsync(cancellationToken));
     }
 
-    // Each counter is measured, with the queue's tag, before the worker reports the event it counts, so the case sees it
-    // once that report has come: one item completes, one asks for a retry and completes at its second attempt, and one
-    // is given up, from four claims.
+    // Each counter is measured, with the queue's tag, before the worker reports the event it counts: one item completes,
+    // one asks for a retry and completes at its second attempt, and one is given up, from four claims. The worker goes on
+    // to the next item while the case reads, so at a report a counter holds at least the reports of its outcome so far,
+    // and exactly them once the last attempt has ended and no item is left.
     [Fact]
     public async Task Each_counter_counts_its_event_with_the_queue_as_its_tag()
     {
@@ -1020,12 +1021,21 @@ public abstract class WorkerConformance
             WorkAttemptOutcomeEnum outcome = (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome;
             reported[outcome] = reported.GetValueOrDefault(outcome) + 1;
 
-            Assert.Equal(reported[outcome], measurements.Sum(counters[outcome]));
+            double measured = measurements.Sum(counters[outcome]);
+            Assert.True(
+                measured >= reported[outcome],
+                $"The counter {counters[outcome]} holds {measured}, fewer than the {reported[outcome]} reports of its outcome.");
         }
 
         Assert.Equal(2, reported[WorkAttemptOutcomeEnum.Completed]);
         Assert.Equal(1, reported[WorkAttemptOutcomeEnum.Retried]);
         Assert.Equal(1, reported[WorkAttemptOutcomeEnum.Dead]);
+
+        foreach ((WorkAttemptOutcomeEnum outcome, string counter) in counters)
+        {
+            Assert.Equal(reported[outcome], measurements.Sum(counter));
+        }
+
         Assert.Equal(4, measurements.Sum("moltaro.work.claims"));
     }
 
