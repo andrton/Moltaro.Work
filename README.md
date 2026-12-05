@@ -327,13 +327,13 @@ Tests assert the exact counts on every database:
 
 Times depend on the machine. The program in `src/Moltaro.Work.Measurements` measures them:
 
-| Database | After a due time | After a commit | After a lost lease | A look | Enqueues per second | A scoped claim |
-| --- | --- | --- | --- | --- | --- | --- |
-| PostgreSQL | 15.9 ms, at most 28.2 ms | 3.2 ms, at most 5.3 ms | 8.01 s | 23.3 ms | 13,203 and 12,627 | 1,109.6 ms |
-| SQL Server | 25.5 ms, at most 66.7 ms | 8.2 ms, at most 9.2 ms | 8.20 s | 14.4 ms | 1,758 and 1,585 | 297.4 ms |
-| MySQL | 27.6 ms, at most 38.9 ms | 8.3 ms, at most 13.9 ms | 8.04 s | 18.1 ms | 6,815 and 6,793 | 508.2 ms |
+| Database | After a due time | After a commit | After a lost lease | A look | Enqueues per second | A scoped claim | A drain |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| PostgreSQL | 19.2 ms, at most 37.1 ms | 3.2 ms, at most 3.9 ms | 8.01 s | 25.2 ms | 13,499 and 12,048 | 4.3 ms | 81.5 s and 103.8 s |
+| SQL Server | 27.5 ms, at most 104.0 ms | 9.1 ms, at most 14.9 ms | 8.01 s | 15.5 ms | 1,747 and 1,759 | 10.7 ms | 170.5 s and 193.7 s |
+| MySQL | 27.1 ms, at most 36.7 ms | 9.8 ms, at most 14.5 ms | 8.02 s | 17.4 ms | 5,372 and 7,431 | 10.7 ms | 227.4 s and 234.4 s |
 
-Measured on 4 December 2026 on an Intel Core i9-13900H with 20 logical processors, Windows
+Measured on 5 December 2026 on an Intel Core i9-13900H with 20 logical processors, Windows
 10.0.26300 and .NET 10.0.15, with PostgreSQL 15.20, SQL Server 2019 CU32 (15.0.4510.2) and
 MySQL 8.4.13 in Docker on the same machine, through Npgsql 11.0.0, Microsoft.Data.SqlClient
 8.0.0 and MySqlConnector 3.0.0.
@@ -351,8 +351,12 @@ MySQL 8.4.13 in Docker on the same machine, through Npgsql 11.0.0, Microsoft.Dat
   scope and in 1,000 scopes. On SQL Server concurrent enqueues wait for each other in tempdb,
   as [storage](docs/storage.md#sql-server) says.
 - **A scoped claim:** one claim of 20 items from a scoped queue with 100,000 due items in
-  1,000 scopes, the median of 10. It reads every due item of the queue, so it grows with the
-  backlog; an index that keeps it small is planned.
+  1,000 scopes, the median of 10. It reads the due items in the order of their due times
+  until it has its batch, so it stays small as the backlog grows. Where many items of one
+  scope fall due before those of other scopes, it reads each of them, as
+  [storage](docs/storage.md#the-provider-contract) says.
+- **A drain:** one worker of 20 lanes, whose handler completes at once, takes 20,000 items
+  from a backlog of 100,000, without a scope and in 1,000 scopes.
 
 To measure on another machine, run `dotnet run --project Moltaro.Work.Measurements -c Release`
 from `src`, with the variables of [Building](#building).

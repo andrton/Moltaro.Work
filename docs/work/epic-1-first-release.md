@@ -744,7 +744,7 @@ sprint.
 | S15R | The architect's list after Stage 4 | Refactoring | Done, in one review round |
 | S15A | MySQL's joins to the tables of scopes and keys, its schema script run as it is, and a probe of PostgreSQL's cancellations | Full | Done, in two review rounds, with a breaker |
 | S16 | The measurements and the explanations | Light | Done, in three review rounds |
-| S16A | The index of scoped queues, on all three providers, whose scoped claim met the owner's rule in S16 | Full | Not started |
+| S16A | The index of scoped queues, on all three providers, whose scoped claim met the owner's rule in S16 | Full | Done, in two review rounds, with a breaker |
 | S17 | Merged into S16 | — | — |
 | S18 | The release of 0.1.0 | Light | Not started |
 
@@ -3048,6 +3048,24 @@ provider's `StaleStatisticsTests` alone (#29), both merged.
     that a row which another transaction changed after the claim's snapshot stays locked once the recheck refuses it.
   - **Left as it is.** The look's estimated cost passes PostgreSQL's `jit_above_cost` at about 1,400,000 waiting items,
     beyond the bound of the brief. Nothing is built for it.
+- **The outcome** (5 December 2026).
+  - **Review round 2** found nothing that blocks. Its two P4s are fixed:
+    - the block case of each provider's `StaleStatisticsTests` has 10,000 items, so that the old form fails it by a wide
+      margin; MySQL's has 5,000, because its forced index rules out that plan;
+    - the held-scopes case bounds a claim as well as a look.
+  - **The breaker** found no failure. Rerun at the fixes, its lock probe on SQL Server now and then saw an `OBJECT X`
+    lock of subtype `UPDSTATS` on the item table: SQL Server's own statistics update inside the claim. It covers no
+    row, blocks no claim, enqueue or look, and occurs as well before this sprint, so nothing changes.
+  - **The coordinator's run** on a machine that ran nothing else: PostgreSQL, SQL Server and MySQL each keep the rule's
+    thresholds.
+
+    | Figure | PostgreSQL | SQL Server | MySQL |
+    | --- | --- | --- | --- |
+    | One scoped claim of 20, the median of 10 | 4.3 ms | 10.7 ms | 10.7 ms |
+    | The drain of 20,000 items without a scope | 81.5 s | 170.5 s | 227.4 s |
+    | The drain of 20,000 scoped items | 103.8 s | 193.7 s | 234.4 s |
+
+    `README.md` records every figure of that run in "Performance".
 
 ### S18 · The release of 0.1.0
 
