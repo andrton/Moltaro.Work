@@ -1,14 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>The PostgreSQL provider of Moltaro.Work, durable background work for .NET in the application's own database. It holds the store on PostgreSQL 15 or later and the versioned script of its schema.</Description>
+    <Description>The PostgreSQL provider of Moltaro.Work, durable background work for .NET in the application's own database. It holds the store on PostgreSQL 15 or later and the versioned scripts of its schema.</Description>
     <PackageTags>$(PackageTags);postgresql</PackageTags>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Read by PostgreSqlWorkStore.SchemaScript. -->
+    <!-- Read by PostgreSqlWorkStore.GetSchemaScript. -->
     <EmbeddedResource Include="Schema\version-1.sql" />
+    <EmbeddedResource Include="Schema\version-2.sql" />
   </ItemGroup>
 
   <ItemGroup>

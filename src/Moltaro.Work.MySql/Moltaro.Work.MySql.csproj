@@ -1,14 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>The MySQL provider of Moltaro.Work, durable background work for .NET in the application's own database. It holds the store on MySQL 8.4 or later and the versioned script of its schema.</Description>
+    <Description>The MySQL provider of Moltaro.Work, durable background work for .NET in the application's own database. It holds the store on MySQL 8.4 or later and the versioned scripts of its schema.</Description>
     <PackageTags>$(PackageTags);mysql</PackageTags>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Read by MySqlWorkStore.SchemaScript. -->
+    <!-- Read by MySqlWorkStore.GetSchemaScript. -->
     <EmbeddedResource Include="Schema\version-1.sql" />
+    <EmbeddedResource Include="Schema\version-2.sql" />
   </ItemGroup>
 
   <ItemGroup>

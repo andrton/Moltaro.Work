@@ -1,9 +1,10 @@
 # Storage
 
-**Schema version 1.** What the provider contract does to the items of a queue, what the tables of
+**Schema version 2.** What the provider contract does to the items of a queue, what the tables of
 the schema mean, and what each database needs. The schema is part of the public contract: the
-provider's store creates the tables where they are missing, or the application creates them with
-the provider's script and its own migration tool, and an application may read them.
+provider's store creates the tables where they are missing and brings an older version up, or the
+application does with the provider's scripts and its own migration tool, and an application may
+read them.
 
 ## The provider contract
 
@@ -108,22 +109,23 @@ one scoped claim of 20 over a backlog of 100,000 due items in 1,000 scopes and, 
 takes 100 ms or less, the drain of 20,000 items of that backlog beside the drain of 20,000 items of
 a backlog of 100,000 without a scope. [`README.md`](../README.md#performance) gives the figures.
 
-Three operations change no item. `ApplySchemaAsync` creates the version of the schema that the
-store needs where the schema is missing, changes nothing where that version is in place, and fails
-with `InvalidOperationException`, naming both versions, where another version is found. The
-application calls it, usually once at its start, before a worker runs; the core never does. Two
-calls at once both end with the schema in place, one perhaps waiting for the other, without an
-advisory lock. It needs the rights to create tables; an application whose database user lacks them
-applies the script with its own migration tool. It does not check the database's settings.
-`CheckDatabaseAsync` checks the schema version and the settings the provider needs, and names in
-its `InvalidOperationException` what it found. `GetNextDueAsync` returns two durations from the
-database's now: until an item may be claimed, zero once a lease has ended and never the time until
-a lease ends, which in a scoped queue leaves out a waiting item whose scope is held, so that it does
-not hide the later due times of the other scopes; and until an item is expired, a finished run by
-the finished retention and a dead item by the dead retention. The same statement returns what the
-worker's gauges report: the number of the queue's waiting items, due or not, and the time since the
-due time of the earliest of them that is due, none when no waiting item is due. It counts the
-waiting items, so its cost grows with them.
+Three operations change no item. `ApplySchemaAsync` brings the schema to the version that the
+store needs where it is missing or older, through the step of each version it lacks, in order,
+changes nothing where that version is in place, and fails with `InvalidOperationException`, naming
+both versions, where another version is found. The application calls it, usually once at its start,
+before a worker runs; the core never does. Calls at once all end with one version row, the one the
+store needs, one perhaps waiting for another, without an advisory lock. It needs the rights to
+create tables; an application whose database user lacks them applies the scripts with its own
+migration tool. It does not check the database's settings. `CheckDatabaseAsync` checks the schema
+version and the settings the provider needs, and names in its `InvalidOperationException` what it
+found; for a missing or an earlier version it says how to bring the database up.
+`GetNextDueAsync` returns two durations from the database's now: until an item may be claimed,
+zero once a lease has ended and never the time until a lease ends, which in a scoped queue leaves
+out a waiting item whose scope is held, so that it does not hide the later due times of the other
+scopes; and until an item is expired, a finished run by the finished retention and a dead item by
+the dead retention. The same statement returns what the worker's gauges report: the number of the
+queue's waiting items, due or not, and the time since the due time of the earliest of them that is
+due, none when no waiting item is due. It counts the waiting items, so its cost grows with them.
 
 ## What waiting costs
 
@@ -148,12 +150,13 @@ costs. A worker sends no statement while it waits; an idle one looks once per id
   transaction keeps a due item locked, each batch also costs a claim and a look, or a hand-on while
   no lane is free.
 
-## The schema, version 1
+## The schema, version 2
 
-The same three tables in every database, and on MySQL two tables of the active keys besides, created
-by the provider's script in the connection's default schema: `ApplySchemaAsync` applies it where it is missing, or the application applies it
-with its own migration tool. The script is the one text of the schema; the section of each
-database below links it, and this document says what it means.
+The same four tables in every database, and on MySQL two tables of the active keys besides, created
+by the provider's scripts in the connection's default schema: `ApplySchemaAsync` applies them where
+they are missing or older, or the application applies them with its own migration tool. The scripts
+are the one text of the schema; the section of each database below links them, and this document
+says what they mean.
 
 `moltaro_work_item` holds the items of every queue:
 
@@ -189,11 +192,41 @@ range of their own under the retention of their state.
 the held item's `item_id`. Its primary key on `queue` and `scope` is the scope rule, kept without
 advisory locks.
 
-`moltaro_work_schema` holds one row, the version of the schema, which is its primary key. A later
-version comes with a script that changes the tables and that row, and a store refuses, in
-`ApplySchemaAsync` and in `CheckDatabaseAsync`, a database whose version is not its own. Version 1
-is the only version so far; bringing an earlier version up to a later one is planned with the later
-version.
+`moltaro_work_report` is created empty, for the report of dead items, which is planned; until it
+comes, no statement reads or writes the table. A row will stand for the pending report of one dead
+item:
+
+| Column | Meaning |
+| --- | --- |
+| `item_id` | The dead item's id, the primary key. No foreign key, so that retention deletes the item alone |
+| `queue` | The item's queue |
+| `fence` | The fence of the claim whose give-up made the item dead |
+| `due_at` | When the report may be taken: the give-up's now, then a take's now plus its lease |
+
+Its columns have the types and collations of the same columns of `moltaro_work_item`, and its
+index on `queue` and `due_at` serves the take of a queue's due reports.
+
+`moltaro_work_schema` holds one row, the version of the schema, which is its primary key. Each
+version has a script, its step: the script of version 1 creates the tables of version 1, as 0.1
+released it, and the script of version 2 brings a schema of version 1 up to version 2, adding
+`moltaro_work_report` and changing the row from 1 to 2. Creating the table takes no lock on
+`moltaro_work_item`, because no foreign key points to it.
+
+- **The steps.** `ApplySchemaAsync` applies, in order, every step that the database lacks: both
+  where there is no schema, the step of version 2 at version 1, none at version 2. A migration tool
+  applies the same scripts, each once and in the order of their versions; `GetSchemaScript(version)`
+  of each store returns them. Nothing brings a schema down.
+- **Refusals.** A store refuses, in `ApplySchemaAsync` and in `CheckDatabaseAsync`, a database whose
+  version is neither its own nor an earlier one. `CheckDatabaseAsync` refuses an earlier one too,
+  naming both versions and saying that `ApplySchemaAsync`, or the script of version 2, brings it
+  up: a worker on version 1 ends its run.
+- **Calls at once** end with one version row, 2, also beside a call of 0.1, except that on MySQL a
+  late row 1 of a call of 0.1 may stay beside it until the next `ApplySchemaAsync`; the section of
+  each database says how.
+- **0.1 beside version 2.** A process of 0.1 refuses version 2 in `ApplySchemaAsync` and
+  `CheckDatabaseAsync`, so a worker of 0.1 does not start on it, apart from MySQL while such a
+  late row 1 stays, which lets 0.1 start; one that already runs keeps working, because version 2
+  only adds a table. An enqueue of either version works on a schema of either version.
 
 Rules every provider keeps:
 
@@ -243,12 +276,17 @@ item is deleted after success, so only its waiting, held and dead rows are there
 - **Version.** PostgreSQL 15 or later, the oldest release supported on 26 November 2026.
 - **Database.** Its encoding is UTF8. `CheckDatabaseAsync` checks it together with the schema
   version.
-- **Script.**
-  [`src/Moltaro.Work.PostgreSql/Schema/version-1.sql`](../src/Moltaro.Work.PostgreSql/Schema/version-1.sql),
-  which `PostgreSqlWorkStore.SchemaScript` returns. `ApplySchemaAsync` applies it where it is
-  missing, in one transaction, all or nothing; an application with a migration tool of its own
-  applies it once with that tool instead. The tables are created in the connection's default
-  schema, the first of its `search_path`, where the store looks for them.
+- **Scripts.**
+  [`version-1.sql`](../src/Moltaro.Work.PostgreSql/Schema/version-1.sql) and
+  [`version-2.sql`](../src/Moltaro.Work.PostgreSql/Schema/version-2.sql) in
+  `src/Moltaro.Work.PostgreSql/Schema`, which `PostgreSqlWorkStore.GetSchemaScript(1)` and `(2)`
+  return. `ApplySchemaAsync` applies the steps that the database lacks in one transaction, all or
+  nothing; an application with a migration tool of its own applies each once with that tool
+  instead. Of two calls at once that find a step missing, the CREATE TABLE of the later one waits
+  for the earlier one's transaction and then fails as a duplicate: the later call reads the version
+  again and applies the steps still missing, so one that loses to a call of 0.1 on an empty
+  database applies step 2. The tables are created in the connection's default schema, the first of
+  its `search_path`, where the store looks for them.
 - **Isolation.** The store's own transactions run at READ COMMITTED, which it sets on each. The
   caller's transaction of an enqueue may run at any isolation.
 - **Rights.** The role of an enqueue needs, besides its rights on the tables, USAGE on the sequence
@@ -281,14 +319,19 @@ bytes.
   of filtered indexes: ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT,
   CONCAT_NULL_YIELDS_NULL and QUOTED_IDENTIFIER ON, and NUMERIC_ROUNDABORT OFF. The defaults of
   Microsoft.Data.SqlClient meet them at a compatibility level of 90 or higher.
-- **Script.**
-  [`src/Moltaro.Work.SqlServer/Schema/version-1.sql`](../src/Moltaro.Work.SqlServer/Schema/version-1.sql),
-  which `SqlServerWorkStore.SchemaScript` returns: one batch, without `GO`. `ApplySchemaAsync`
-  applies it where it is missing, in one transaction, all or nothing; an application with a
-  migration tool of its own applies it once with that tool instead. It sets the SET options
-  itself, because `sqlcmd` leaves QUOTED_IDENTIFIER OFF. The tables are created in the
-  connection's default schema, where the store looks for them. Lock escalation is off for the
-  item table, so that a large claim or delete never locks every queue.
+- **Scripts.**
+  [`version-1.sql`](../src/Moltaro.Work.SqlServer/Schema/version-1.sql) and
+  [`version-2.sql`](../src/Moltaro.Work.SqlServer/Schema/version-2.sql) in
+  `src/Moltaro.Work.SqlServer/Schema`, which `SqlServerWorkStore.GetSchemaScript(1)` and `(2)`
+  return: one batch each, without `GO`. `ApplySchemaAsync` applies the steps that the database
+  lacks in one transaction, all or nothing; an application with a migration tool of its own
+  applies each once with that tool instead. Of two calls at once that find a step missing, the
+  CREATE TABLE of the later one waits for the earlier one's transaction and then fails as an
+  object that exists: the later call reads the version again and applies the steps still missing,
+  so one that loses to a call of 0.1 on an empty database applies step 2. The script of version 1
+  sets the SET options itself, because `sqlcmd` leaves QUOTED_IDENTIFIER OFF. The tables are
+  created in the connection's default schema, where the store looks for them. Lock escalation is
+  off for the item table, so that a large claim or delete never locks every queue.
 - **Isolation.** The store's own transactions run at READ COMMITTED. The caller's transaction of an
   enqueue may run at any isolation.
 - **Errors of an enqueue.** At any isolation an enqueue may fail as a deadlock victim (1205), and
@@ -317,17 +360,25 @@ and, once it committed, leaves its item out with a warning instead of failing wi
 
 - **Version.** MySQL 8.4 or later, with InnoDB tables and row-based binary logging, because reads
   that skip locked rows are unsafe for statement-based replication. MariaDB is not supported.
-- **Script.**
-  [`src/Moltaro.Work.MySql/Schema/version-1.sql`](../src/Moltaro.Work.MySql/Schema/version-1.sql),
-  which `MySqlWorkStore.SchemaScript` returns. `ApplySchemaAsync` applies it where it is
-  missing; an application with a migration tool of its own applies it once with that tool
-  instead. MySQL commits every `CREATE TABLE` at once, also inside a transaction, so a script
-  or a call of `ApplySchemaAsync` that fails halfway leaves the tables it created behind. The
-  script creates each table only where it is missing and writes its version row last, after the
-  last table, so the version row proves the tables, and the script applied again, by
-  `ApplySchemaAsync` where the row is missing or by the migration tool, completes what a run that
-  failed halfway left. The tables are created in the connection's database, its default schema,
-  where the store looks for them.
+- **Scripts.**
+  [`version-1.sql`](../src/Moltaro.Work.MySql/Schema/version-1.sql) and
+  [`version-2.sql`](../src/Moltaro.Work.MySql/Schema/version-2.sql) in
+  `src/Moltaro.Work.MySql/Schema`, which `MySqlWorkStore.GetSchemaScript(1)` and `(2)` return.
+  `ApplySchemaAsync` applies the steps that the database lacks; an application with a migration
+  tool of its own applies each once with that tool instead. MySQL commits every `CREATE TABLE` at
+  once, also inside a transaction, so a script or a call of `ApplySchemaAsync` that fails halfway
+  leaves the tables it created behind. Each script creates each table only where it is missing and
+  writes its version last, after its last table, so a version proves the tables of its step, and
+  the script applied again, by `ApplySchemaAsync` where the version is missing or earlier or by the
+  migration tool, completes what a run that failed halfway left. The version write of version 2
+  inserts the row 2 where it is missing and deletes the row 1. A run of the script of version 1
+  that began before another call reached version 2 may insert its row 1 after that write: the
+  store reads the highest version, so that row changes nothing for it, and the next
+  `ApplySchemaAsync` deletes it. A step 2, of `ApplySchemaAsync` or a run of `version-2.sql`, that
+  stops between its insert and its delete leaves the rows 1 and 2 the same way, until the next
+  call of 0.2. Until then a process of 0.1, which reads the row 1, starts on version 2 and works
+  as on version 1, because version 2 only adds a table. The tables are
+  created in the connection's database, its default schema, where the store looks for them.
 - **Isolation.** The store's own transactions run at READ COMMITTED, which it sets on each. The
   caller's transaction of an enqueue may run at any isolation. MySqlConnector sets the level of
   each transaction it begins for the session, REPEATABLE READ where none is named, so only a

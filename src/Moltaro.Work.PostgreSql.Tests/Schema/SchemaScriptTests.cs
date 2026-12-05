@@ -3,8 +3,8 @@ using Moltaro.Work.PostgreSql.Tests.Database;
 
 namespace Moltaro.Work.PostgreSql.Tests.Schema;
 
-// The schema script of version 1. The database of the run was created empty and given the script
-// (PostgreSqlDatabase), so the run itself applies the script to an empty database.
+// The schema scripts of versions 1 and 2. The database of the run was created empty and given both scripts in order
+// (PostgreSqlDatabase), so the run itself applies them to an empty database.
 public sealed class SchemaScriptTests
 {
     private readonly PostgreSqlDatabase _database;
@@ -32,7 +32,7 @@ public sealed class SchemaScriptTests
             }
         }
 
-        Assert.Equal([1], versions);
-        Assert.Equal(1, PostgreSqlWorkStore.SchemaVersion);
+        Assert.Equal([2], versions);
+        Assert.Equal(2, PostgreSqlWorkStore.SchemaVersion);
     }
 }

@@ -8,7 +8,7 @@ using MySqlConnector;
 
 namespace Moltaro.Work.MySql.Tests.Database;
 
-// The database of one test class: created empty on the server that MOLTARO_WORK_MYSQL names, given the schema script,
+// The database of one test class: created empty on the server that MOLTARO_WORK_MYSQL names, given the schema scripts,
 // shared by the cases of the class and dropped after them. Without the variable every test fails, because a provider is
 // never tested without its database. A case of the area Schema gets an empty database of its own. The cases of a class
 // run one after another, so no case of another class writes to its tables: at REPEATABLE READ InnoDB may copy the
@@ -60,12 +60,8 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         await CreateAsync(cancellationToken);
-
-        // MySQL commits every CREATE TABLE at once, so a transaction would not keep a failure from leaving half of the
-        // schema behind; the database is dropped after the cases of its class either way.
-        await using MySqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
-        await using var apply = new MySqlCommand(MySqlWorkStore.SchemaScript, connection);
-        await apply.ExecuteNonQueryAsync(cancellationToken);
+        await ApplySchemaScriptAsync(1, cancellationToken);
+        await ApplySchemaScriptAsync(2, cancellationToken);
     }
 
     public override async ValueTask DisposeAsync()
@@ -100,6 +96,20 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
         await empty.CreateAsync(cancellationToken);
 
         return empty;
+    }
+
+    public override string GetSchemaScript(int version)
+    {
+        return MySqlWorkStore.GetSchemaScript(version);
+    }
+
+    // MySQL commits every CREATE TABLE at once, so a transaction would not keep a failure from leaving half of the script
+    // behind; the database is dropped after the cases of its class either way.
+    public override async Task ApplySchemaScriptAsync(int version, CancellationToken cancellationToken)
+    {
+        await using MySqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
+        await using var apply = new MySqlCommand(GetSchemaScript(version), connection);
+        await apply.ExecuteNonQueryAsync(cancellationToken);
     }
 
     public override IWorkStore CreateStore()

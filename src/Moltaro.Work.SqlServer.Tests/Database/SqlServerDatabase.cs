@@ -10,7 +10,7 @@ using Moltaro.Work.TestSupport.Conformance;
 namespace Moltaro.Work.SqlServer.Tests.Database;
 
 // The database of one test run: created empty on the server that MOLTARO_WORK_SQLSERVER names, with
-// READ_COMMITTED_SNAPSHOT ON as the store needs it, given the schema script, shared by every test of the run and dropped
+// READ_COMMITTED_SNAPSHOT ON as the store needs it, given the schema scripts, shared by every test of the run and dropped
 // at its end. Without the variable every test fails, because a provider is never tested without its database. A case of
 // the area Schema gets an empty database of its own.
 public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
@@ -53,15 +53,8 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         await CreateAsync(readCommittedSnapshot: true, cancellationToken);
-
-        // The script runs in one transaction, so that a failure leaves no half of the schema behind.
-        await using DbConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
-        await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await using DbCommand apply = connection.CreateCommand();
-        apply.Transaction = transaction;
-        apply.CommandText = SqlServerWorkStore.SchemaScript;
-        await apply.ExecuteNonQueryAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await ApplySchemaScriptAsync(1, cancellationToken);
+        await ApplySchemaScriptAsync(2, cancellationToken);
     }
 
     public override async ValueTask DisposeAsync()
@@ -106,6 +99,23 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         await empty.CreateAsync(readCommittedSnapshot, cancellationToken);
 
         return empty;
+    }
+
+    public override string GetSchemaScript(int version)
+    {
+        return SqlServerWorkStore.GetSchemaScript(version);
+    }
+
+    // The script runs in one transaction, so that a failure leaves no half of it behind.
+    public override async Task ApplySchemaScriptAsync(int version, CancellationToken cancellationToken)
+    {
+        await using DbConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
+        await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using DbCommand apply = connection.CreateCommand();
+        apply.Transaction = transaction;
+        apply.CommandText = GetSchemaScript(version);
+        await apply.ExecuteNonQueryAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 
     public override IWorkStore CreateStore()

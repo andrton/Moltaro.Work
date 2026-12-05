@@ -1,14 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>The SQL Server provider of Moltaro.Work, durable background work for .NET in the application's own database. It holds the store on SQL Server 2019 or later and Azure SQL Database and the versioned script of its schema.</Description>
+    <Description>The SQL Server provider of Moltaro.Work, durable background work for .NET in the application's own database. It holds the store on SQL Server 2019 or later and Azure SQL Database and the versioned scripts of its schema.</Description>
     <PackageTags>$(PackageTags);sqlserver</PackageTags>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Read by SqlServerWorkStore.SchemaScript. -->
+    <!-- Read by SqlServerWorkStore.GetSchemaScript. -->
     <EmbeddedResource Include="Schema\version-1.sql" />
+    <EmbeddedResource Include="Schema\version-2.sql" />
   </ItemGroup>
 
   <ItemGroup>

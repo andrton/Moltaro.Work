@@ -15,8 +15,8 @@ found. A database error in that check, such as a server out of reach, does not e
 worker reports it through `Failed` and tries again after its `FailureDelay`.
 
 The tables are created in the connection's default schema, by `ApplySchemaAsync` of the store
-where they are missing, or by the application with the provider's script and its own migration
-tool. The application owns the driver's data source that the store is created over, and
+where they are missing or older, or by the application with the provider's scripts and its own
+migration tool. The application owns the driver's data source that the store is created over, and
 disposes it.
 
 The packages need .NET 10 and the Microsoft.Extensions abstractions 10.0 or later, and fit
@@ -38,9 +38,11 @@ the version below or later; its tests run on that version:
   sequence of `id` of `moltaro_work_item`. Applying the schema needs the right to create
   tables.
 - **Schema.** `ApplySchemaAsync` applies it in one transaction, in the first schema of the
-  connection's `search_path`. A role without the right to create tables applies
-  [the script](../src/Moltaro.Work.PostgreSql/Schema/version-1.sql), which
-  `PostgreSqlWorkStore.SchemaScript` returns, with its own migration tool.
+  connection's `search_path`, and brings a schema of version 1 up. A role without the right to
+  create tables applies [version 1](../src/Moltaro.Work.PostgreSql/Schema/version-1.sql) and
+  [version 2](../src/Moltaro.Work.PostgreSql/Schema/version-2.sql), which
+  `PostgreSqlWorkStore.GetSchemaScript(1)` and `(2)` return, in that order (on a database of
+  0.1, version 2 alone), with its own migration tool.
 - **Store.** A `PostgreSqlWorkStore` over an `NpgsqlDataSource`. In a generic host, as sample
   04 registers it:
 
@@ -61,10 +63,12 @@ The details are in [storage, PostgreSQL](storage.md#postgresql).
   CONCAT_NULL_YIELDS_NULL and QUOTED_IDENTIFIER ON, and NUMERIC_ROUNDABORT OFF. The defaults
   of Microsoft.Data.SqlClient meet them at a compatibility level of 90 or higher.
 - **Rights.** Rights on the tables. Applying the schema needs the right to create tables.
-- **Schema.** `ApplySchemaAsync` applies it in one transaction. A user without the right to
-  create tables applies [the script](../src/Moltaro.Work.SqlServer/Schema/version-1.sql),
-  which `SqlServerWorkStore.SchemaScript` returns, one batch without `GO`, with its own
-  migration tool.
+- **Schema.** `ApplySchemaAsync` applies it in one transaction and brings a schema of version 1
+  up. A user without the right to create tables applies
+  [version 1](../src/Moltaro.Work.SqlServer/Schema/version-1.sql) and
+  [version 2](../src/Moltaro.Work.SqlServer/Schema/version-2.sql), which
+  `SqlServerWorkStore.GetSchemaScript(1)` and `(2)` return, each one batch without `GO`, in that
+  order (on a database of 0.1, version 2 alone), with its own migration tool.
 - **Store.** A `SqlServerWorkStore` over a data source of Microsoft.Data.SqlClient; its
   constructor opens no connection. In a generic host, the application registers the
   `DbDataSource` that `SqlClientFactory.Instance.CreateDataSource(connectionString)` returns as
@@ -88,11 +92,13 @@ The details are in [storage, SQL Server](storage.md#sql-server).
 - **Rights.** Besides its rights on the tables, the database user needs CREATE TEMPORARY
   TABLES; without it the store's operations fail with error 1044. Applying the schema needs
   the right to create tables.
-- **Schema.** `ApplySchemaAsync` applies it in the connection's database. MySQL commits every
-  `CREATE TABLE` at once, so a run that fails halfway leaves tables behind, and the next
-  `ApplySchemaAsync` completes them. A user without the right to create tables applies
-  [the script](../src/Moltaro.Work.MySql/Schema/version-1.sql), which
-  `MySqlWorkStore.SchemaScript` returns, with its own migration tool.
+- **Schema.** `ApplySchemaAsync` applies it in the connection's database and brings a schema of
+  version 1 up. MySQL commits every `CREATE TABLE` at once, so a run that fails halfway leaves
+  tables behind, and the next `ApplySchemaAsync` completes them. A user without the right to
+  create tables applies [version 1](../src/Moltaro.Work.MySql/Schema/version-1.sql) and
+  [version 2](../src/Moltaro.Work.MySql/Schema/version-2.sql), which
+  `MySqlWorkStore.GetSchemaScript(1)` and `(2)` return, in that order (on a database of 0.1,
+  version 2 alone), with its own migration tool.
 - **Store.** A `MySqlWorkStore` over a `MySqlDataSource` of MySqlConnector; its constructor
   opens no connection. In a generic host, the application registers its `MySqlDataSource` as a
   singleton, and `AddWork` creates the store over it, as on PostgreSQL. The store over its data
@@ -288,6 +294,40 @@ but only at their idle bound, `WorkWorkerOptions.IdleBound`, one minute by defau
 The metric `moltaro.work.idle_claims` shows it: it counts the items that workers found only
 at their idle bound, so a missing wake shows as a rising count. See [Metrics](#metrics).
 
+### Upgrading from 0.1
+
+0.2 needs schema version 2, which adds one table, `moltaro_work_report`, to the tables of 0.1;
+its workers refuse version 1 at their start. So the database comes first, then the workers:
+
+1. Bring the database to version 2: `ApplySchemaAsync` of the store of 0.2 does it, or a
+   migration tool applies the script of version 2, which `GetSchemaScript(2)` returns. It may
+   run while the processes of 0.1 work: creating the table takes no lock on the item table, and
+   a process of 0.1 that already runs keeps working on version 2.
+2. Deploy the processes of 0.2. A worker that starts on version 1 ends its run with an
+   `InvalidOperationException` that names both versions and says how to bring the database up.
+   A process that only enqueues may be deployed before or after the upgrade: an enqueue of
+   either version works on a schema of either version.
+
+An application that calls `ApplySchemaAsync` at its start, as sample 04 does, makes both steps
+in one deployment: its first process of 0.2 brings the database up before its workers run, and
+several processes may call it at once.
+
+A process of 0.1 that applies the schema or runs workers, started after the upgrade by a restart
+during a rollout or by a rollback, does not keep running. Its `ApplySchemaAsync` at its start
+refuses version 2, so the application does not start; without that call, its workers' check
+refuses version 2, and a worker whose run fails stops a generic host, by .NET's default. A
+process of 0.1 that only enqueues keeps running and works. So a rollback goes to a build of 0.2
+or later; nothing brings a schema down. On MySQL, a call of 0.1 that ran beside the upgrade, or
+a step 2 that stopped between its insert of the row 2 and its delete of the row 1, may leave a
+row of version 1 beside the row 2 until the next `ApplySchemaAsync` of 0.2; a process of 0.1
+that reads it starts, and works as on version 1, because version 2 only adds a table.
+
+`SchemaScript` of 0.1 is gone: `GetSchemaScript(1)` returns its text, and `GetSchemaScript(2)`
+the step of version 2, so a migration that used `SchemaScript` changes with the package update.
+A migration tool applies each script once, in the order of the versions: the scripts of
+versions 1 and 2 to a new database, the script of version 2 to a database of 0.1.
+[The schema](storage.md#the-schema-version-2) says what each step does.
+
 ## Log lines
 
 A worker that `AddWorkWorker` registers writes these lines through the container's
@@ -391,11 +431,15 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   and writes no log line; the counter `moltaro.work.deferrals` shows it, and a handler that
   needs a bound keeps one in its own data and gives the item up.
   [Deferring an item](#deferring-an-item).
-- **One schema version:** version 1 is the only one, and bringing a database up to a later
-  version comes with that version. [The schema](storage.md#the-schema-version-1).
+- **No downgrade:** a database brought to schema version 2 stays there. A process of 0.1 that
+  applies the schema or runs workers, started on it, does not keep running, refused by its
+  `ApplySchemaAsync` or its workers' check, so a rollback goes to a build of 0.2 or later; one
+  that already runs keeps working, and on MySQL a call of 0.1 beside the upgrade, or an upgrade
+  stopped halfway, may let 0.1 start until the next `ApplySchemaAsync` of 0.2.
+  [Upgrading from 0.1](#upgrading-from-01).
 - **Limits that the schema fixes:** a queue name is at most 100 characters, a key and a scope
   at most 200, and a key or a scope does not end with a space, because SQL Server ignores
-  trailing spaces when it compares. [The schema](storage.md#the-schema-version-1).
+  trailing spaces when it compares. [The schema](storage.md#the-schema-version-2).
 - **The question for the next due time grows with the queue:** it counts the queue's waiting
   items, so its cost grows with them. [The provider contract](storage.md#the-provider-contract).
 - **A scoped claim reads past a crowded scope:** where many items of one scope fall due before
@@ -420,7 +464,8 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   core:** the options are set in code, and the hosting package writes the log lines.
   [Log lines](#log-lines).
 - **No configurable table names:** the tables live in the connection's default schema.
-  [The schema](storage.md#the-schema-version-1).
-- **No migration runner:** the store applies its schema where it is missing, or the
-  application applies the script with its own migration tool, by decision D11.
+  [The schema](storage.md#the-schema-version-2).
+- **No migration runner:** the store brings only its own schema up, through the steps that a
+  database lacks, or the application applies the script of each step with its own migration
+  tool, by decision D11.
   [Concept §6](concept.md#6-decisions).

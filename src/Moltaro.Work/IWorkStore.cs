@@ -42,30 +42,31 @@ namespace Moltaro.Work;
 public interface IWorkStore
 {
     /// <summary>
-    /// Applies the provider's schema where it is missing in the store's database: creates the version of the schema
-    /// that the store needs, and changes nothing where that version is in place.
+    /// Applies the provider's schema where it is missing or older in the store's database: brings it to the version of
+    /// the schema that the store needs, and changes nothing where that version is in place.
     /// </summary>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
     /// <returns>A task that completes when the version of the schema that the store needs is in place.</returns>
     /// <remarks>
     /// <para>
-    /// The application calls it, usually once at its start, before a worker runs; the core never calls it. Version 1
-    /// is the only version of the schema so far. A later version is planned to come with the steps that bring an
-    /// earlier one up to it.
+    /// The application calls it, usually once at its start, before a worker runs; the core never calls it. Each version
+    /// of the schema has a step: the first creates the schema, and each later one brings the version before it up. The
+    /// call applies, in order, every step that the database lacks: all of them where there is no schema, and those after
+    /// its version where it is older. It never brings a schema down.
     /// </para>
     /// <para>
-    /// Two calls at once, from processes of one application, both end with the schema in place; one may wait for the
-    /// other. No advisory lock is used.
+    /// Calls at once, from processes of one application, all end with the version that the store needs in place; one
+    /// may wait for another. No advisory lock is used.
     /// </para>
     /// <para>
     /// It needs the rights to create tables. An application whose database user lacks them applies the provider's
-    /// schema script with its own migration tool instead. It does not check the settings of the database;
+    /// schema scripts with its own migration tool instead. It does not check the settings of the database;
     /// <see cref="CheckDatabaseAsync"/> does.
     /// </para>
     /// </remarks>
     /// <exception cref="InvalidOperationException">
-    /// Reported by the task: another version of the schema is in the database, both versions named in the message, as
-    /// <see cref="CheckDatabaseAsync"/> reports it.
+    /// Reported by the task: a version of the schema that the store cannot bring up, such as a later one, is in the
+    /// database, both versions named in the message, as <see cref="CheckDatabaseAsync"/> reports it.
     /// </exception>
     Task ApplySchemaAsync(CancellationToken cancellationToken);
 
@@ -75,9 +76,14 @@ public interface IWorkStore
     /// </summary>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
     /// <returns>A task that completes when the database fits.</returns>
+    /// <remarks>
+    /// It changes nothing: a database without the schema, or with an earlier version of it, is refused until
+    /// <see cref="ApplySchemaAsync"/> or the application's migration tool brings it up.
+    /// </remarks>
     /// <exception cref="InvalidOperationException">
-    /// Reported by the task: the schema version found is not the one needed, both named in the message, or a setting
-    /// that the provider needs is off, named in the message.
+    /// Reported by the task: the schema version found is not the one needed, both named in the message, which for a
+    /// missing or an earlier version says how to bring the database up; or a setting that the provider needs is off,
+    /// named in the message.
     /// </exception>
     Task CheckDatabaseAsync(CancellationToken cancellationToken);
 

@@ -18,11 +18,11 @@ namespace Moltaro.Work.SqlServer;
 /// because under that setting a plain read does not skip locked rows.
 /// </para>
 /// <para>
-/// Its tables are those of <see cref="SchemaScript"/>, of version <see cref="SchemaVersion"/>, in the connection's
-/// default schema. <see cref="ApplySchemaAsync"/> applies the script where it is missing, in one transaction, all or
-/// nothing; an application with a migration tool of its own applies the script with that tool instead. Either is done
-/// before a worker runs. Lock escalation is off for the item table, so that a large claim or delete never locks every
-/// queue.
+/// Its tables are those of the scripts of <see cref="GetSchemaScript"/>, up to version <see cref="SchemaVersion"/>, in
+/// the connection's default schema. <see cref="ApplySchemaAsync"/> applies the scripts of the versions that are
+/// missing, in one transaction, all or nothing; an application with a migration tool of its own applies the scripts
+/// with that tool instead. Either is done before a worker of this version runs. Lock escalation is off for the item
+/// table, so that a large claim or delete never locks every queue.
 /// </para>
 /// <para>
 /// Every session that changes the tables, the caller's included, needs the SET options of filtered indexes:
@@ -53,11 +53,14 @@ namespace Moltaro.Work.SqlServer;
 public sealed class SqlServerWorkStore : IWorkStore
 {
     /// <summary>
-    /// The version of the schema that this store needs and that <see cref="SchemaScript"/> creates. The one row of the
-    /// table <c>moltaro_work_schema</c> holds it; a later version comes with a script that changes the tables and that
-    /// row.
+    /// The version of the schema that this store needs. The one row of the table <c>moltaro_work_schema</c> holds the
+    /// version of a database's schema, and <see cref="GetSchemaScript"/> gives the script of each version up to this
+    /// one.
     /// </summary>
-    public const int SchemaVersion = 1;
+    public const int SchemaVersion = 2;
+
+    // The script of each version, at the index of the version less one, read once from the assembly's resources.
+    private static readonly string[] SchemaScripts = [.. Enumerable.Range(1, SchemaVersion).Select(ReadSchemaScript)];
 
     // The application's data source, from which every operation but an enqueue opens its connection. The application
     // owns it and disposes it.
@@ -96,16 +99,31 @@ public sealed class SqlServerWorkStore : IWorkStore
     }
 
     /// <summary>
-    /// The schema script of version <see cref="SchemaVersion"/>: the text that creates the store's tables in the
-    /// connection's default schema.
+    /// The schema script of one version: the script of version 1 creates the store's tables in the connection's default
+    /// schema, as released in 0.1, and the script of each later version brings a schema of the version before it up to
+    /// that version.
     /// </summary>
+    /// <param name="version">The version whose script is returned, 1 to <see cref="SchemaVersion"/>.</param>
+    /// <returns>
+    /// The text of the script, one batch, without <c>GO</c>. The assembly carries it as an embedded resource, made from
+    /// the provider's source file of the version, such as <c>Schema/version-1.sql</c>.
+    /// </returns>
     /// <remarks>
-    /// <see cref="ApplySchemaAsync"/> applies it where it is missing; an application with a migration tool of its own
-    /// applies it once with that tool instead, before a worker runs. It is one batch, without <c>GO</c>, and sets the
-    /// SET options its filtered indexes need. The assembly carries it as an embedded resource, made from the source
-    /// file <c>Schema/version-1.sql</c> of the provider.
+    /// <see cref="ApplySchemaAsync"/> applies the scripts that a database lacks. An application with a migration tool
+    /// of its own applies them with that tool instead, each once and in the order of their versions, before a worker of
+    /// this version runs: every script on a database without the schema, and on an earlier version the scripts after
+    /// it. The script of version 1 sets the SET options its filtered indexes need.
     /// </remarks>
-    public static string SchemaScript { get; } = ReadSchemaScript();
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="version"/> is below 1 or above <see cref="SchemaVersion"/>.
+    /// </exception>
+    public static string GetSchemaScript(int version)
+    {
+        ArgumentOutOfRangeException.ThrowIfLessThan(version, 1);
+        ArgumentOutOfRangeException.ThrowIfGreaterThan(version, SchemaVersion);
+
+        return SchemaScripts[version - 1];
+    }
 
     /// <inheritdoc/>
     public Task ApplySchemaAsync(CancellationToken cancellationToken)
@@ -1149,50 +1167,78 @@ public sealed class SqlServerWorkStore : IWorkStore
         return new OperationCanceledException("The operation was cancelled through its token.", exception, cancellationToken);
     }
 
-    // Reads the schema's version and applies the script where the schema is missing, in one transaction, all or
-    // nothing. Two calls at once may both find it missing: the CREATE TABLE of the later one waits for the earlier
-    // one's transaction and, once that committed, fails as an object that exists, and the later call reads what the
-    // earlier one created. No advisory lock is needed.
+    // Reads the schema's version and applies the steps after it up to SchemaVersion in one transaction, all or nothing:
+    // every step where the schema is missing, none where SchemaVersion is in place. Two calls at once may both find a
+    // step missing: the CREATE TABLE of the later one waits for the earlier one's transaction and, once that committed,
+    // fails as an object that exists. The later call then reads the version again and applies the steps still missing
+    // in a new transaction, so a call that loses to a call of 0.1 on an empty database applies step 2. A call loses only
+    // to a step that another call committed, so it loses at most once per step; an object that exists after which the
+    // version did not move was of something else, and is the database's error. No advisory lock is needed.
     private async Task ApplySchemaWhereMissingAsync(CancellationToken cancellationToken)
     {
         int? version;
 
-        try
+        while (true)
         {
-            version = await InOwnTransactionAsync(
-                async (connection, transaction) =>
-                {
-                    (int? found, _) = await ReadDatabaseAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
+            // The version that the attempt found, before its steps.
+            int? found = null;
 
-                    if (found is not null)
-                    {
-                        return found;
-                    }
-
-                    await using var apply = new SqlCommand(SchemaScript, connection, transaction);
-                    await apply.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-
-                    return SchemaVersion;
-                },
-                commitWithoutToken: false,
-                cancellationToken).ConfigureAwait(false);
-        }
-        catch (SqlException exception) when (exception.Number == ObjectExists)
-        {
-            // The other call's tables, once it committed; without them the duplicate was of something else, and it is
-            // the database's error.
-            (version, _) = await InOwnTransactionAsync(
-                (connection, transaction) => ReadDatabaseAsync(connection, transaction, cancellationToken),
-                commitWithoutToken: false,
-                cancellationToken).ConfigureAwait(false);
-
-            if (version is null)
+            try
             {
-                throw;
+                version = await InOwnTransactionAsync(
+                    async (connection, transaction) =>
+                    {
+                        (found, _) = await ReadDatabaseAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
+                        int? reached = found;
+
+                        foreach (int step in MissingSteps(found))
+                        {
+                            await using var apply = new SqlCommand(GetSchemaScript(step), connection, transaction);
+                            await apply.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+                            reached = step;
+                        }
+
+                        return reached;
+                    },
+                    commitWithoutToken: false,
+                    cancellationToken).ConfigureAwait(false);
+
+                break;
+            }
+            catch (SqlException exception) when (exception.Number == ObjectExists)
+            {
+                // The other call's steps, once it committed.
+                (int? reached, _) = await InOwnTransactionAsync(
+                    (connection, transaction) => ReadDatabaseAsync(connection, transaction, cancellationToken),
+                    commitWithoutToken: false,
+                    cancellationToken).ConfigureAwait(false);
+
+                if (reached is null || reached <= (found ?? 0))
+                {
+                    throw;
+                }
             }
         }
 
         CheckSchemaVersion(version);
+    }
+
+    // The versions whose scripts bring a schema of version found up to SchemaVersion, in order: every version where
+    // there is no schema, the versions after found where it is earlier, and none where found is SchemaVersion or a
+    // version that this store cannot bring up, which CheckSchemaVersion refuses.
+    private static IEnumerable<int> MissingSteps(int? found)
+    {
+        if (found is null)
+        {
+            return Enumerable.Range(1, SchemaVersion);
+        }
+
+        if (found is >= 1 and < SchemaVersion)
+        {
+            return Enumerable.Range(found.Value + 1, SchemaVersion - found.Value);
+        }
+
+        return [];
     }
 
     // The schema's version, or null where the schema is missing, and whether the database has READ_COMMITTED_SNAPSHOT
@@ -1209,20 +1255,31 @@ public sealed class SqlServerWorkStore : IWorkStore
         return (reader.IsDBNull(0) ? null : reader.GetInt32(0), reader.GetBoolean(1));
     }
 
-    // Refuses a schema that is missing or of another version than the one this store needs, naming both.
+    // Refuses a schema that is missing or of another version than the one this store needs, naming both, and says how
+    // to bring a missing or an earlier one up. Version 1, the one earlier version, takes the script of SchemaVersion.
     private static void CheckSchemaVersion(int? found)
     {
         if (found is null)
         {
             throw new InvalidOperationException(
                 $"The database has no schema of Moltaro.Work, and the SQL Server store needs version {SchemaVersion}: "
-                + "apply it with ApplySchemaAsync, or apply SchemaScript with the application's migration tool.");
+                + "apply it with ApplySchemaAsync, or apply the scripts of GetSchemaScript, in the order of their versions, with the "
+                + "application's migration tool.");
+        }
+
+        if (found is >= 1 and < SchemaVersion)
+        {
+            throw new InvalidOperationException(
+                $"The database has version {found} of the schema of Moltaro.Work, and the SQL Server store needs version {SchemaVersion}: "
+                + $"ApplySchemaAsync brings the database up, or the application's migration tool does with the script of version {SchemaVersion}, "
+                + $"which GetSchemaScript({SchemaVersion}) returns.");
         }
 
         if (found != SchemaVersion)
         {
             throw new InvalidOperationException(
-                $"The database has version {found} of the schema of Moltaro.Work, and the SQL Server store needs version {SchemaVersion}.");
+                $"The database has version {found} of the schema of Moltaro.Work, and the SQL Server store needs version {SchemaVersion}. "
+                + "A later version of the schema needs a later version of Moltaro.Work.");
         }
     }
 
@@ -1328,10 +1385,10 @@ public sealed class SqlServerWorkStore : IWorkStore
             """;
     }
 
-    private static string ReadSchemaScript()
+    private static string ReadSchemaScript(int version)
     {
         using Stream stream = typeof(SqlServerWorkStore).Assembly
-            .GetManifestResourceStream("Moltaro.Work.SqlServer.Schema.version-1.sql")!;
+            .GetManifestResourceStream($"Moltaro.Work.SqlServer.Schema.version-{version}.sql")!;
         using var reader = new StreamReader(stream);
 
         return reader.ReadToEnd();

@@ -37,9 +37,9 @@ hosting package; nothing of the library depends on it.
 | Package | Holds | Depends on |
 | --- | --- | --- |
 | `Moltaro.Work` | The core: the public contract, the worker and the pure decisions | .NET and Moltaro.Signals |
-| `Moltaro.Work.PostgreSql` | The PostgreSQL store, its SQL and its schema script | The core and Npgsql |
-| `Moltaro.Work.SqlServer` | The SQL Server store, its SQL and its schema script | The core, Microsoft.Data.SqlClient and System.Security.Cryptography.Pkcs |
-| `Moltaro.Work.MySql` | The MySQL store, its SQL and its schema script | The core and MySqlConnector |
+| `Moltaro.Work.PostgreSql` | The PostgreSQL store, its SQL and its schema scripts | The core and Npgsql |
+| `Moltaro.Work.SqlServer` | The SQL Server store, its SQL and its schema scripts | The core, Microsoft.Data.SqlClient and System.Security.Cryptography.Pkcs |
+| `Moltaro.Work.MySql` | The MySQL store, its SQL and its schema scripts | The core and MySqlConnector |
 | `Moltaro.Work.Hosting` | Registration in a .NET generic host and its container | The core and Microsoft.Extensions.Hosting.Abstractions |
 
 ## Inside the core

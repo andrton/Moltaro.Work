@@ -3,8 +3,8 @@ using Moltaro.Work.MySql.Tests.Database;
 
 namespace Moltaro.Work.MySql.Tests.Schema;
 
-// The schema script of version 1. The database was created empty and given the script
-// (MySqlDatabase), so creating it applies the script to an empty database.
+// The schema scripts of versions 1 and 2. The database was created empty and given both scripts in order
+// (MySqlDatabase), so creating it applies them to an empty database.
 public sealed class SchemaScriptTests : IClassFixture<MySqlDatabase>
 {
     private readonly MySqlDatabase _database;
@@ -32,7 +32,7 @@ public sealed class SchemaScriptTests : IClassFixture<MySqlDatabase>
             }
         }
 
-        Assert.Equal([1], versions);
-        Assert.Equal(1, MySqlWorkStore.SchemaVersion);
+        Assert.Equal([2], versions);
+        Assert.Equal(2, MySqlWorkStore.SchemaVersion);
     }
 }
