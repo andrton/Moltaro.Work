@@ -2801,8 +2801,8 @@ provider's `StaleStatisticsTests` alone (#29), both merged.
   version-1 scripts, and rewrites the scoped claim and the next claimable time of each store so that neither reads every
   due item of its queue. Every guarantee of scopes and every exact count stays as it is.
   - **The target.** On each provider one scoped claim of 20 over the owner's backlog takes at most 100 ms, and the
-    scoped drain at most twice the unscoped one: the rule's own thresholds (*waiting for the owner*, question 2 of the
-    planner, 4 December 2026). The coordinator measures both on a quiet machine and records them in `README.md`.
+    scoped drain at most twice the unscoped one: the rule's own thresholds (the owner, 5 December 2026, on question 2
+    of the planner). The coordinator measures both on a quiet machine and records them in `README.md`.
   - **The retries cases.** The sprint also fixes the two cases of `RetriesConformance` that load breaks, as S16's brief
     recorded them.
 - **Where it starts.** S16's figures, from the coordinator's run of 4 December 2026 on a machine that ran nothing else:
@@ -2876,7 +2876,7 @@ provider's `StaleStatisticsTests` alone (#29), both merged.
     one.
   - **An artifact of the planner's harness,** not of the stores: a MySQL user variable compared with the `ascii_bin`
     column `queue` read no index, so the planner's runs used literals, as MySqlConnector sends the store's parameters.
-- **The form: a walk in due order** (*waiting for the owner*, question 1 of the planner, 4 December 2026).
+- **The form: a walk in due order** (the owner, 5 December 2026, on question 1 of the planner).
   - **Why.** On the owner's shape the walk costs a few milliseconds on every provider, and it reads as the claim of a
     queue without scopes does, with two checks more. Its bad case, C, is many items of one scope due before the others,
     a burst of one scope. The skip scan's bad case, B, is many scopes of few items, the usual shape of a scope per
@@ -2920,7 +2920,7 @@ provider's `StaleStatisticsTests` alone (#29), both merged.
 - **The program,** in the implementation commit.
   - **What it measures.** As S16's: the median of ten scoped claims of 20 over the scoped backlog, and the two drains
     where that claim takes 100 ms or less. Each drain takes 20,000 items of its backlog of 100,000, the scoped one
-    stopping at twice the unscoped one (*waiting for the owner*, question 3 of the planner, 4 December 2026).
+    stopping at twice the unscoped one (the owner, 5 December 2026, on question 3 of the planner).
   - **Its outcome.** The rule's line says one of: "kept: a scoped claim within 100 ms and the scoped drain within twice
     the unscoped one"; "missed by the scoped claim", and the drains are not run; "missed by the scoped drain".
   - **Its bound.** S16's author measured MySQL's unscoped drain at about 6 items per second on the loaded machine: about
@@ -2968,8 +2968,8 @@ provider's `StaleStatisticsTests` alone (#29), both merged.
     lock above the filters, and the hand timings of both on A to D before and after, as the planner's table gives
     them; for PostgreSQL also the plans over 1,000,000 items, without JIT.
   - **The figures.** The coordinator runs the program on a machine that runs nothing else. On each provider the scoped
-    claim's median is at most 100 ms and the scoped drain at most twice the unscoped one (*waiting for the owner*,
-    questions 2 and 3).
+    claim's median is at most 100 ms and the scoped drain at most twice the unscoped one (the owner, 5 December 2026,
+    on questions 2 and 3).
   - **A miss** follows the process's rule on a measured fall: the cause, with a control or a profile; the comparison
     with established systems; the alternatives, among them the skip scan on that provider, each kept only with a
     number. The owner is asked only when nothing helped and the target is missed.
