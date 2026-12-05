@@ -336,10 +336,11 @@ from `src`, with the variables of [Building](#building).
 - There is no read API: an application reads the tables with its own SQL.
 - Without a reachable signal host, or without `WakeAsync` after a commit, new work starts only
   at the workers' idle bound.
-- A schema is brought up, never down: a process of 0.1 started on schema version 2 does not keep
-  running, so a rollback past the upgrade goes to 0.2 or later. On MySQL, a call of 0.1 beside
-  the upgrade may let 0.1 start on version 2 until the next `ApplySchemaAsync` of 0.2, which is
-  harmless, as version 2 only adds a table. See
+- A schema is brought up, never down: a process of 0.1 that applies the schema or runs workers,
+  started on schema version 2, does not keep running, so a rollback past the upgrade goes to 0.2
+  or later. On MySQL, a call of 0.1 beside the upgrade, or an upgrade stopped halfway, may let 0.1
+  start on version 2 until the next `ApplySchemaAsync` of 0.2, which is harmless, as version 2
+  only adds a table. See
   [Upgrading from 0.1](docs/guide.md#upgrading-from-01).
 
 The [guide](docs/guide.md#limitations) lists every limitation, each with where it is

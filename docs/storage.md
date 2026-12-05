@@ -374,8 +374,10 @@ and, once it committed, leaves its item out with a warning instead of failing wi
   inserts the row 2 where it is missing and deletes the row 1. A run of the script of version 1
   that began before another call reached version 2 may insert its row 1 after that write: the
   store reads the highest version, so that row changes nothing for it, and the next
-  `ApplySchemaAsync` deletes it. Until then a process of 0.1, which reads the row 1, starts on
-  version 2 and works as on version 1, because version 2 only adds a table. The tables are
+  `ApplySchemaAsync` deletes it. A step 2, of `ApplySchemaAsync` or a run of `version-2.sql`, that
+  stops between its insert and its delete leaves the rows 1 and 2 the same way, until the next
+  call of 0.2. Until then a process of 0.1, which reads the row 1, starts on version 2 and works
+  as on version 1, because version 2 only adds a table. The tables are
   created in the connection's database, its default schema, where the store looks for them.
 - **Isolation.** The store's own transactions run at READ COMMITTED, which it sets on each. The
   caller's transaction of an enqueue may run at any isolation. MySqlConnector sets the level of

@@ -312,14 +312,15 @@ An application that calls `ApplySchemaAsync` at its start, as sample 04 does, ma
 in one deployment: its first process of 0.2 brings the database up before its workers run, and
 several processes may call it at once.
 
-A process of 0.1 started after the upgrade, by a restart during a rollout or by a rollback,
-does not keep running. Its `ApplySchemaAsync` at its start refuses version 2, so the
-application does not start; without that call, its workers' check refuses version 2, and a
-worker whose run fails stops a generic host, by .NET's default. So a rollback goes to a build of
-0.2 or later; nothing brings a schema down. On MySQL, a call of 0.1 that ran beside the upgrade
-may leave a row of version 1 beside the row 2 until the next `ApplySchemaAsync` of 0.2; a
-process of 0.1 that reads it starts, and works as on version 1, because version 2 only adds a
-table.
+A process of 0.1 that applies the schema or runs workers, started after the upgrade by a restart
+during a rollout or by a rollback, does not keep running. Its `ApplySchemaAsync` at its start
+refuses version 2, so the application does not start; without that call, its workers' check
+refuses version 2, and a worker whose run fails stops a generic host, by .NET's default. A
+process of 0.1 that only enqueues keeps running and works. So a rollback goes to a build of 0.2
+or later; nothing brings a schema down. On MySQL, a call of 0.1 that ran beside the upgrade, or
+a step 2 that stopped between its insert of the row 2 and its delete of the row 1, may leave a
+row of version 1 beside the row 2 until the next `ApplySchemaAsync` of 0.2; a process of 0.1
+that reads it starts, and works as on version 1, because version 2 only adds a table.
 
 `SchemaScript` of 0.1 is gone: `GetSchemaScript(1)` returns its text, and `GetSchemaScript(2)`
 the step of version 2, so a migration that used `SchemaScript` changes with the package update.
@@ -430,10 +431,11 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   and writes no log line; the counter `moltaro.work.deferrals` shows it, and a handler that
   needs a bound keeps one in its own data and gives the item up.
   [Deferring an item](#deferring-an-item).
-- **No downgrade:** a database brought to schema version 2 stays there. A process of 0.1 started
-  on it does not keep running, refused by its `ApplySchemaAsync` or its workers' check, so a
-  rollback goes to a build of 0.2 or later; one that already runs keeps working, and on MySQL a
-  call of 0.1 beside the upgrade may let 0.1 start until the next `ApplySchemaAsync` of 0.2.
+- **No downgrade:** a database brought to schema version 2 stays there. A process of 0.1 that
+  applies the schema or runs workers, started on it, does not keep running, refused by its
+  `ApplySchemaAsync` or its workers' check, so a rollback goes to a build of 0.2 or later; one
+  that already runs keeps working, and on MySQL a call of 0.1 beside the upgrade, or an upgrade
+  stopped halfway, may let 0.1 start until the next `ApplySchemaAsync` of 0.2.
   [Upgrading from 0.1](#upgrading-from-01).
 - **Limits that the schema fixes:** a queue name is at most 100 characters, a key and a scope
   at most 200, and a key or a scope does not end with a space, because SQL Server ignores
