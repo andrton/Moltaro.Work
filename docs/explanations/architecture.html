@@ -34,7 +34,7 @@
   th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
   th { background: var(--panel); }
   .lead { color: var(--muted); }
-  .status { border-left: 3px solid var(--accent); background: var(--panel); padding: 10px 14px; margin: 18px 0; font-size: .93rem; }
+  .tests { border-left: 3px solid var(--accent); background: var(--panel); padding: 10px 14px; margin: 18px 0; font-size: .93rem; }
   blockquote { margin: 16px 0; padding: 10px 16px; border-left: 3px solid var(--ok); background: var(--panel); font-size: 1.05rem; }
   figure { margin: 20px 0 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
   figure svg { display: block; width: 100%; height: auto; background: var(--panel); }
@@ -78,9 +78,9 @@
 <main>
   <h1>How the library is built</h1>
 
-  <p class="lead">An explanation for a developer who uses the library, not a specification. The rules are <a href="../concept.md#2-what-it-is">concept §2, "What it is"</a>, <a href="../concept.md#4-providers">§4, "Providers"</a> and <a href="../concept.md#5-hosting">§5, "Hosting"</a>, and principle 12 of <a href="../../AGENTS.md#architectural-principles"><code>AGENTS.md</code></a>. The same text without its figure is in <a href="architecture.md">architecture.md</a>. How the library works at run time is the subject of the other explanations: <a href="claim-lease-fence.html">How an item is claimed, leased and fenced</a>, <a href="waking.html">How a worker wakes without polling</a> and <a href="shapes.html">The three shapes</a>.</p>
+  <p class="lead">An explanation for a developer who uses the library, not a specification. The rules are <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#2-what-it-is">concept §2, "What it is"</a>, <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#4-providers">§4, "Providers"</a> and <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#5-hosting">§5, "Hosting"</a>, and principle 12 of <a href="https://github.com/andrton/Moltaro.Work/blob/main/AGENTS.md#architectural-principles"><code>AGENTS.md</code></a>. The same text without its figure is in <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/explanations/architecture.md">architecture.md</a>. How the library works at run time is the subject of the other explanations: <a href="claim-lease-fence.html">How an item is claimed, leased and fenced</a>, <a href="waking.html">How a worker wakes without polling</a> and <a href="shapes.html">The three shapes</a>.</p>
 
-  <p class="status"><b>Status.</b> Built. The five packages below exist, and a test of each test project checks the dependencies of its library.</p>
+  <p class="tests">A test of each test project checks the dependencies of its library.</p>
 
   <h2>The idea</h2>
 
@@ -184,7 +184,7 @@
 
   <h2>The boundary between the core and a provider</h2>
 
-  <p><code>IWorkStore</code> is the provider contract: enqueue, claim, heartbeat, the fenced writes, requeue, the look, the delete of expired items, and applying and checking the schema. <a href="../storage.md#the-provider-contract">Storage</a> says what each operation does to an item. A provider implements it once for its database, with that database's best SQL, and the same conformance suite runs against each provider on its real database. What one provider cannot keep is not a behavior of the library.</p>
+  <p><code>IWorkStore</code> is the provider contract: enqueue, claim, heartbeat, the fenced writes, requeue, the look, the delete of expired items, and applying and checking the schema. <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md#the-provider-contract">Storage</a> says what each operation does to an item. A provider implements it once for its database, with that database's best SQL, and the same conformance suite runs against each provider on its real database. What one provider cannot keep is not a behavior of the library.</p>
 
   <h2>What an application can rely on</h2>
 

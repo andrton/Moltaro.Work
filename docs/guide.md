@@ -1,0 +1,355 @@
+# Guide
+
+For a developer who uses Moltaro.Work: what each database needs, the options of queues and
+workers with their defaults, the rules of a handler, a deployment of several processes, the log
+lines, the metrics and every limitation. [README.md](../README.md) introduces the library and
+its quick start; [storage](storage.md) and the [concept](concept.md) hold the details this
+guide links.
+
+## Before you start
+
+Check the database once, before the first worker runs. A worker's first statement is the check
+of its store, `CheckDatabaseAsync`: when the schema's version or a setting that the provider
+needs does not fit, the worker's run ends with an `InvalidOperationException` that names what it
+found. A database error in that check, such as a server out of reach, does not end the run: the
+worker reports it through `Failed` and tries again after its `FailureDelay`.
+
+The tables are created in the connection's default schema, by `ApplySchemaAsync` of the store
+where they are missing, or by the application with the provider's script and its own migration
+tool. The application owns the driver's data source that the store is created over, and
+disposes it.
+
+### PostgreSQL
+
+- **Version.** PostgreSQL 15 or later.
+- **Database.** Its encoding is UTF8; the worker's check refuses another.
+- **Rights.** Besides its rights on the tables, the role that enqueues needs USAGE on the
+  sequence of `id` of `moltaro_work_item`. Applying the schema needs the right to create
+  tables.
+- **Schema.** `ApplySchemaAsync` applies it in one transaction, in the first schema of the
+  connection's `search_path`. A role without the right to create tables applies
+  [the script](../src/Moltaro.Work.PostgreSql/Schema/version-1.sql), which
+  `PostgreSqlWorkStore.SchemaScript` returns, with its own migration tool.
+- **Store.** A `PostgreSqlWorkStore` over an `NpgsqlDataSource`. In a generic host, as sample
+  04 registers it:
+
+```csharp
+builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
+builder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
+```
+
+The details are in [storage, PostgreSQL](storage.md#postgresql).
+
+### SQL Server
+
+- **Version.** SQL Server 2019 or later, or Azure SQL Database.
+- **Database.** READ_COMMITTED_SNAPSHOT is ON; the worker's check refuses a database without
+  it.
+- **Sessions.** Every session that changes the tables, the application's included, has the SET
+  options of filtered indexes: ANSI_NULLS, ANSI_PADDING, ANSI_WARNINGS, ARITHABORT,
+  CONCAT_NULL_YIELDS_NULL and QUOTED_IDENTIFIER ON, and NUMERIC_ROUNDABORT OFF. The defaults
+  of Microsoft.Data.SqlClient meet them at a compatibility level of 90 or higher.
+- **Rights.** Rights on the tables. Applying the schema needs the right to create tables.
+- **Schema.** `ApplySchemaAsync` applies it in one transaction. A user without the right to
+  create tables applies [the script](../src/Moltaro.Work.SqlServer/Schema/version-1.sql),
+  which `SqlServerWorkStore.SchemaScript` returns, one batch without `GO`, with its own
+  migration tool.
+- **Store.** A `SqlServerWorkStore` over a data source of Microsoft.Data.SqlClient; its
+  constructor opens no connection. In a generic host, the application registers the
+  `DbDataSource` that `SqlClientFactory.Instance.CreateDataSource(connectionString)` returns as
+  a singleton, and `AddWork` creates the store over it, as on PostgreSQL. The store over its
+  data source:
+
+```csharp
+await using DbDataSource dataSource = SqlClientFactory.Instance.CreateDataSource(connectionString);
+
+_ = new SqlServerWorkStore(dataSource);
+```
+
+The details are in [storage, SQL Server](storage.md#sql-server).
+
+### MySQL
+
+- **Version.** MySQL 8.4 or later, with InnoDB tables. MariaDB is not supported.
+- **Server.** Where binary logging is on, it is row-based, because reads that skip locked rows
+  are unsafe for statement-based replication; the worker's check refuses another
+  `binlog_format`.
+- **Rights.** Besides its rights on the tables, the database user needs CREATE TEMPORARY
+  TABLES; without it the store's operations fail with error 1044. Applying the schema needs
+  the right to create tables.
+- **Schema.** `ApplySchemaAsync` applies it in the connection's database. MySQL commits every
+  `CREATE TABLE` at once, so a run that fails halfway leaves tables behind, and the next
+  `ApplySchemaAsync` completes them. A user without the right to create tables applies
+  [the script](../src/Moltaro.Work.MySql/Schema/version-1.sql), which
+  `MySqlWorkStore.SchemaScript` returns, with its own migration tool.
+- **Store.** A `MySqlWorkStore` over a `MySqlDataSource` of MySqlConnector; its constructor
+  opens no connection. In a generic host, the application registers its `MySqlDataSource` as a
+  singleton, and `AddWork` creates the store over it, as on PostgreSQL. The store over its data
+  source:
+
+```csharp
+await using var dataSource = new MySqlDataSource(connectionString);
+
+_ = new MySqlWorkStore(dataSource);
+```
+
+The details are in [storage, MySQL](storage.md#mysql).
+
+## Queues
+
+A queue is declared once, as a static field that the code that enqueues and the worker share,
+with its name, its shape and its options:
+
+```csharp
+public static readonly WorkQueue MailOut = new(
+    "mail-out",
+    WorkShapeEnum.Log,
+    new WorkQueueOptions { AttemptLimit = 5, RetryDelay = TimeSpan.FromSeconds(30) });
+```
+
+| Option of `WorkQueueOptions` | Default | Range | What it sets |
+| --- | --- | --- | --- |
+| `AttemptLimit` | 10 | 1 to 1000 | The most attempts of an item before it is dead. An attempt is one claim, so a lease that ends without a completion counts as one |
+| `RetryDelay` | 10 seconds | Above zero, at most 3650 days | The delay after the first failed attempt; it doubles after each further one, up to `MaxRetryDelay` |
+| `MaxRetryDelay` | 1 hour | At least `RetryDelay`, at most 3650 days | The longest delay before a retry |
+| `FinishedRetention` | 7 days | Above zero, at most 3650 days | How long a finished run is kept before it is deleted. Only a run is ever finished |
+| `DeadRetention` | 30 days | Above zero, at most 3650 days | How long a dead item is kept before it is deleted; until then the application can read it and requeue it |
+| `Scoped` | `false` | `true` or `false` | Whether the items may carry a scope, a second key of which at most one item is held at a time |
+
+The constructor of `WorkQueue` validates the options and copies them. A value outside its range
+gives `ArgumentOutOfRangeException`, and `MaxRetryDelay` below `RetryDelay` gives
+`ArgumentException`, each with the name of the option.
+
+- **A name** is 1 to 100 characters, each one of `A–Z a–z 0–9 _ -`, and compares exactly, case
+  included.
+- **A name means one queue.** Every process that uses it declares it with the same shape and
+  options; the library cannot check that across processes.
+
+## Workers
+
+A worker runs the handler of one queue. In a generic host, `AddWorkWorker` registers it with
+its options, as sample 04 does:
+
+```csharp
+builder.Services.AddWorkWorker<PriceListHandler>(Queues.PriceLists, options => options.Lanes = 2);
+```
+
+Without a generic host, the application creates a `WorkWorker` over its `WorkClient` and runs
+it, as sample 03 does.
+
+| Option of `WorkWorkerOptions` | Default | Range | What it sets |
+| --- | --- | --- | --- |
+| `Lanes` | 1 | 1 to 1000 | The handlers that run at once, and the most items one claim asks for |
+| `LeaseDuration` | 30 seconds | Above zero, at most the longest timer | The lease that each claim and each heartbeat sets, by the database's clock |
+| `HeartbeatInterval` | 10 seconds | Above zero, at most half of `LeaseDuration` | How often the worker renews the leases of the items it holds |
+| `AttemptTimeout` | 1 hour | Above zero, at most the longest timer | The longest one attempt runs before the worker cancels its handler's token and renews its lease no more |
+| `IdleBound` | 1 minute | Above zero, at most the longest timer | The longest the worker waits while nothing it knows is due; it alone limits how long an item waits whose wake was lost |
+| `FailureDelay` | 5 seconds | Above zero, at most the longest timer | How long the worker waits after one of its statements failed, before it tries again |
+| `RetentionBatchSize` | 1000 | 1 to 100000 | The most items one delete of expired items removes |
+
+The longest timer is that of `TimeProvider`, `TimeSpan.FromMilliseconds(uint.MaxValue - 1)`,
+about 49.7 days. The constructor of `WorkWorker` validates the options and copies them: a value
+outside its range gives `ArgumentOutOfRangeException`, and a `HeartbeatInterval` above half of
+`LeaseDuration` gives `ArgumentException`. In a generic host such a value fails the start of the
+application.
+
+## Handlers
+
+A handler implements `IWorkHandler` for the items of one queue.
+
+- **It may run more than once for an item,** for example when the lease of its attempt was lost
+  after its effect, so it is written to be idempotent. The library never lets two holders
+  complete the same item, but it does not make the handler's effects exactly-once.
+- **It returns the outcome of its attempt:** `WorkHandlerResult.Completed`;
+  `WorkHandlerResult.Retry`, with a reason or without one, which counts the attempt as a failure
+  does: the item is due again after the queue's backoff, or dead at the attempt limit; or
+  `WorkHandlerResult.GiveUp` with a reason, when the item cannot succeed, so that it is dead at
+  once. The worker writes the outcome; the handler writes nothing of the item.
+- **An exception it throws is a failure,** and so is a `null` result: the item is retried after
+  the backoff and is dead at the attempt limit. The reason kept with a failed attempt is the
+  exception's `ToString()`, cut to at most 4000 characters.
+- **Its token is cancelled** when the worker's stop begins, at the attempt timeout, and when the
+  lease of the attempt is lost. After a stop began, an attempt that ends with anything but
+  `Completed` is released: the item is waiting again at once, with the attempts it had before.
+- **It may be called from several threads at once,** one per lane. In a generic host each item
+  gets a service scope and a handler of its own.
+
+Sample 05 gives an item up and asks for a retry:
+
+```csharp
+if (item.Key == "invoice-43")
+{
+    Console.WriteLine($"Exporting {item.Key}: the invoice was deleted, so the handler gives the item up.");
+
+    return Task.FromResult(WorkHandlerResult.GiveUp("Invoice 43 was deleted: there is nothing to export."));
+}
+
+if (item.Attempt == 1)
+{
+    Console.WriteLine($"Exporting {item.Key}, attempt 1: the target is busy, so the handler asks for a retry.");
+
+    return Task.FromResult(WorkHandlerResult.Retry("The export target is busy."));
+}
+```
+
+A dead item stays until its dead retention ends. `WorkClient.RequeueAsync` puts it back, with
+its attempts counted from zero, as sample 05 does once the cause is fixed.
+
+## Deployment
+
+The workers are woken through [Moltaro.Signals](https://github.com/andrton/Moltaro.Signals).
+In a deployment:
+
+- one process, usually the one that runs the workers, registers the signal host with
+  `AddSignalHost`, at an address and port that the other processes can reach;
+- every other process registers `AddSignalClient` to that host, with the same token;
+- a process that only enqueues registers `AddWork` and no worker.
+
+Sample 08 runs the two processes in one run. The process that enqueues registers:
+
+```csharp
+webBuilder.Services.AddSignalClient(options =>
+{
+    options.HostEndPoint = hostEndPoint;
+    options.Token = token;
+});
+webBuilder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
+webBuilder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
+```
+
+With identical replicas, each running the same workers, the signal host runs in a small
+process of its own, or in one replica chosen for it, and every other replica is its client.
+The host may restart at any time: after a reconnect every worker does one full pass, which
+finds the work committed meanwhile, as
+[Moltaro.Signals](https://github.com/andrton/Moltaro.Signals) describes.
+
+Without a reachable signal host a wake reaches no worker. The workers still find the items,
+but only at their idle bound, `WorkWorkerOptions.IdleBound`, one minute by default.
+
+The metric `moltaro.work.idle_claims` shows it: it counts the items that workers found only
+at their idle bound, so a missing wake shows as a rising count. See [Metrics](#metrics).
+
+## Log lines
+
+A worker that `AddWorkWorker` registers writes these lines through the container's
+`ILoggerFactory`, in the category `Moltaro.Work.WorkWorker`. Their named values are structured
+properties; the message text is not part of the contract. A completed attempt, a released one
+and a retry that the handler asked for write nothing.
+
+| Level | When | Values |
+| --- | --- | --- |
+| Warning | An attempt failed, and its item is retried: the handler threw, returned no result, or ran longer than its attempt timeout | `Queue`, `ItemId`, `Attempt`, and the exception |
+| Error | An item is dead | `Queue`, `ItemId`, `Attempt`, `Reason`, and the exception when it is set |
+| Warning | The fence refused a write of the worker, because the lease of the attempt was lost and the item has a new holder | `Queue`, `ItemId`, `Attempt`, and the exception when it is set |
+| Error | The worker raised `Failed` | `Queue`, and the exception |
+
+An application without the hosting package subscribes to the two events of its `WorkWorker`
+and writes what it needs:
+
+- `AttemptEnded`, raised once for every attempt whose outcome the worker wrote, or whose write
+  the fence refused, with the item, its outcome, its reason and its exception;
+- `Failed`, raised once for every statement of the worker that failed, with its exception.
+
+Both are raised on the worker's loop, so a subscriber does little, and a subscriber that throws
+ends the worker's run. Sample 03 writes a line from `Failed`:
+
+```csharp
+worker.Failed += (_, failed) =>
+    Console.WriteLine($"The worker of {queue.Name} failed and tries again: {failed.Exception.Message}");
+```
+
+## Metrics
+
+Each worker reports its queue through `System.Diagnostics.Metrics` of .NET:
+
+- the meter is `Moltaro.Work`, which `WorkMetrics.MeterName` names;
+- every measurement carries the tag `moltaro.work.queue` with the queue's name, which a
+  Prometheus exporter writes as the label `moltaro_work_queue`.
+
+The library takes no dependency for it: OpenTelemetry collects the meter by its name.
+Sample 11 does so with OpenTelemetry's in-memory exporter, where an application adds its own,
+such as Prometheus's or OTLP's:
+
+```csharp
+using MeterProvider meters = Sdk.CreateMeterProviderBuilder()
+    .AddMeter(WorkMetrics.MeterName)
+    .AddInMemoryExporter(exported)
+    .Build();
+```
+
+In a generic host, `AddOpenTelemetry().WithMetrics(metrics => metrics.AddMeter(WorkMetrics.MeterName))`
+of the package `OpenTelemetry.Extensions.Hosting` does the same.
+
+| Instrument | Kind | Name in Prometheus | What it measures |
+| --- | --- | --- | --- |
+| `moltaro.work.claims` | Counter, `{item}` | `moltaro_work_claims_total` | The items of each claim that took any |
+| `moltaro.work.completions` | Counter, `{item}` | `moltaro_work_completions_total` | Each attempt reported as `Completed` |
+| `moltaro.work.retries` | Counter, `{item}` | `moltaro_work_retries_total` | Each attempt reported as `Retried` |
+| `moltaro.work.dead` | Counter, `{item}` | `moltaro_work_dead_total` | Each attempt reported as `Dead` |
+| `moltaro.work.idle_claims` | Counter, `{item}` | `moltaro_work_idle_claims_total` | The items a worker found only at its idle bound |
+| `moltaro.work.depth` | Gauge, `{item}` | `moltaro_work_depth` | The queue's waiting items, due or not |
+| `moltaro.work.oldest_due_age` | Gauge, `s` | `moltaro_work_oldest_due_age_seconds` | How long the oldest due item has waited, 0 when none is due |
+
+What to know when reading them:
+
+- An item that a signal and the idle bound bring at the same moment counts as an idle claim.
+- `oldest_due_age` includes an item behind a held scope. It rises while a long item holds
+  its scope, which is serialization, not a backlog.
+- The gauges come with the question a worker already asks the database, of when its queue
+  next has an item to claim or to delete, so they cost no statement more.
+- Each process reports what its workers last found: the workers of one queue in one process
+  write one series.
+- Under a steady backlog, while every claim fills the worker's free lanes, the gauges are
+  refreshed about once per idle bound.
+
+## Limitations
+
+What the library does not do, and what some operations cost, each with where it is explained.
+What it is not at all — a message broker, a scheduler of cron expressions, a workflow engine,
+a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-work).
+
+- **At least once, never exactly once:** a handler may run again for an item, so handlers are
+  idempotent. [Concept §3, rule 9](concept.md#rules).
+- **No ambient transaction:** an application joins its ADO.NET `DbTransaction`; a
+  `TransactionScope` is not supported, and nothing is enqueued outside the application's
+  transaction. [Concept §7](concept.md#7-non-goals-and-possible-later-work).
+- **No ordering and no priorities:** a scope serializes its items but does not order them, and
+  nothing orders items across scopes. [Concept §3, rule 10](concept.md#rules).
+- **No read API:** an application reads the tables with its own SQL, read only.
+  [Reading the tables](storage.md#reading-the-tables).
+- **A lost wake costs up to an idle bound:** without a reachable signal host, or without
+  `WakeAsync` after a commit, new items start at the workers' idle bound.
+  [Deployment](#deployment).
+- **One schema version:** version 1 is the only one, and bringing a database up to a later
+  version comes with that version. [The schema](storage.md#the-schema-version-1).
+- **Limits that the schema fixes:** a queue name is at most 100 characters, a key and a scope
+  at most 200, and a key or a scope does not end with a space, because SQL Server ignores
+  trailing spaces when it compares. [The schema](storage.md#the-schema-version-1).
+- **The question for the next due time grows with the queue:** it counts the queue's waiting
+  items, so its cost grows with them. [The provider contract](storage.md#the-provider-contract).
+- **A scoped claim reads past a crowded scope:** where many items of one scope fall due before
+  those of other scopes, a claim reads each of them.
+  [The provider contract](storage.md#the-provider-contract).
+- **Strict reads of the tables take locks:** on SQL Server a read at REPEATABLE READ or
+  SERIALIZABLE, and on MySQL a read at SERIALIZABLE, in a transaction of the application, makes
+  claims and writes wait. [Reading the tables](storage.md#reading-the-tables).
+- **SQL Server: concurrent enqueues wait for each other in tempdb,** so they write fewer items
+  per second than on PostgreSQL and MySQL. [SQL Server](storage.md#sql-server).
+- **MySQL can commit after a failed enqueue:** MySQL can commit a transaction after one of its
+  statements failed, and one that commits after its enqueue failed, instead of rolling back,
+  may leave an item that no write can end. [MySQL](storage.md#mysql).
+- **MySQL: an enqueue changes `LAST_INSERT_ID()`,** so an application reads the id of its own
+  insert before the enqueue. [MySQL](storage.md#mysql).
+- **MySQL: gap locks:** in two cases, enqueues of other keys wait for the transaction of an
+  enqueue. [MySQL](storage.md#mysql).
+- **No integration with a data access layer** such as Entity Framework Core: the application
+  joins the transaction of its `DbContext` itself, as
+  [sample 09](../src/Moltaro.Work.Samples/09-EfCore) shows.
+- **No binding of options from `IConfiguration`, no health checks and no logging inside the
+  core:** the options are set in code, and the hosting package writes the log lines.
+  [Log lines](#log-lines).
+- **No configurable table names:** the tables live in the connection's default schema.
+  [The schema](storage.md#the-schema-version-1).
+- **No migration runner:** the store applies its schema where it is missing, or the
+  application applies the script with its own migration tool, by decision D11.
+  [Concept §6](concept.md#6-decisions).

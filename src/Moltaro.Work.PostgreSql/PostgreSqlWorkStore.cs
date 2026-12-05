@@ -372,9 +372,9 @@ public sealed class PostgreSqlWorkStore : IWorkStore
 
     // Adds a waiting item of the key, or coalesces into the item of the key while it waits or is held: one row per key
     // in every state, which the unique index on queue and active_key keeps. While the item waits, its due time becomes
-    // the earlier of the two, unless it waits for a retry (attempts above zero, PQ8); while it is held, its mark to run
-    // again takes the earlier of the mark and the new due time (W3). The item keeps the scope of the enqueue that added
-    // it (W3). A dead item is locked, as every conflicting row of ON CONFLICT DO UPDATE is, but not updated, so no row
+    // the earlier of the two, unless it waits for a retry (attempts above zero); while it is held, its mark to run
+    // again takes the earlier of the mark and the new due time. The item keeps the scope of the enqueue that added
+    // it. A dead item is locked, as every conflicting row of ON CONFLICT DO UPDATE is, but not updated, so no row
     // comes back. The id of the new row is drawn first, so that the row that comes back was added exactly when it has
     // that id. statement_timestamp() is the database's now of this enqueue; now() would be the start of the caller's
     // transaction.
@@ -411,7 +411,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
 
     // Revives the dead item of the key, which the upsert locked: a coalescing item that is neither waiting nor held is
     // dead, because it is deleted instead of finished. It is waiting again at now plus the delay, with its attempts at
-    // zero, its reason and the scope of the enqueue that added it kept (PQ1, W3).
+    // zero, its reason and the scope of the enqueue that added it kept.
     private const string ReviveCoalescingSql =
         """
         UPDATE moltaro_work_item
@@ -426,7 +426,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // The enqueue of a coalescing item, as docs/storage.md says per state of the item of its key: one statement adds the
     // item, or coalesces into it while it waits or is held; a second statement follows only when the item is dead, and
     // revives it. Both run in the caller's transaction, at its isolation: a database error that ends either reaches the
-    // caller as Npgsql raises it, and neither statement nor the transaction is retried (W10).
+    // caller as Npgsql raises it, and neither statement nor the transaction is retried.
     private static async Task<WorkEnqueueResult> EnqueueCoalescingAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
@@ -466,7 +466,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         return new WorkEnqueueResult(WorkEnqueueStatusEnum.Added, revivedId);
     }
 
-    // Adds a waiting log or run item with its payload and its scope, or reports the active item of its key (W2). Only an
+    // Adds a waiting log or run item with its payload and its scope, or reports the active item of its key. Only an
     // active key is in the unique index on queue and active_key, so an item without a key never conflicts, and one whose
     // key a finished or dead item had is added. A conflict with the active item of the key sets its key to itself, which
     // changes no value but locks its row until the caller's transaction ends, as a coalescing enqueue does, and returns
@@ -497,7 +497,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         """;
 
     // The enqueue of a log or run item, in the caller's transaction, at its isolation, in one statement: a database error
-    // that ends it reaches the caller as Npgsql raises it, and neither the statement nor the transaction is retried (W10).
+    // that ends it reaches the caller as Npgsql raises it, and neither the statement nor the transaction is retried.
     private static async Task<WorkEnqueueResult> EnqueueWithPayloadAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
@@ -526,7 +526,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
 
     // The claim of an unscoped queue, in one statement. Each source of claimable items is read in its own order through
     // its partial index, skipping locked rows: first the held items whose lease ended, so that an item whose holder died
-    // is taken by the next claim (W7), then the waiting items that are due, in the order of due_at and id. Together the
+    // is taken by the next claim, then the waiting items that are due, in the order of due_at and id. Together the
     // two read one item more than the count, so that the statement knows whether more is claimable; that item stays
     // locked until the claim's transaction ends, a moment later. The rows it locked cannot change before the UPDATE,
     // which gives each taken item a new fence, counts its attempt and leases it from statement_timestamp(), the
@@ -588,7 +588,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // locks the items it takes and one more, and never an item that it leaves out, save a row that another transaction
     // changed and committed after the claim's snapshot, which it locks, checks again, refuses and keeps locked, harmless
     // as in ClaimSql. The filters judge each item on the statement's snapshot, so a due item that another transaction
-    // locks is skipped and keeps the later items of its scope out of this claim until that transaction ends (W7). The
+    // locks is skipped and keeps the later items of its scope out of this claim until that transaction ends. The
     // walk reads each due item it passes over, of a held scope or behind an earlier item of its scope: where many items
     // of one scope fall due before those of other scopes, a claim reads each of them.
     //
@@ -704,7 +704,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // as a caller's enqueue of the key, and decides by the row as that transaction left it: SELECT FOR UPDATE returns
     // the row's latest version, while the DELETE and the UPDATE scan the version of the statement's start. So the choice
     // between them is taken from the locked row: deleted without a mark, and with one waiting again at the mark's due
-    // time with its attempts at zero (W3). A choice by the scanned version would miss a mark committed during the wait
+    // time with its attempts at zero. A choice by the scanned version would miss a mark committed during the wait
     // and refuse the current holder. Either ends the hold: the scope row that names the item is deleted after the row of
     // the item was locked, because the delete reads the locked row.
     private const string CompleteCoalescingSql =
@@ -747,7 +747,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // committed enqueue set is the one the write keeps or applies. Each ends the hold of the item's scope in that same
     // statement, as EndingHold makes it.
 
-    // A completed log item is deleted (PQ2).
+    // A completed log item is deleted.
     private static readonly string DeleteLogSql = EndingHold(
         """
         DELETE FROM moltaro_work_item
@@ -766,7 +766,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         """);
 
     // A retried item is waiting after the delay, the backoff of its attempt, with its attempts and the reason; a mark to
-    // run again stays for the next attempt (W3).
+    // run again stays for the next attempt.
     private static readonly string RetrySql = EndingHold(
         """
         UPDATE moltaro_work_item
@@ -779,7 +779,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
 
     // A given-up item is dead with the reason; a dead log or run item gives up its key, while a coalescing item keeps its
     // key in every state. A coalescing item with a mark is revived at once instead, as an enqueue of a dead item would
-    // revive it (PQ1): waiting at the mark's due time, with its attempts at zero and the reason kept. A log or run item
+    // revive it: waiting at the mark's due time, with its attempts at zero and the reason kept. A log or run item
     // never has a mark. Every expression reads the row as it was before this update.
     private static readonly string GiveUpSql = EndingHold(
         """
@@ -796,7 +796,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         """);
 
     // A released item is waiting at once, with the attempt of this claim given back, because the stop, not the item,
-    // ended it (PQ7); a mark stays, as with a retry.
+    // ended it; a mark stays, as with a retry.
     private static readonly string ReleaseSql = EndingHold(
         """
         UPDATE moltaro_work_item
@@ -807,7 +807,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         WHERE id = @id AND state = 2 AND fence = @fence
         """);
 
-    // A requeued item is waiting at once, with its attempts at zero and its reason kept (W8). A log or run item takes its
+    // A requeued item is waiting at once, with its attempts at zero and its reason kept. A log or run item takes its
     // key back: where an active item of the queue has that key, the unique index on queue and active_key refuses the
     // statement, also once an enqueue of the key that the statement waited for has committed, and the store reports
     // KeyActive. A coalescing item kept its key while dead, so it never conflicts.
@@ -870,8 +870,8 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // The next due times of a queue, in one statement, as durations in microseconds from statement_timestamp(), the
     // database's now; negative once the time has passed, and NULL where there is none. An item is claimable at once
     // while a held item's lease has ended, and otherwise when the earliest waiting item without a scope, or of a scope
-    // that has no row, is due: a lease that has not ended is never a due time (W7), and a waiting item of a held scope
-    // is claimable only once that hold ended (Q2). The earliest waiting item of a free scope is the first of its scope,
+    // that has no row, is due: a lease that has not ended is never a due time, and a waiting item of a held scope
+    // is claimable only once that hold ended. The earliest waiting item of a free scope is the first of its scope,
     // so the look needs no check of earlier items. It walks the waiting index in the order of due_at from its first
     // entry and stops at the first item that passes, so that no statistics make it read every entry; it reads each
     // waiting item of a held scope that falls due before that item. A queue that is not scoped leaves the scope rows

@@ -5,16 +5,16 @@ using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.TestSupport.Conformance;
 
-// Retries, dead items, releases and requeue (rules 6, 7 and 8 of concept section 3, W8, W9, W16, PQ1, PQ7, PQ8): a
-// retried item is due again after its delay by the database's clock, which an enqueue of its key does not shorten, and
-// the worker takes it then without a signal or hands it on while its lanes are busy, at that time however long a
-// collector of its metric takes; after the attempt limit, or a give-up, an item is dead with its reason until a
-// requeue; a lease lost on the last attempt makes the item dead without its handler; a stop releases what runs and
-// wakes another worker; that state lives in the item, not in a store or a worker; every write is fenced, and with the
-// current fence it waits for a lock and keeps or applies a mark; a dead coalescing item is revived by an enqueue; and
-// the longest durations end at their whole length. The worker reports a retry, a give-up and a release of each attempt,
-// a failure after an attempt's timeout is recorded as the timeout, and a handler that outlives its lease loses the
-// item.
+// Retries, dead items, releases and requeue (rules 6, 7 and 8 and "Shapes" of concept section 3, the remarks of
+// WorkWorker.RunAsync, WorkClient.RequeueAsync and the table of operations of docs/storage.md): a retried item is due
+// again after its delay by the database's clock, which an enqueue of its key does not shorten, and the worker takes it
+// then without a signal or hands it on while its lanes are busy, at that time however long a collector of its metric
+// takes; after the attempt limit, or a give-up, an item is dead with its reason until a requeue; a lease lost on the
+// last attempt makes the item dead without its handler; a stop releases what runs and wakes another worker; that state
+// lives in the item, not in a store or a worker; every write is fenced, and with the current fence it waits for a lock
+// and keeps or applies a mark; a dead coalescing item is revived by an enqueue; and the longest durations end at their
+// whole length. The worker reports a retry, a give-up and a release of each attempt, a failure after an attempt's
+// timeout is recorded as the timeout, and a handler that outlives its lease loses the item.
 public abstract class RetriesConformance
 {
     // How far before the end of a long duration the database's clock is moved first, where the duration has not ended.
@@ -207,7 +207,7 @@ public abstract class RetriesConformance
     }
 
     // The backoff protects an item that failed: an enqueue while the item waits for its retry coalesces and keeps the
-    // retry's due time, where it would make an item that waits with no attempt due at once (PQ8).
+    // retry's due time, where it would make an item that waits with no attempt due at once.
     [Fact]
     public async Task An_enqueue_while_the_item_waits_for_a_retry_keeps_its_due_time()
     {
@@ -274,7 +274,7 @@ public abstract class RetriesConformance
         Assert.Equal(2, second.Item.Attempt);
     }
 
-    // W16: the worker learns the retry's due time from the database and waits for it on its own clock; nothing sets the
+    // The worker learns the retry's due time from the database and waits for it on its own clock; nothing sets the
     // queue's key.
     [Fact]
     public async Task A_failed_item_starts_again_after_its_backoff_by_the_database_clock_without_a_signal()
@@ -317,7 +317,7 @@ public abstract class RetriesConformance
         Assert.Equal(0, sets.Value);
     }
 
-    // W16: both items are due when the worker's first claim takes the failing one; that claim fills the one lane and
+    // Both items are due when the worker's first claim takes the failing one; that claim fills the one lane and
     // finds the busy item claimable, so the worker hands the signal on, and the lane that the retry frees claims the busy
     // item without a look. The worker knows the retry's due time only from its own retry, and its lane is busy when that
     // time comes. The second member stands for another worker that has not looked since the retry: after the first
@@ -398,7 +398,7 @@ public abstract class RetriesConformance
         }
     }
 
-    // W16: as above, with a collector of the metric moltaro.work.retries whose work takes 2 seconds of the worker's clock;
+    // As above, with a collector of the metric moltaro.work.retries whose work takes 2 seconds of the worker's clock;
     // it runs on the worker's loop, inside the measurement of the retry. The retry is due its delay after its write, so
     // the busy worker hands the item on at that time, not 2 seconds later. The retry is due before the busy item's first
     // heartbeat, so the hand-on is the only timer armed by then.
@@ -557,8 +557,8 @@ public abstract class RetriesConformance
         Assert.Equal(WorkRequeueStatusEnum.Requeued, await store.RequeueAsync(queue, enqueued.ItemId, cancellationToken));
     }
 
-    // W16: the stopping worker has left its queue's signal, so the other member, which stands for another worker, is the
-    // one that a set of the key reaches. The released item is waiting for it, with the attempt given back (PQ7).
+    // The stopping worker has left its queue's signal, so the other member, which stands for another worker, is the
+    // one that a set of the key reaches. The released item is waiting for it, with the attempt given back.
     [Fact]
     public async Task A_stop_that_releases_a_running_item_wakes_another_member()
     {
@@ -619,7 +619,7 @@ public abstract class RetriesConformance
         Assert.Equal(2, last.Item.Attempt);
     }
 
-    // W8: once the requeue committed, the client sets the queue's signal, and the waiting worker takes the item at once,
+    // Once the requeue committed, the client sets the queue's signal, and the waiting worker takes the item at once,
     // as its first attempt again.
     [Fact]
     public async Task A_requeue_through_the_client_wakes_a_worker_that_handles_the_item_again_from_its_first_attempt()
@@ -766,7 +766,7 @@ public abstract class RetriesConformance
         await AssertMarkAppliedAsync(store, queue, claim, commit, cancellationToken);
     }
 
-    // PQ1: a give-up that finds the mark of the committed enqueue revives the item at once, as its first attempt; one
+    // A give-up that finds the mark of the committed enqueue revives the item at once, as its first attempt; one
     // that finds no mark leaves it dead, until a requeue.
     [Theory]
     [InlineData(true)]
@@ -791,7 +791,7 @@ public abstract class RetriesConformance
         Assert.Equal(1, next.Item.Attempt);
     }
 
-    // PQ1: the dead item is waiting again, with the same id, as its first attempt.
+    // The dead item is waiting again, with the same id, as its first attempt.
     [Fact]
     public async Task An_enqueue_of_a_dead_coalescing_item_revives_it_with_its_attempts_from_zero()
     {
@@ -811,7 +811,7 @@ public abstract class RetriesConformance
         Assert.Equal(1, next.Item.Attempt);
     }
 
-    // PQ1: an enqueue while the item was held marked it to run again; the give-up applies the mark as an enqueue of a
+    // An enqueue while the item was held marked it to run again; the give-up applies the mark as an enqueue of a
     // dead item would, so the item is waiting, not dead.
     [Fact]
     public async Task A_give_up_of_a_coalescing_item_that_an_enqueue_marked_while_held_revives_it_with_its_attempts_from_zero()

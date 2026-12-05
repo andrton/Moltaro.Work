@@ -34,7 +34,8 @@ internal static class Queues
         WorkShapeEnum.Coalescing,
         new WorkQueueOptions { RetryDelay = TimeSpan.FromMilliseconds(200), MaxRetryDelay = TimeSpan.FromSeconds(1) });
 
-    // 05: one item per order whose state a partner's webhook receives, dead after three failed attempts.
+    // 05: one item per order whose state a partner's webhook receives, dead after three failed attempts. Coalescing
+    // fits a webhook that gets the current state; one that must get each event is a log queue.
     public static readonly WorkQueue WebhookDeliveries = new(
         "webhook-deliveries",
         WorkShapeEnum.Coalescing,

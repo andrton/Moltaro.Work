@@ -5,14 +5,6 @@ the schema mean, and what each database needs. The schema is part of the public 
 provider's store creates the tables where they are missing, or the application creates them with
 the provider's script and its own migration tool, and an application may read them.
 
-**What exists.** The provider contract `IWorkStore` of the core, and three providers with their
-schema scripts: `Moltaro.Work.PostgreSql`, `Moltaro.Work.SqlServer` and `Moltaro.Work.MySql`. Each
-store checks its data source and refuses the transaction of an enqueue on another database. The
-PostgreSQL, SQL Server and MySQL stores each apply their schema, check the database, enqueue an item
-of every shape, with a scope or without one, claim the items of a queue, scoped or not, and say when
-the queue next has an item to claim or to delete, renew leases, complete, retry, give up and release
-an item, requeue a dead item, and delete expired items.
-
 ## The provider contract
 
 `IWorkStore` is implemented once per database by a provider package. Every method may be called

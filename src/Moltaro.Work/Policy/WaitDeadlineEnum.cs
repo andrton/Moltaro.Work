@@ -1,6 +1,6 @@
 namespace Moltaro.Work.Policy;
 
-// What a worker does when the deadline of its wait is reached before a signal (W6, W7, W16).
+// What a worker does when the deadline of its wait is reached before a signal (the remarks of WorkWorker.RunAsync).
 internal enum WaitDeadlineEnum
 {
     // The time at which the last look said an item becomes claimable: the worker claims for its free lanes.
@@ -10,7 +10,7 @@ internal enum WaitDeadlineEnum
     IdleBound = 2,
 
     // A claimable time reached while no lane is free: the worker sets the queue's key once for that time, so that
-    // another member of the group takes the item (W16).
+    // another member of the group takes the item.
     HandOn = 3,
 
     // The time at which the last look said an item expires: the worker deletes a batch of expired items, with a free

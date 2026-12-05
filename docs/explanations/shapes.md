@@ -3,10 +3,11 @@
 An explanation for a developer who uses the library, not a specification. The rules are
 [concept §3, "Shapes"](../concept.md#shapes), and what an enqueue and a completion do to an
 item of each shape is [the provider contract](../storage.md#the-provider-contract). An
-animated version of this page is [shapes.html](shapes.html).
+animated version of this page is
+[shapes.html](https://andrton.github.io/Moltaro.Work/explanations/shapes.html).
 
-**Status.** Built, on PostgreSQL, SQL Server and MySQL. The three diagrams of `README.md`
-move through the steps below, and every step is held by a case of the conformance suite.
+The three diagrams below move through the steps of their shapes, and every step is held by a
+case of the conformance suite, which each provider passes on its real database.
 
 ## The idea
 
@@ -25,7 +26,7 @@ waits or runs.
 
 ## Step by step
 
-Each shape follows the diagram that `README.md` shows for it.
+Each shape follows its diagram below.
 
 ### Coalescing: one item per key
 
@@ -86,6 +87,47 @@ Each shape follows the diagram that `README.md` shows for it.
    `ShapesConformance.A_run_is_kept_finished_with_its_attempts_its_times_and_its_last_reason`.
 
 The cases are in `src/Moltaro.Work.TestSupport/Conformance` and run on each database.
+
+## Each shape in detail
+
+### Coalescing
+
+- **An enqueue while the item waits** adds nothing, and the item's due time becomes the
+  earlier of the two. The exception is an item that waits for a retry: it keeps its due
+  time, so that its backoff holds.
+- **An enqueue while the handler runs** marks the item to run once more after the current
+  run, because the handler may have read the state before that change. Any number of
+  changes during a run add one mark: one more run, not one per change, and none is lost.
+- **After success** the item is deleted, unless it is marked to run once more. So the last
+  run reads the latest state.
+- **A dead item** is revived by the next enqueue, with its attempts counted from zero. After
+  a fix, the next change of the object processes it again.
+
+An enqueue without a delay is due at once, and a worker starts on it right away. To collect
+a burst, the application names a delay, for example a second:
+
+- every enqueue within that second finds the item waiting;
+- the run starts once, a second after the first enqueue, on the latest state;
+- the delay is counted from the database's now, on the database's clock.
+
+### Log
+
+Each item carries a payload that the application serializes. An enqueue always gives one:
+`""` for an item without data.
+
+- **After success** the item is deleted.
+- **An optional key** keeps a second item out while the first is active. While an item with
+  that key waits or runs, an enqueue with the same key adds nothing and reports `KeyActive`.
+  Afterwards the key is free, and the same key adds a new item. So a business transaction
+  that is retried while its first mail still waits adds no second mail.
+
+### Run
+
+- **After success** a run is kept, with its status, attempts, times and last reason, for the
+  queue's finished retention.
+- **An optional key** keeps two runs with that key from being active at once. With the key
+  `nightly-import`, an enqueue of a second import adds nothing and reports `KeyActive` while
+  one waits or runs. Once that run ends, the key is free again.
 
 ## What an application can rely on
 

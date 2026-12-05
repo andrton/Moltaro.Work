@@ -34,7 +34,7 @@ public sealed class AddWorkTests
         Assert.Same(store, provider.GetRequiredService<IWorkStore>());
         Assert.Equal(1, storesMade);
 
-        // A member of the queue's signal, as a worker joins it (W11).
+        // A member of the queue's signal, as a worker joins it.
         ISignals signals = provider.GetRequiredService<ISignals>();
         using ISignalSubscription member = signals.Subscribe("moltaro.work.balances", "moltaro.work");
         Assert.Equal(SignalWaitResultEnum.Joined, await member.WaitAsync(until: null, cancellationToken));

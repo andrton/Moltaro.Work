@@ -1,33 +1,30 @@
 # Documentation
 
-Product documentation and active work are kept apart.
+The documents of Moltaro.Work, in the order to read them:
 
-| Document or folder | What it holds | How it changes |
-| --- | --- | --- |
-| [`concept.md`](concept.md) | **The concept**: where the library comes from, its shapes and rules, providers, decisions D1–D16, non-goals and quality bar. The authority for what the library guarantees | A guarantee or a decision changes only with the owner's approval, in the same change as the code that follows it |
-| [`storage.md`](storage.md) | **The provider contract and what the schemas mean**: what each operation does to an item, what the tables mean, and what each database needs: PostgreSQL, SQL Server and MySQL; the schemas themselves are the providers' scripts, which it links | With every change of a schema, together with its version |
-| [`explanations/`](explanations) | **Explanations** for a reader: how the library is built, how an item is claimed, leased and fenced, how a worker wakes without polling, and the three shapes, each as Markdown and as a self-contained HTML page | As `AGENTS.md`, "Documentation", says |
-| `images/` | **Pictures** that the documents show | With the document that shows them |
-| [`work/`](work/README.md) | **Working documents**: what is being built now. Epics, their goals, requirements and open questions | Often, while the work is in progress. A working document describes intent, not delivered behavior |
+1. [README.md](../README.md): what the library is and why, how mature it is, the install,
+   the quick start, the shapes, the samples and the figures.
+2. [The guide](guide.md): what each database needs, the options and their defaults, the
+   handler's rules, deployment, the log lines, the metrics and every limitation.
+3. [The three shapes](explanations/shapes.md): what an item of each shape means, what a
+   second enqueue does and what remains after success.
+4. [How an item is claimed, leased and fenced](explanations/claim-lease-fence.md).
+5. [How a worker wakes without polling](explanations/waking.md).
+6. [How the library is built](explanations/architecture.md): the packages and what each
+   depends on.
+7. [Storage](storage.md): the provider contract, what the schemas of PostgreSQL, SQL Server
+   and MySQL mean, and what each database needs.
+8. [The concept](concept.md): where the library comes from, its shapes and rules, providers,
+   decisions D1–D16, non-goals and quality bar. It is the authority for what the library
+   guarantees.
 
-## Rules
+Each explanation is also a self-contained HTML page, which GitHub Pages serves and which opens
+from disk in a browser; its Markdown form links it. The pages of the shapes, of claims and of
+waking are animated, and that of how the library is built shows its figure. GitHub itself shows
+an HTML file as its source.
 
-- **A document lives next to the code it changes.** Documentation of this library and of
-  the packages in this repository belongs here. The plan and rationale for using the
-  library inside another product belong to that product's repository.
-- **This repository is public.** Nothing specific to a private product goes into it. A
-  requirement that comes from a particular consumer is written here in general terms: what
-  a consumer needs, not how that consumer is built.
-- **A decision is not an implementation.** A document states plainly what exists and what
-  is only planned.
+[`images/`](images) holds the pictures that the documents show.
 
-## Working documents
-
-- [Current work and epics](work/README.md)
-- [Development process](work/process.md): roles, tracks, models and effort, sprints, the
-  architect's review, refactoring, review and severity of findings
-- [Branches and releases](work/branches.md): where work is committed, what `main` refuses,
-  how a version is released, how GitHub and nuget.org are set up
-- [Exceptions to the rules](work/exceptions.md): every place where the project departs from
-  a rule of `AGENTS.md`, and why
-- [Open questions](work/open-questions.md): what a sprint found and nothing answers yet
+[`work/`](work/README.md) holds the maintainers' working documents: the development process,
+branches and releases, exceptions to the rules and open questions. Nothing in it is needed to
+use the library. How every document changes is in [`AGENTS.md`](../AGENTS.md#documentation).

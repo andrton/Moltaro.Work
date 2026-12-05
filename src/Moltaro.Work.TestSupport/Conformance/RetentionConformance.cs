@@ -6,13 +6,13 @@ using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.TestSupport.Conformance;
 
-// Retention (rule 11 of concept section 3, W7, W16, Q10): expired items are deleted in bounded batches, oldest first, a
-// finished run after the finished retention and a dead item after the dead one, by the database's clock, and never an
-// item that is not finished or dead; a delete skips an item that a transaction locks, and the next expiry says when the
-// next one is due. A worker deletes at that expiry without a signal, with a lane free or none, and at most an idle bound
-// late while its claims keep its lanes full; a delete behind a lock costs one delete and one look per idle bound; the
-// batches keep neither a due item nor a heartbeat waiting; and a busy worker hands on an item that falls due during its
-// pass, so that an idle member starts it at once.
+// Retention (rule 11 of concept section 3 and the remarks of WorkWorker.RunAsync): expired items are deleted in bounded
+// batches, oldest first, a finished run after the finished retention and a dead item after the dead one, by the
+// database's clock, and never an item that is not finished or dead; a delete skips an item that a transaction locks,
+// and the next expiry says when the next one is due. A worker deletes at that expiry without a signal, with a lane free
+// or none, and at most an idle bound late while its claims keep its lanes full; a delete behind a lock costs one delete
+// and one look per idle bound; the batches keep neither a due item nor a heartbeat waiting; and a busy worker hands on
+// an item that falls due during its pass, so that an idle member starts it at once.
 public abstract class RetentionConformance
 {
     private static readonly TimeSpan Retention = TimeSpan.FromHours(1);
@@ -149,7 +149,7 @@ public abstract class RetentionConformance
         Assert.Equal(3, await ReadStateAsync(ids["import-finished-newest"], cancellationToken));
     }
 
-    // W6: the next expiry is a duration from the database's now. The dead run ends half an hour before the finished one,
+    // The next expiry is a duration from the database's now. The dead run ends half an hour before the finished one,
     // under a dead retention twice the finished one: the finished run expires first, an hour from now, which a next
     // expiry that applied one retention to both states, or swapped them, would put elsewhere.
     [Fact]
@@ -195,7 +195,7 @@ public abstract class RetentionConformance
         Assert.Equal(2, (await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims.Count);
     }
 
-    // W8: the enqueue of the key, in a transaction still open, has added an active run, and the requeue of the expired
+    // The enqueue of the key, in a transaction still open, has added an active run, and the requeue of the expired
     // dead run waits for that transaction while it holds the dead run's row. The delete neither waits for the requeue
     // nor deletes the row; once the transaction ended, the dead run is requeued, or stays dead and is deleted.
     [Theory]
@@ -236,7 +236,7 @@ public abstract class RetentionConformance
         Assert.Equal(commit ? null : 1, await ReadStateAsync(dead.ItemId, cancellationToken));
     }
 
-    // PQ1: the enqueue of the expired dead item's key, in a transaction still open, revives it and keeps its row locked.
+    // The enqueue of the expired dead item's key, in a transaction still open, revives it and keeps its row locked.
     // The delete neither waits for that transaction nor deletes the row; once it ended, the item waits again, or stays
     // dead and is deleted.
     [Theory]
@@ -314,7 +314,7 @@ public abstract class RetentionConformance
         Assert.Equal(0, sets.Value);
     }
 
-    // Rule 11, W16: the worker looked before its one lane took the long item, so it knows the expiry, and while no lane
+    // Rule 11: the worker looked before its one lane took the long item, so it knows the expiry, and while no lane
     // is free it waits for that expiry with a timer instead of its signal. The heartbeats come long after the expiry.
     [Fact]
     public async Task A_worker_whose_every_lane_is_busy_deletes_an_expired_item_at_its_expiry()
@@ -362,7 +362,7 @@ public abstract class RetentionConformance
         }
     }
 
-    // Q10: the claims of the one lane keep finding the backlog, so the worker hands on and does not look, and knows of
+    // The claims of the one lane keep finding the backlog, so the worker hands on and does not look, and knows of
     // no expiry. Once its last look, at its start, is an idle bound old, the claim that fills the lane is followed by a
     // look, which finds the expired item, and the worker deletes it while the lane is still busy.
     [Fact]
@@ -431,7 +431,7 @@ public abstract class RetentionConformance
         }
     }
 
-    // W7: an open transaction revives the expired dead item and keeps its row locked, so the worker's delete takes
+    // An open transaction revives the expired dead item and keeps its row locked, so the worker's delete takes
     // fewer than its batch, none, and its next delete waits an idle bound after the look that follows it: the worker
     // waits for its signal or its idle bound, with no timer that would wake it sooner, and sends no statement; the commit
     // and its wake start the revived item, at the cost of its claim alone.
@@ -480,7 +480,7 @@ public abstract class RetentionConformance
         }
     }
 
-    // W7: the idle bound covers a rollback, which wakes nobody. The worker sends no statement before its idle bound, the
+    // The idle bound covers a rollback, which wakes nobody. The worker sends no statement before its idle bound, the
     // earliest time of its next delete; at the idle bound it looks, finds the expiry reached, deletes the item and looks.
     [Fact]
     public async Task A_delete_behind_a_reviving_enqueue_that_rolls_back_costs_no_statement_until_the_idle_bound()
@@ -518,7 +518,7 @@ public abstract class RetentionConformance
         Assert.Equal(waiting + 3, statements.Value);
     }
 
-    // W7, W16: the worker looked before its one lane took the long item, so it knows the expiry. An open transaction
+    // The worker looked before its one lane took the long item, so it knows the expiry. An open transaction
     // revives the expired dead item and keeps its row locked, so the delete at the expiry takes nothing, and the next
     // delete comes no sooner than an idle bound after the look that follows it. With no lane free the worker waits for
     // that time with a timer, and sends no statement before it; then one delete and one look, and an idle bound later,
@@ -589,7 +589,7 @@ public abstract class RetentionConformance
         }
     }
 
-    // The breaker's S9 of S12, W7: an open transaction revives the expired dead item and keeps its row locked, and 20
+    // An open transaction revives the expired dead item and keeps its row locked, and 20
     // items, each committed and woken after the one before ended, run on the worker's two lanes. Each costs its claim, the
     // look after it, its completion and the look after that, and no delete: the next delete is due an idle bound after
     // the look that followed the delete that took nothing, and the case moves no clock. Each item is committed once the
@@ -641,7 +641,7 @@ public abstract class RetentionConformance
         Assert.Equal(4, await ReadStateAsync(dead.ItemId, cancellationToken));
     }
 
-    // W16, the breaker's gated variant of S12: the worker deletes three expired items in batches of one, at 30, 40 and 50
+    // The worker deletes three expired items in batches of one, at 30, 40 and 50
     // seconds. At 30 the look after the batch finds two items due, and the claim of its free lane takes one, finds the
     // other and hands it on; the other member takes that one and holds it. An item committed without a wake is due at
     // once, and the next look of the worker, after the batch at 40, is the first since its hand-on: it finds the item
@@ -723,7 +723,7 @@ public abstract class RetentionConformance
         }
     }
 
-    // W16, the breaker's H1 of S12: the worker's one lane is busy, and it deletes three expired items in batches of one,
+    // The worker's one lane is busy, and it deletes three expired items in batches of one,
     // at 30, 40 and 50 seconds. The look after the batch at 30 finds an item due and hands it on, and the other member,
     // an idle worker that waits for its signal, takes it. The look after the batch at 40 finds nothing claimable. A later
     // item, committed without a wake, falls due before the batch at 50, whose look finds it claimable now: the worker
@@ -991,7 +991,7 @@ public abstract class RetentionConformance
         clock.Advance(by);
     }
 
-    // The state of an item, as an application reads its tables with its own SQL (PQ4), the same SQL in every provider;
+    // The state of an item, as an application reads its tables with its own SQL, the same SQL in every provider;
     // null once the item is deleted.
     private async Task<int?> ReadStateAsync(long itemId, CancellationToken cancellationToken)
     {

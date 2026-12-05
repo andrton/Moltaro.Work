@@ -6,11 +6,12 @@ using Moltaro.Work.TestSupport.Doubles;
 namespace Moltaro.Work.TestSupport.Conformance;
 
 // The enqueue in the caller's transaction (rule 1 of concept section 3): an item exists only if that transaction
-// commits, as a second enqueue of the same key on a coalescing queue shows, and two transactions that enqueue one key at
-// once leave one item (W10); an enqueue that waits for another transaction ends cancelled when its token is cancelled
-// (Q4); the key of a log or run item keeps a second item out while the first is active; only a transaction of the store's
-// own database is taken, which every store checks from its contract on; and the wake after the commit sets the signal of
-// each queue enqueued into (rule 2, W11).
+// commits, as a second enqueue of the same key on a coalescing queue shows, and two transactions that enqueue one key
+// at once leave one item (docs/storage.md, "Errors"); an enqueue that waits for another transaction ends cancelled when
+// its token is cancelled (docs/storage.md, "Cancellation"); the key of a log or run item keeps a second item out while
+// the first is active; only a transaction of the store's own database is taken, which every store checks from its
+// contract on; and the wake after the commit sets the signal of each queue enqueued into (rule 2 and the remarks of
+// WorkQueue).
 public abstract class EnqueueConformance
 {
     private readonly ConformanceDatabase _database;
@@ -72,7 +73,7 @@ public abstract class EnqueueConformance
 
     // The second transaction began, and read, before the first commits, as a request that runs beside another does; its
     // enqueue may have to wait for the first transaction's row. A provider either refuses it with an error that it
-    // documents for an enqueue at REPEATABLE READ (W10), a conflict that a retry of the transaction may resolve and that
+    // documents for an enqueue at REPEATABLE READ, a conflict that a retry of the transaction may resolve and that
     // the driver marks transient, or lets it wait and coalesce into the first transaction's item.
     [Fact]
     public async Task Two_transactions_that_enqueue_one_key_at_once_leave_one_item()
@@ -145,7 +146,7 @@ public abstract class EnqueueConformance
         Assert.Equal(items, (await store.GetNextDueAsync(queue, cancellationToken)).Depth);
     }
 
-    // Q4: the enqueue of a key that another transaction's uncommitted enqueue added waits for that transaction. Its token
+    // The enqueue of a key that another transaction's uncommitted enqueue added waits for that transaction. Its token
     // is cancelled once it waits, and its task ends cancelled, whatever the driver reports of the command it cancelled:
     // that is the caller's cancellation, not a database error.
     [Fact]
@@ -172,7 +173,7 @@ public abstract class EnqueueConformance
         await first.RollbackAsync(cancellationToken);
     }
 
-    // Each queue has a member, as a worker of it joins its signal (W11). The transaction enqueues twice into one queue
+    // Each queue has a member, as a worker of it joins its signal. The transaction enqueues twice into one queue
     // and once into the other: the wake sets each queue's key once, and the enqueues and the commit set nothing.
     [Fact]
     public async Task The_wake_after_the_commit_signals_the_member_of_each_queue_enqueued_into_once_per_queue()

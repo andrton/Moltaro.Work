@@ -59,7 +59,7 @@ public sealed class WorkClient
     // The signals that wakes and requeues set and that workers wait for.
     internal ISignals Signals { get; }
 
-    // The clock of the timers of every worker of this client; the clock of Signals (W6).
+    // The clock of the timers of every worker of this client; the clock of Signals.
     internal TimeProvider TimeProvider { get; }
 
     /// <summary>
@@ -151,7 +151,7 @@ public sealed class WorkClient
     }
 
     // The store's requeue completes with its status once its transaction committed, also when the token was cancelled
-    // meanwhile; the set that follows takes no token, so that such a requeue completes too (W8).
+    // meanwhile; the set that follows takes no token, so that such a requeue completes too.
     private async Task<WorkRequeueStatusEnum> RequeueAndWakeAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
     {
         WorkRequeueStatusEnum status = await Store.RequeueAsync(queue, itemId, cancellationToken).ConfigureAwait(false);

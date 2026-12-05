@@ -1,23 +1,33 @@
 # Moltaro.Work
 
-Durable background work for .NET on PostgreSQL, SQL Server and MySQL: enqueue in your own
-transaction, coalesce work per key, claim with leases and fencing, retry with backoff and
-dead items, clean up by retention, wake at once with
-[Moltaro.Signals](https://github.com/andrton/Moltaro.Signals).
+Durable background work for .NET, kept in your application's own PostgreSQL, SQL Server or
+MySQL database. Your code enqueues an item in the same transaction as the business write that
+creates it, and workers in your own processes run its handler. There is no broker and no server
+to run besides your database.
+
+Without a library, every feature that needs such work builds the same machinery again: claiming
+rows, leases, retries, giving up, cleaning up, waking the workers. The copies drift apart, and
+the differences are bugs: two workers on one job, a retry without a limit, a table nobody
+deletes from, retry state lost on a restart. Moltaro.Work owns that machinery once, the same
+way on all three databases, so that a feature declares a queue and writes a handler.
+
+New work starts at once: workers are woken through
+[Moltaro.Signals](https://github.com/andrton/Moltaro.Signals), a small wake-up library over
+TCP whose host runs in one of your processes.
 
 ## Status
 
-In development and not released yet. The first release is planned as version 0.1.0.
+Version 0.1.0, the first release. Versions stay 0.x until a first production adopter runs on
+the library, so the API may still change.
 
-It runs on .NET 10, with one of these databases:
+It runs on .NET 10 with one of three databases:
 
-- PostgreSQL 15 or later, in a UTF8 database;
-- SQL Server 2019 or later, or Azure SQL Database, with READ_COMMITTED_SNAPSHOT on;
-- MySQL 8.4 or later (not MariaDB), with row-based binary logging where binary logging is on.
+- PostgreSQL 15 or later;
+- SQL Server 2019 or later, or Azure SQL Database;
+- MySQL 8.4 or later, not MariaDB.
 
-What each database needs is in [storage](docs/storage.md).
-
-On each of them, an application can today:
+What each needs is in the guide's [checklists](docs/guide.md#before-you-start). On each
+database an application can:
 
 - apply the library's schema to its database;
 - enqueue coalescing, log and run items in the transaction of its business write, and wake
@@ -25,23 +35,18 @@ On each of them, an application can today:
 - run workers, in a .NET generic host or without one, each with several handlers at once;
 - have failed items retried with a backoff, given up as dead items with their reason, and
   requeue a dead item;
-- run at most one item of a scope (an optional second key, such as a customer) at a time, in
-  a scoped queue;
+- run at most one item of a scope, such as a customer, at a time;
 - keep finished runs for their history, and have finished runs and dead items deleted after
   their retentions;
 - collect the metrics of its workers.
 
-The samples in `src/Moltaro.Work.Samples` show these on PostgreSQL, all but the deletion
-after retention. For contributors:
-[current work](docs/work/README.md).
+Every provider passes one conformance suite on its real database in CI, on PostgreSQL 15, SQL
+Server 2019 and MySQL 8.4, its concurrency cases included, and the decisions the worker makes
+in .NET are tested deterministically, without a database.
 
 ## What it is, and what it is not
 
-An application keeps its background work in its own database: jobs to run, messages to
-deliver, records to recompute. With this library it declares a queue, enqueues items in the
-same transaction as the write that creates them, and writes a handler.
-
-The library does the rest:
+What the library does:
 
 - **Enqueue in the application's transaction.** An item exists if and only if the business
   write commits. The application joins its ADO.NET `DbTransaction`; an ambient
@@ -57,135 +62,61 @@ The library does the rest:
 - **Retries and dead items.** Failures are retried with a backoff and given up after a limit,
   with the reason kept.
 - **Retention.** Every queue cleans up after itself.
-- **No polling.** Workers wake through Moltaro.Signals when work is committed, and at the
-  earliest due time.
+- **No polling loop.** After its commit the application calls `WakeAsync`, which wakes a
+  worker at once. A worker also wakes at the earliest due time it knows, and looks once per
+  idle bound, one minute by default, to cover a lost wake.
 
 It is not a message broker, a scheduler of cron expressions, a workflow engine or a
 dashboard. The [concept](docs/concept.md#7-non-goals-and-possible-later-work) lists all
 non-goals.
 
-## The three shapes
+## Install
 
-Every queue has one of three shapes. All three share leases, retries with a backoff, dead
-items and retention. They differ in:
+The provider of your database brings the core with it. In a .NET generic host, add the hosting
+package and Moltaro.Signals' hosting package as well:
 
-- what an item means;
-- what a second enqueue does;
-- what remains after success.
+```bash
+dotnet add package Moltaro.Work.PostgreSql
+dotnet add package Moltaro.Work.Hosting
+dotnet add package Moltaro.Signals.Hosting
+```
 
-### Coalescing: "this object needs attention"
-
-A coalescing queue holds one item per key, and the key names an object of the application.
-The item carries no payload: its handler reads the object's current state.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/coalescing-dark.svg">
-  <img alt="Coalescing with the key invoice-42: three enqueues while the item waits leave that one item, which runs; two enqueues during the run add one mark, so exactly one more run follows, and then the item is deleted." src="docs/images/coalescing-light.svg">
-</picture>
-
-For example, the key `invoice-42` means "recompute the totals of invoice 42".
-
-- **An enqueue while the item waits** adds nothing, and the item's due time becomes the
-  earlier of the two. The exception is an item that waits for a retry: it keeps its due
-  time, so that its backoff holds.
-- **An enqueue while the handler runs** marks the item to run once more after the current
-  run, because the handler may have read the state before that change. Any number of
-  changes during a run add one mark: one more run, not one per change, and none is lost.
-- **After success** the item is deleted, unless it is marked to run once more. So the last
-  run reads the latest state.
-- **A dead item** is revived by the next enqueue, with its attempts counted from zero. After
-  a fix, the next change of the object processes it again.
-
-An enqueue without a delay is due at once, and a worker starts on it right away. To collect
-a burst, the application names a delay, for example a second:
-
-- every enqueue within that second finds the item waiting;
-- the run starts once, a second after the first enqueue, on the latest state;
-- the delay is counted from the database's now, on the database's clock.
-
-### Log: "here is an event, handle each one"
-
-A log queue holds one item per enqueue: every event must be handled, so every event becomes
-its own item. For example: "send the confirmation mail of order 17", "notify the webhook of
-order 18".
-
-Each item carries a payload that the application serializes. An enqueue always gives one:
-`""` for an item without data.
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/log-dark.svg">
-  <img alt="Log: three enqueues, mail for order 17, webhook for order 18 and mail for order 19, become three items; each waits, runs and is deleted after its run." src="docs/images/log-light.svg">
-</picture>
-
-- **After success** the item is deleted.
-- **An optional key** keeps a second item out while the first is active. While an item with
-  that key waits or runs, an enqueue with the same key adds nothing and reports `KeyActive`.
-  Afterwards the key is free, and the same key adds a new item.
-
-  So a business transaction that is retried while its first mail still waits adds no second
-  mail. A mail that must go out at most once, ever, needs the application's own unique row,
-  written in the same transaction.
-
-### Run: "an operation whose history matters"
-
-A run queue holds, like a log, one item per enqueue, with a payload. The difference is what
-remains after success: a run is kept, with its status, attempts, times and last error, for
-the queue's finished retention.
-
-So an application can show its history, for example: "import of file X: enqueued 10:00,
-2 attempts, finished 10:03".
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/run-dark.svg">
-  <img alt="Run with the optional key nightly-import: an enqueue creates an item, which waits and then runs; a second enqueue with the same key while the item is active adds nothing; after success the item is kept with its outcome, completed, enqueued 10:00, finished 10:03, for the queue's finished retention." src="docs/images/run-light.svg">
-</picture>
-
-- **An optional key** keeps two runs with that key from being active at once. With the key
-  `nightly-import`, an enqueue of a second import adds nothing and reports `KeyActive` while
-  one waits or runs. Once that run ends, the key is free again.
-
-### Side by side
-
-| | Coalescing | Log | Run |
-| --- | --- | --- | --- |
-| **An item means** | An object that needs attention | An event to handle | An operation whose history matters |
-| **Payload** | None | Yes | Yes |
-| **A second enqueue while the first waits** | Adds nothing | A new item; with a key, nothing | A new item; with a key, nothing |
-| **An enqueue while the handler runs** | One more run after this one | A new item; with a key, nothing | A new item; with a key, nothing |
-| **After success** | Deleted, unless marked to run once more | Deleted | Kept for the queue's finished retention |
-
-### Which one to choose
-
-- To bring an object to its current state, when the changes in between do not matter:
-  **coalescing**.
-- When every event must be handled and no history is needed: **log**.
-- When someone needs to see what ran and how it ended: **run**.
+On SQL Server or MySQL, `Moltaro.Work.SqlServer` or `Moltaro.Work.MySql` takes the place of the
+first. [Packages](#packages) says what each one holds.
 
 ## Quick start
 
 The code below is sample 04 of `src/Moltaro.Work.Samples`, shortened: an application in a
-.NET generic host, here on PostgreSQL.
+.NET generic host, here on PostgreSQL. Before you start, check your database against the
+guide's checklist for [PostgreSQL](docs/guide.md#postgresql),
+[SQL Server](docs/guide.md#sql-server) or [MySQL](docs/guide.md#mysql), which also shows how
+the store of SQL Server and of MySQL is created.
 
-Declare each queue once, as a static field that the code that enqueues and the worker share:
+Declare each queue once, as a static field that the code that enqueues and the worker share.
+This one holds one item per price list, however often its prices change, and its handler reads
+the list's current prices:
 
 ```csharp
 internal static class Queues
 {
-    // One item per price list, however often its prices change; the handler reads the list's current prices.
     public static readonly WorkQueue PriceLists = new("price-lists", WorkShapeEnum.Coalescing);
 }
 ```
 
 Write the handler of its items. It may run more than once for an item, so it is idempotent.
 Besides `Completed` it can return `WorkHandlerResult.Retry(reason)` or
-`WorkHandlerResult.GiveUp(reason)`:
+`WorkHandlerResult.GiveUp(reason)`, as [the guide](docs/guide.md#handlers) says. The container
+creates it for every item, so it takes the application's services in its constructor; this one
+takes the application's lifetime and stops the application, because the sample ends there:
 
 ```csharp
-internal sealed class PriceListHandler : IWorkHandler
+internal sealed class PriceListHandler(IHostApplicationLifetime lifetime) : IWorkHandler
 {
     public Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken)
     {
-        Console.WriteLine($"Recomputing {item.Key}, attempt {item.Attempt}.");
+        Console.WriteLine($"Recomputing {item.Key}, attempt {item.Attempt}; then the application stops.");
+
+        lifetime.StopApplication();
 
         return Task.FromResult(WorkHandlerResult.Completed);
     }
@@ -196,6 +127,16 @@ Register the signal host of the process, the store and its client, and a worker.
 schema before the host runs:
 
 ```csharp
+using System.Net;
+using System.Security.Cryptography;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
+using Moltaro.Signals.Hosting;
+using Moltaro.Work;
+using Moltaro.Work.Hosting;
+using Moltaro.Work.PostgreSql;
+using Npgsql;
+
 HostApplicationBuilder builder = Host.CreateApplicationBuilder();
 
 // The signal host first, so that its port is bound before the worker starts.
@@ -209,7 +150,7 @@ builder.Services.AddSignalHost(options =>
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
 builder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
 
-// One worker of the queue, with two handlers at once; each item gets a scope and a handler of its own.
+// One worker of the queue, with two handlers at once; each item gets a service scope and a handler of its own.
 builder.Services.AddWorkWorker<PriceListHandler>(Queues.PriceLists, options => options.Lanes = 2);
 
 using IHost app = builder.Build();
@@ -245,77 +186,85 @@ An application joins its transaction once, where it begins it, and passes the
 `WorkTransaction` along with the `DbTransaction` to the code that writes. Sample 09 does so
 with an EF Core `DbContext` and its execution strategy.
 
-## Deployment
+The [guide](docs/guide.md) goes on from here: the options and their defaults, a deployment of
+several processes, the log lines and the metrics.
 
-The workers are woken through [Moltaro.Signals](https://github.com/andrton/Moltaro.Signals).
-In a deployment:
+## The three shapes
 
-- one process, usually the one that runs the workers, registers the signal host with
-  `AddSignalHost`, at an address and port that the other processes can reach;
-- every other process registers `AddSignalClient` to that host, with the same token;
-- a process that only enqueues registers `AddWork` and no worker.
+Every queue has one of three shapes. All three share leases, retries with a backoff, dead
+items and retention. They differ in what an item means, what a second enqueue does and what
+remains after success. [The three shapes](docs/explanations/shapes.md) explains each in
+detail.
 
-Sample 08 runs the two processes in one run. The process that enqueues registers:
+### Coalescing: "this object needs attention"
 
-```csharp
-webBuilder.Services.AddSignalClient(options =>
-{
-    options.HostEndPoint = hostEndPoint;
-    options.Token = token;
-});
-webBuilder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
-webBuilder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
-```
+One item per key, and the key names an object of the application: `invoice-42` means
+"recompute the totals of invoice 42". The item carries no payload: its handler reads the
+object's current state.
 
-Without a reachable signal host a wake reaches no worker. The workers still find the items,
-but only at their idle bound, `WorkWorkerOptions.IdleBound`, one minute by default.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/coalescing-dark.svg">
+  <img alt="Coalescing with the key invoice-42: three enqueues while the item waits leave that one item, which runs; two enqueues during the run add one mark, so exactly one more run follows, and then the item is deleted." src="docs/images/coalescing-light.svg">
+</picture>
 
-The metric `moltaro.work.idle_claims` shows it: it counts the items that workers found only
-at their idle bound, so a missing wake shows as a rising count. See [Metrics](#metrics).
+### Log: "here is an event, handle each one"
 
-## Metrics
+One item per enqueue, because every event must be handled, with a payload that the
+application serializes: "send the confirmation mail of order 17", "notify the webhook of
+order 18".
 
-Each worker reports its queue through `System.Diagnostics.Metrics` of .NET:
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/log-dark.svg">
+  <img alt="Log: three enqueues, mail for order 17, webhook for order 18 and mail for order 19, become three items; each waits, runs and is deleted after its run." src="docs/images/log-light.svg">
+</picture>
 
-- the meter is `Moltaro.Work`, which `WorkMetrics.MeterName` names;
-- every measurement carries the tag `moltaro.work.queue` with the queue's name, which a
-  Prometheus exporter writes as the label `moltaro_work_queue`.
+### Run: "an operation whose history matters"
 
-The library takes no dependency for it: OpenTelemetry collects the meter by its name.
-Sample 11 does so with OpenTelemetry's in-memory exporter, where an application adds its own,
-such as Prometheus's or OTLP's:
+One item per enqueue, like a log, with a payload. After success a run is kept with its
+outcome, so that an application can show its history: "import of file X: enqueued 10:00,
+2 attempts, finished 10:03".
 
-```csharp
-using MeterProvider meters = Sdk.CreateMeterProviderBuilder()
-    .AddMeter(WorkMetrics.MeterName)
-    .AddInMemoryExporter(exported)
-    .Build();
-```
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/run-dark.svg">
+  <img alt="Run with the optional key nightly-import: an enqueue creates an item, which waits and then runs; a second enqueue with the same key while the item is active adds nothing; after success the item is kept with its outcome, completed, enqueued 10:00, finished 10:03, for the queue's finished retention." src="docs/images/run-light.svg">
+</picture>
 
-In a generic host, `AddOpenTelemetry().WithMetrics(metrics => metrics.AddMeter(WorkMetrics.MeterName))`
-of the package `OpenTelemetry.Extensions.Hosting` does the same.
+### Side by side
 
-| Instrument | Kind | Name in Prometheus | What it measures |
+| | Coalescing | Log | Run |
 | --- | --- | --- | --- |
-| `moltaro.work.claims` | Counter, `{item}` | `moltaro_work_claims_total` | The items of each claim that took any |
-| `moltaro.work.completions` | Counter, `{item}` | `moltaro_work_completions_total` | Each attempt reported as `Completed` |
-| `moltaro.work.retries` | Counter, `{item}` | `moltaro_work_retries_total` | Each attempt reported as `Retried` |
-| `moltaro.work.dead` | Counter, `{item}` | `moltaro_work_dead_total` | Each attempt reported as `Dead` |
-| `moltaro.work.idle_claims` | Counter, `{item}` | `moltaro_work_idle_claims_total` | The items a worker found only at its idle bound |
-| `moltaro.work.depth` | Gauge, `{item}` | `moltaro_work_depth` | The queue's waiting items, due or not |
-| `moltaro.work.oldest_due_age` | Gauge, `s` | `moltaro_work_oldest_due_age_seconds` | How long the oldest due item has waited, 0 when none is due |
+| **An item means** | An object that needs attention | An event to handle | An operation whose history matters |
+| **Payload** | None | Yes | Yes |
+| **A second enqueue while the first waits** | Adds nothing | A new item; with a key, nothing | A new item; with a key, nothing |
+| **An enqueue while the handler runs** | One more run after this one | A new item; with a key, nothing | A new item; with a key, nothing |
+| **After success** | Deleted, unless marked to run once more | Deleted | Kept for the queue's finished retention |
 
-What to know when reading them:
+### Which one to choose
 
-- An item that a signal and the idle bound bring at the same moment counts as an idle claim.
-- `oldest_due_age` includes an item behind a held scope. It rises while a long item holds
-  its scope, which is serialization, not a backlog.
-- The gauges come with the question a worker already asks the database, of when its queue
-  next has an item to claim or to delete, so they cost no statement more.
-- Each process reports what its workers last found: the workers of one queue in one process
-  write one series.
-- Under a steady backlog, while every claim fills the worker's free lanes, the gauges are
-  refreshed about once per idle bound.
+- To bring an object to its current state, when the changes in between do not matter:
+  **coalescing**.
+- When every event must be handled and no history is needed: **log**.
+- When someone needs to see what ran and how it ended: **run**.
+
+## Samples
+
+Each folder of [`src/Moltaro.Work.Samples`](src/Moltaro.Work.Samples) is one sample, read in
+order. `dotnet run --project Moltaro.Work.Samples`, from `src`, runs them all on PostgreSQL, as
+[Building](#building) says; without a database it runs only 01.
+
+| Folder | What it shows |
+| --- | --- |
+| [`01-Start`](src/Moltaro.Work.Samples/01-Start) | Declaring queues, one of each shape, and a handler; the refusal of a wrong name, without a database |
+| [`02-Enqueue`](src/Moltaro.Work.Samples/02-Enqueue) | Applying the schema; a business write and an enqueue in one transaction, committed before the wake |
+| [`03-Worker`](src/Moltaro.Work.Samples/03-Worker) | A worker without a generic host, over a signal host in the same process |
+| [`04-GenericHost`](src/Moltaro.Work.Samples/04-GenericHost) | A worker in a generic host: `AddSignalHost`, `AddWork` and `AddWorkWorker`, the schema applied before the start |
+| [`05-Retries`](src/Moltaro.Work.Samples/05-Retries) | A retry with a reason, a give-up, a handler that throws until its item is dead, and the requeue of that item |
+| [`06-LogsAndRuns`](src/Moltaro.Work.Samples/06-LogsAndRuns) | A log item with its payload; a run enqueued twice with one key, the second reporting `KeyActive`, and kept finished |
+| [`07-Scopes`](src/Moltaro.Work.Samples/07-Scopes) | A scoped run queue: one import per customer at a time |
+| [`08-Deployment`](src/Moltaro.Work.Samples/08-Deployment) | Two processes: a worker service with the signal host, and a web application with a signal client that enqueues |
+| [`09-EfCore`](src/Moltaro.Work.Samples/09-EfCore) | An EF Core `DbContext` with an execution strategy: one `WorkTransaction` per unit of work, passed along, then the commit and the wake |
+| [`10-Recurring`](src/Moltaro.Work.Samples/10-Recurring) | Recurring work: a coalescing handler that enqueues its own key with a delay |
+| [`11-Metrics`](src/Moltaro.Work.Samples/11-Metrics) | The metrics of a worker, collected with OpenTelemetry |
 
 ## Performance
 
@@ -327,69 +276,106 @@ Tests assert the exact counts on every database:
 
 Times depend on the machine. The program in `src/Moltaro.Work.Measurements` measures them:
 
-| Database | After a due time | After a commit | After a lost lease | A look | Enqueues per second | A scoped claim | A drain |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| PostgreSQL | 19.2 ms, at most 37.1 ms | 3.2 ms, at most 3.9 ms | 8.01 s | 25.2 ms | 13,499 and 12,048 | 4.3 ms | 81.5 s and 103.8 s |
-| SQL Server | 27.5 ms, at most 104.0 ms | 9.1 ms, at most 14.9 ms | 8.01 s | 15.5 ms | 1,747 and 1,759 | 10.7 ms | 170.5 s and 193.7 s |
-| MySQL | 27.1 ms, at most 36.7 ms | 9.8 ms, at most 14.5 ms | 8.02 s | 17.4 ms | 5,372 and 7,431 | 10.7 ms | 227.4 s and 234.4 s |
+| | PostgreSQL | SQL Server | MySQL |
+| --- | --- | --- | --- |
+| From a due time to the handler's start, median | 19.2 ms | 27.5 ms | 27.1 ms |
+| From a due time to the handler's start, largest | 37.1 ms | 104.0 ms | 36.7 ms |
+| From a commit and its wake to the handler's start, median | 3.2 ms | 9.1 ms | 9.8 ms |
+| From a commit and its wake to the handler's start, largest | 3.9 ms | 14.9 ms | 14.5 ms |
+| From the lease end of a dead holder to the handler's start | 8.01 s | 8.01 s | 8.02 s |
+| A worker's question for its next due time, 100,000 items waiting | 25.2 ms | 15.5 ms | 17.4 ms |
+| Enqueues per second, without a scope | 13,499 | 1,747 | 5,372 |
+| Enqueues per second, in 1,000 scopes | 12,048 | 1,759 | 7,431 |
+| One claim of 20 from a scoped backlog of 100,000 | 4.3 ms | 10.7 ms | 10.7 ms |
+| Items per second that one worker drains, without a scope | 245 | 117 | 88 |
+| Items per second that one worker drains, in 1,000 scopes | 193 | 103 | 85 |
 
 Measured on 5 December 2026 on an Intel Core i9-13900H with 20 logical processors, Windows
 10.0.26300 and .NET 10.0.15, with PostgreSQL 15.20, SQL Server 2019 CU32 (15.0.4510.2) and
 MySQL 8.4.13 in Docker on the same machine, through Npgsql 11.0.0, Microsoft.Data.SqlClient
 8.0.0 and MySqlConnector 3.0.0.
 
-- **After a due time:** from the due time of an item to the start of its handler in an idle
-  worker, the median and the largest of 20. The target is one second.
-- **After a commit:** from the commit of an enqueue and its wake to the start of the handler,
-  the median and the largest of 20. The target is one wake-up.
-- **After a lost lease:** a holder died with a lease of 2 seconds; the time from the end of
-  its lease to the start of the handler in an idle worker, at most its idle bound of 10
-  seconds.
-- **A look:** the question of a worker for its next due time, over 100,000 waiting items, the
-  mean of 10.
+- **From a due time:** an item falls due while a worker is idle; the median and the largest
+  of 20. The target is one second.
+- **From a commit and its wake:** a transaction commits an enqueue and wakes the workers; the
+  median and the largest of 20. The target is one wake-up.
+- **From the lease end of a dead holder:** a holder died with a lease of 2 seconds; the time
+  from the end of its lease to the start of the handler in an idle worker, at most its idle
+  bound of 10 seconds.
+- **The question for the next due time:** the statement an idle worker sends once per idle
+  bound, over 100,000 waiting items; the mean of 10. Its cost grows with the waiting items.
 - **Enqueues per second:** 20 transactions at once, each enqueuing 5,000 new keys, without a
   scope and in 1,000 scopes. On SQL Server concurrent enqueues wait for each other in tempdb,
   as [storage](docs/storage.md#sql-server) says.
-- **A scoped claim:** one claim of 20 items from a scoped queue with 100,000 due items in
-  1,000 scopes, the median of 10. It reads the due items in the order of their due times
-  until it has its batch, so it stays small as the backlog grows. Where many items of one
-  scope fall due before those of other scopes, it reads each of them, as
+- **One claim of 20:** from a scoped queue with 100,000 due items in 1,000 scopes; the median
+  of 10. It reads the due items in the order of their due times until it has its batch, so it
+  stays small as the backlog grows. Where many items of one scope fall due before those of
+  other scopes, it reads each of them, as
   [storage](docs/storage.md#the-provider-contract) says.
-- **A drain:** one worker of 20 lanes, whose handler completes at once, takes 20,000 items
-  from a backlog of 100,000, without a scope and in 1,000 scopes.
+- **Drains:** one worker of 20 lanes, whose handler completes at once, takes 20,000 items from
+  a backlog of 100,000. Items per second is 20,000 divided by the seconds the drain took:
+  81.5 and 103.8 on PostgreSQL, 170.5 and 193.7 on SQL Server, 227.4 and 234.4 on MySQL. A
+  drain by more than one worker is not measured.
 
 To measure on another machine, run `dotnet run --project Moltaro.Work.Measurements -c Release`
 from `src`, with the variables of [Building](#building).
+
+## Limitations
+
+- At least once, never exactly once: handlers are written to be idempotent.
+- An application joins its ADO.NET `DbTransaction`; an ambient `TransactionScope` is not
+  supported.
+- A scope serializes its items but does not order them; there is no ordering across scopes
+  and no priority.
+- There is no read API: an application reads the tables with its own SQL.
+- Without a reachable signal host, or without `WakeAsync` after a commit, new work starts only
+  at the workers' idle bound.
+- Schema version 1 is the only one so far.
+
+The [guide](docs/guide.md#limitations) lists every limitation, each with where it is
+explained. How the library differs from other tools is in
+[concept §8](docs/concept.md#8-existing-tools).
 
 ## Packages
 
 | Package | Contents |
 | --- | --- |
-| `Moltaro.Work` | The database-neutral core |
-| `Moltaro.Work.PostgreSql` | The PostgreSQL provider |
-| `Moltaro.Work.SqlServer` | The SQL Server provider |
-| `Moltaro.Work.MySql` | The MySQL provider |
-| `Moltaro.Work.Hosting` | Registration in a .NET generic host |
+| [`Moltaro.Work`](https://www.nuget.org/packages/Moltaro.Work) | The database-neutral core |
+| [`Moltaro.Work.PostgreSql`](https://www.nuget.org/packages/Moltaro.Work.PostgreSql) | The PostgreSQL provider |
+| [`Moltaro.Work.SqlServer`](https://www.nuget.org/packages/Moltaro.Work.SqlServer) | The SQL Server provider |
+| [`Moltaro.Work.MySql`](https://www.nuget.org/packages/Moltaro.Work.MySql) | The MySQL provider |
+| [`Moltaro.Work.Hosting`](https://www.nuget.org/packages/Moltaro.Work.Hosting) | Registration in a .NET generic host |
 
-Nothing is published yet. The packages will be published on [nuget.org](https://www.nuget.org)
-by the [Publish](.github/workflows/publish.yml) workflow when a version tag is pushed.
+A provider brings the core, and the core brings Moltaro.Signals.
+
+- **In a .NET generic host,** a process adds `Moltaro.Work.Hosting` and
+  `Moltaro.Signals.Hosting`, whose `AddSignalHost` or `AddSignalClient` registers the
+  signals that wake the workers.
+- **Without a generic host,** the provider is enough: the application creates a `SignalHost`
+  or a `SignalClient` of Moltaro.Signals, its `WorkClient` and its workers itself, as sample
+  03 shows.
 
 ## Documentation
 
-- [Concept](docs/concept.md): where it comes from, shapes and rules, providers, decisions
-  and quality bar.
+- [Guide](docs/guide.md): the options and their defaults, handlers, deployment, log lines,
+  metrics, a checklist per database and every limitation.
+- [Concept](docs/concept.md): where it comes from, shapes and rules, providers, decisions,
+  non-goals and quality bar.
 - [Storage](docs/storage.md): the provider contract and what the schemas of PostgreSQL, SQL
   Server and MySQL mean, with what each database needs.
-- Explanations, each also as an HTML page that opens in a browser, the first three animated:
-  - [How an item is claimed, leased and fenced](docs/explanations/claim-lease-fence.md)
-  - [How a worker wakes without polling](docs/explanations/waking.md)
-  - [The three shapes](docs/explanations/shapes.md)
-  - [How the library is built](docs/explanations/architecture.md)
-- [Documentation index](docs/README.md), [current work](docs/work/README.md), and
-  [branches and releases](docs/work/branches.md): how work reaches `main` and how a version
-  is released.
-- [How the project is built](AGENTS.md): architectural principles, code style and working
-  rules, for people and coding agents.
+- Explanations, each in Markdown and as a page that GitHub Pages serves, the first three
+  animated:
+  - The three shapes: [Markdown](docs/explanations/shapes.md),
+    [page](https://andrton.github.io/Moltaro.Work/explanations/shapes.html)
+  - How an item is claimed, leased and fenced:
+    [Markdown](docs/explanations/claim-lease-fence.md),
+    [page](https://andrton.github.io/Moltaro.Work/explanations/claim-lease-fence.html)
+  - How a worker wakes without polling: [Markdown](docs/explanations/waking.md),
+    [page](https://andrton.github.io/Moltaro.Work/explanations/waking.html)
+  - How the library is built: [Markdown](docs/explanations/architecture.md),
+    [page](https://andrton.github.io/Moltaro.Work/explanations/architecture.html)
+- [Documentation index](docs/README.md): the documents in the order to read them.
+- [Contributing: how the project is built and reviewed](AGENTS.md).
 
 ## Building
 

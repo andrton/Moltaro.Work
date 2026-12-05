@@ -11,7 +11,9 @@ and hold here as well. One thing differs, by the owner's choice of 26 November 2
 Moltaro: one implementer writes the contract, the tests and the code of a sprint, as three
 commits in that order, and an independent reviewer checks the result. A second differs
 from Stage 2 of Epic 1 on, by the owner's decision of 29 November 2026: the architect's
-review runs once per stage, not after every sprint. The accepted
+review runs once per stage, not after every sprint. A third is new here, by the owner's
+decision of 5 December 2026: a technical writer reviews the documentation that a reader
+meets, beside the independent reviewer; see [Review](#review). The accepted
 decisions of this project are the decisions D1–D16 of the [concept](../concept.md). A decision that needs more than a row of its table gets a
 record of its own in `docs/decisions`, created when the first such decision is.
 
@@ -41,6 +43,7 @@ One agent holds one role in a sprint. The separation is the point: nobody checks
 | **Implementer** | Puts the contract of a sprint into code and commits it: the public types and members the brief names, with their documentation, refusing until they are implemented. Then writes the tests from the brief and the contract and commits them. Then makes them pass and commits the implementation | Design the contract: a name or a signature the brief does not give goes back to the planner. Change the committed contract, or what a committed test asserts, without the coordinator |
 | **Independent reviewer** | Reviews the result against the brief, with no part in producing it | Fix what it finds |
 | **Breaker** | Writes probe tests of its own against the guarantees the sprint states, with no part in producing it, and reports only what fails | Fix what it finds; commit its probes |
+| **Technical writer** | Reads the documentation that a reader meets as that reader does, with no part in writing it: how it presents the library, how it explains it, whether it is accurate | Edit what it reviews |
 | **Architect** | Once per stage, after its last sprint is merged, reads what the system has become, the whole code base; returns a short list of what to simplify | Write code; propose a change of behavior or of the public contract |
 | **Refactorer** | Carries out, in the refactoring sprint that follows a stage, the entries of the architect's list that were taken | Change behavior, the public contract or what a test asserts; build for a future need; decide what needs the owner |
 
@@ -59,7 +62,7 @@ claiming, leases, fencing and the providers.
 
 | Role | Effort |
 | --- | --- |
-| Independent reviewer, of code, of a document and of a refactoring sprint | `xhigh`, always |
+| Independent reviewer, of code, of a document and of a refactoring sprint, and technical writer | `xhigh`, always |
 | Breaker | `xhigh`, always |
 | Planner and architect | `xhigh` |
 | Implementer in the first two zones | `xhigh` |
@@ -80,7 +83,7 @@ for the role.
 
 | Role | Reasoning effort |
 | --- | --- |
-| Planner, architect, and independent reviewer for any track | `ultra` |
+| Planner, architect, independent reviewer for any track, and technical writer | `ultra` |
 | All other agent roles and assignments | `max` |
 
 For either runtime, the planner names the effort of the implementer in each sprint brief
@@ -192,15 +195,16 @@ stops and has the plan corrected before the next sprint.
 4. **Verification.** The coordinator runs the checks itself: build, format, all tests, the
    samples. An agent's report that the checks passed is not a check.
 5. **Review.** The coordinator reviews, and an independent reviewer reviews; on a sprint
-   that changes behavior a breaker works beside it ([Review](#review)).
+   that changes behavior a breaker works beside it, and on one that adds or rewrites
+   documentation that a reader meets, a technical writer ([Review](#review)).
 6. **Fixes.** The implementer fixes every P1, P2 and P3 finding. The next review covers
    only what changed and what was still open. Review and fixes repeat until an
    independent review ends with no P1, P2 or P3 finding that is still open, within the
    limit of rounds that [Review](#review) sets.
-7. **Documents.** The coordinator compares `README.md`, the [concept](../concept.md),
-   `docs/storage.md` and the explanations in `docs/explanations` with what the sprint
-   delivered: what exists and what is planned, names, limits, described behavior. What
-   no longer holds is corrected and committed with the sprint. A
+7. **Documents.** The coordinator compares `README.md`, the [guide](../guide.md), the
+   [concept](../concept.md), `docs/storage.md` and the explanations in `docs/explanations`
+   with what the sprint delivered: what exists and what is planned, names, limits,
+   described behavior. What no longer holds is corrected and committed with the sprint. A
    disagreement between the code and an accepted decision is not corrected in the text;
    it goes to the owner.
 8. **Close.** With no P1, P2 or P3 open and the documents current, the coordinator marks
@@ -343,6 +347,29 @@ sprint's head, and commits none of them. It reports only what fails, with the pr
   and the breaker runs again with the next round of review.
 - **Where it does not work.** A refactoring sprint, which changes no behavior, and the
   light track have no breaker.
+
+**The technical writer** (the owner's rule of 5 December 2026). On a sprint of any track
+that adds or rewrites documentation that a reader meets — `README.md`, the documents of
+`docs` outside `docs/work`, the explanations, the samples, the README of the packages — an
+agent works beside the reviewer as a technical writer. It gets the same as the reviewer
+and reads the result as a reader meets it: rendered on GitHub, and for the packages as
+nuget.org shows them. It judges three things, and edits nothing:
+- how the documentation presents the library to a team choosing how to run its
+  background work: what it is, why to trust it, what it is not;
+- how it explains to a developer how the library works and how to use it;
+- whether it is accurate.
+
+The rules for it:
+- **What a finding becomes.** A finding of the sprint, ranked by the table below and
+  weighed as the reviewer's are. One that would change a guarantee, the contract, a
+  setting outside the repository or how the library is positioned goes to the owner. The
+  owner's rule on `README.md` of 4 December 2026 holds: it is for users, short and
+  readable, with no progress of epics or sprints.
+- **Before a release** it reads the whole documentation, not only the diff, twice: before
+  the brief of the release sprint is completed, so that its findings can become that
+  brief's acceptance, and beside the reviewer on the sprint's head.
+- **Where it does not work.** A sprint that only keeps a sentence or a figure current
+  with a change of behavior, and a refactoring sprint, have no technical writer.
 
 **What is checked:**
 

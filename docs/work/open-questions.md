@@ -62,7 +62,7 @@ No question is open.
 | **Question** | Every package carries `README.md` as its package README. The README shows its diagrams through GitHub's `<picture>` element, by the owner's choice, but nuget.org renders Markdown only, with inline HTML disabled, so the package pages would show the tags as text. Do the packages get a short README of their own, without the diagrams, or is the README changed in another way before the first release? |
 | **Until answered** | Nothing is published, so nothing shows. S18, the release of 0.1.0, does not start before the answer |
 | **Decides** | The planner, with S18's brief, and it reports to the owner |
-| **Answered** | 1 December 2026, by the owner: the packages carry a short README of their own, one for all five, `src/PackageReadme.md`, with no pictures and no HTML: what the library is, which package to install, a minimal use, and links to the documentation on GitHub, as Moltaro.Signals' packages do. S18 writes it |
+| **Answered** | 1 December 2026, by the owner: the packages carry a short README of their own, one for all five, `src/PackageReadme.md`, with no pictures and no HTML: what the library is, which package to install, a minimal use, and links to the documentation on GitHub, as Moltaro.Signals' packages do |
 
 ### Q11. What the remarks of `RunAsync` state
 
@@ -72,7 +72,7 @@ No question is open.
 | **Question** | The remarks of `WorkWorker.RunAsync` state the worker's guarantees and also what each case costs in statements, so a simplification of the loop changes public documentation. Do they state only the guarantees, and leave the costs to `docs/storage.md` and the conformance suite? |
 | **Until answered** | The remarks keep the costs |
 | **Decides** | The owner |
-| **Answered** | 30 November 2026, by the owner: the remarks state only the guarantees. The costs live in `docs/storage.md`, "What waiting costs"; S12R trims the remarks, as the [plan](epic-1-first-release.md#changes-of-the-contract) lists it |
+| **Answered** | 30 November 2026, by the owner: the remarks state only the guarantees. The costs live in `docs/storage.md`, "What waiting costs", and the guarantees in the remarks of `WorkWorker.RunAsync` |
 
 ### Q10. Deletes and gauges while claims keep the lanes full
 
@@ -82,17 +82,17 @@ No question is open.
 | **Question** | A worker whose claim fills its free lanes and reports more claimable work hands the signal on and does not look (W16). Under a backlog that does not drain it never looks: it learns no next expiry, so it deletes nothing (rule 11), and gauges taken at each look keep the values of the last look before the backlog. What keeps rule 11 and the gauges under a backlog? |
 | **Until answered** | Nothing deletes or reports gauges yet; S12 builds the answer |
 | **Decides** | The planner, as it follows from rule 11, and it reports to the owner |
-| **Answered** | 30 November 2026, by the planner: a claim that fills its free lanes is followed by a look once the last look is an idle bound old, one statement per idle bound under a backlog, which is not a statement while nothing is due. The rule lives in W16 of the [plan](epic-1-first-release.md#where-the-concept-is-silent) and in S12's brief, and its sentence of `RunAsync` under "Changes of the contract" |
+| **Answered** | 30 November 2026, by the planner: a claim that fills its free lanes is followed by a look once the last look is an idle bound old, one statement per idle bound under a backlog, which is not a statement while nothing is due. The rule lives in the remarks of `WorkWorker.RunAsync` and in `docs/storage.md`, "What waiting costs" |
 
 ### Q4. A cancellation that the SQL Server driver reports as its own error
 
 | | |
 | --- | --- |
 | **Found** | 27 November 2026, in round 2 of the review of S1 |
-| **Question** | `IWorkStore` says, by the cancellation rule of the [plan](epic-1-first-release.md#rules-for-every-public-member), that a cancellation that comes after the call ends the task cancelled. Microsoft.Data.SqlClient may report a command cancelled through its token as a `SqlException` instead of an `OperationCanceledException`, and W10 forbids a provider to catch a driver error in an enqueue. Can the SQL Server provider keep both rules, and if not, which one gives way? |
+| **Question** | `IWorkStore` says, by the cancellation rule of the plan, that a cancellation that comes after the call ends the task cancelled. Microsoft.Data.SqlClient may report a command cancelled through its token as a `SqlException` instead of an `OperationCanceledException`, and W10 forbids a provider to catch a driver error in an enqueue. Can the SQL Server provider keep both rules, and if not, which one gives way? |
 | **Until answered** | The contract keeps the rule as written. S3, which documents the errors of each enqueue of SQL Server and MySQL, does not start before the answer |
 | **Decides** | The planner when both rules can hold, and it reports to the owner; the owner when the cancellation rule of the public contract has to give way |
-| **Answered** | 27 November 2026, by the planner: both rules hold. Once its token is cancelled, the store ends the task cancelled whatever the driver reports, with the driver's exception as the inner one; that is the caller's own cancellation, not a database error, so W10 holds as written. The rule lives in S3's brief, for `SqlServerWorkStore`, and S14 tests it |
+| **Answered** | 27 November 2026, by the planner: both rules hold. Once its token is cancelled, the store ends the task cancelled whatever the driver reports, with the driver's exception as the inner one; that is the caller's own cancellation, not a database error, so W10 holds as written. The rule lives in `docs/storage.md`, "Cancellation" and the sections of SQL Server and MySQL, and in the remarks of their stores |
 
 ### Q8. Where the worker of `AddWorkWorker` gets its client
 
@@ -102,7 +102,7 @@ No question is open.
 | **Question** | S4's `AddWork` creates the `WorkClient` with the system clock, and an application that gives its `ISignals` another clock creates the client itself. S4's brief does not say where `AddWorkWorker`'s worker gets its `WorkClient`: from the container, so that such an application registers its own client and still uses `AddWorkWorker`, or only from `AddWork`? |
 | **Until answered** | S4's brief says nothing of it. S4 does not start before the answer |
 | **Decides** | The planner, as it follows from the hosting contract, and reports to the owner |
-| **Answered** | 27 November 2026, by the planner: the worker of `AddWorkWorker` uses the container's `WorkClient`, whether `AddWork` or the application registered it. The rule lives in S4's brief |
+| **Answered** | 27 November 2026, by the planner: the worker of `AddWorkWorker` uses the container's `WorkClient`, whether `AddWork` or the application registered it. The rule lives in the XML documentation of `AddWorkWorker` |
 
 ### Q6. Whose clock a worker uses
 
@@ -112,7 +112,7 @@ No question is open.
 | **Question** | W6 requires the `TimeProvider` of every worker's options to be the clock of the client's `ISignals`, which exposes no clock, so the core cannot check it, and two workers of one client may differ. The planner recommends giving the clock once to the client, `WorkClient(IWorkStore store, ISignals signals, TimeProvider? timeProvider = null)`, where `null` means `TimeProvider.System`, and removing `WorkWorkerOptions.TimeProvider`; S4 would make the change in its contract commit and list it. The alternative is no change. Which one? |
 | **Until answered** | The contract keeps `WorkWorkerOptions.TimeProvider`. S4, whose `AddWork` creates the client, does not start before the answer |
 | **Decides** | The owner |
-| **Answered** | 27 November 2026, by the owner: the clock is given once to the client, as the planner recommended. The rule lives in the epic document, under "Changes of the contract" and in the brief of S4, which makes the change |
+| **Answered** | 27 November 2026, by the owner: the clock is given once to the client, as the planner recommended. The rule lives in the XML documentation of `WorkClient`, on its constructor |
 
 ### Q7. Limits that a column of the schema fixes
 
@@ -129,20 +129,20 @@ No question is open.
 | | |
 | --- | --- |
 | **Found** | 27 November 2026, in round 2 of the review of the Epic 1 plan, a P2 left open when the review reached its limit of rounds |
-| **Question** | W7 of the [plan](epic-1-first-release.md#where-the-concept-is-silent) has a worker whose claim takes nothing, although the database said something was due, wait for the signal or the idle bound. A due item that cannot be taken — behind a held scope, or locked by an open transaction — then keeps `UntilClaimable` at zero, and an item that falls due later, of another scope, starts at the next signal or idle bound instead of at its due time: against D7 and the one-second target of concept §9. The reviewer proposed: the next claimable time leaves out waiting items whose scope is held; W7's wait applies only after a look that returned zero, and a claim at a positive deadline that takes nothing looks again; S11 gets the case "an item of another scope that falls due while a held scope's item waits starts at its due time". Is this fix taken now, with a review of it alone, or when the contract of Stage 2 is written? |
+| **Question** | W7 of the plan has a worker whose claim takes nothing, although the database said something was due, wait for the signal or the idle bound. A due item that cannot be taken — behind a held scope, or locked by an open transaction — then keeps `UntilClaimable` at zero, and an item that falls due later, of another scope, starts at the next signal or idle bound instead of at its due time: against D7 and the one-second target of concept §9. The reviewer proposed: the next claimable time leaves out waiting items whose scope is held; W7's wait applies only after a look that returned zero, and a claim at a positive deadline that takes nothing looks again; S11 gets the case "an item of another scope that falls due while a held scope's item waits starts at its due time". Is this fix taken now, with a review of it alone, or when the contract of Stage 2 is written? |
 | **Until answered** | The plan keeps W7 as written. No sprint of Stage 1 implements it; the contract of Stage 2 is not written before the answer |
 | **Decides** | The owner |
-| **Answered** | 29 November 2026, by the owner: the reviewer's fix is taken, with S11's case. The rule lives in W7 of the [plan](epic-1-first-release.md#where-the-concept-is-silent), with a second look that the coordinator puts to the owner with the contract of Stage 2, in the briefs of S7 and S11, and under the plan's "Changes of the contract" |
+| **Answered** | 29 November 2026, by the owner: the reviewer's fix is taken, with S11's case. The rule lives in the remarks of `WorkWorker.RunAsync`, in `docs/storage.md`, "What waiting costs" and its paragraph on `GetNextDueAsync`, and in `WorkNextDue` |
 
 ### Q3. The statements of handing on the signal
 
 | | |
 | --- | --- |
 | **Found** | 27 November 2026, by both reviewers in round 2 of the review of the Epic 1 plan |
-| **Question** | W16 of the [plan](epic-1-first-release.md#where-the-concept-is-silent) has a worker that filled its free lanes set the queue's key, because a set wakes one member. With one lane, the default, every claim that takes an item fills it, so every item hands on, and some member sends a claim and a look that find nothing: about five statements per item instead of three, and the same at every end of a hold in a scoped queue. This is a statement while nothing is due (principle 5). Is the cost accepted as an exception to principle 5, or does `IWorkStore.ClaimAsync` return, with its claims, whether more claimable work remains, which changes the provider contract of Stage 1? |
+| **Question** | W16 of the plan has a worker that filled its free lanes set the queue's key, because a set wakes one member. With one lane, the default, every claim that takes an item fills it, so every item hands on, and some member sends a claim and a look that find nothing: about five statements per item instead of three, and the same at every end of a hold in a scoped queue. This is a statement while nothing is due (principle 5). Is the cost accepted as an exception to principle 5, or does `IWorkStore.ClaimAsync` return, with its claims, whether more claimable work remains, which changes the provider contract of Stage 1? |
 | **Until answered** | The plan keeps W16 as written; no sprint of Stage 1 implements it. The question is answered before the contract of Stage 2 is approved |
 | **Decides** | The owner |
-| **Answered** | 29 November 2026, by the owner: `IWorkStore.ClaimAsync` reports, with its claims, whether more claimable work remains, and a worker whose claim filled its free lanes hands the signal on only then. The rule lives in W16 of the [plan](epic-1-first-release.md#where-the-concept-is-silent), in the briefs of S6, which changes the signature, and S7, and under its "Changes of the contract" |
+| **Answered** | 29 November 2026, by the owner: `IWorkStore.ClaimAsync` reports, with its claims, whether more claimable work remains, and a worker whose claim filled its free lanes hands the signal on only then. The rule lives in the remarks of `WorkWorker.RunAsync`, in `docs/storage.md`, "What waiting costs", and in `WorkClaimResult.MoreClaimable` |
 
 ### Q5. Which exception ends `RunAsync` when two of its rules meet
 
@@ -152,4 +152,4 @@ No question is open.
 | **Question** | A `WaitAsync` that fails ends `RunAsync` with that exception, after the stop. During that stop a failed write may raise `Failed`, and a subscriber that throws then ends `RunAsync` with that raise's exception. Which of the two does `RunAsync` end with? |
 | **Until answered** | The documentation of `WorkWorker` names both rules and not the case where they meet. S7, which implements `RunAsync`, does not start before the answer |
 | **Decides** | The planner, with the contract of Stage 2 |
-| **Answered** | 29 November 2026, by the planner, with the contract of Stage 2: with the exception of the failed wait. A wait that fails ends the raises as a subscriber that threw does: the worker stops and raises neither `Failed` nor `AttemptEnded` again, also not for a write that fails during that stop, so `RunAsync` ends with the first cause alone. The rule lives in S7's brief and under "Changes of the contract" of the plan |
+| **Answered** | 29 November 2026, by the planner, with the contract of Stage 2: with the exception of the failed wait. A wait that fails ends the raises as a subscriber that threw does: the worker stops and raises neither `Failed` nor `AttemptEnded` again, also not for a write that fails during that stop, so `RunAsync` ends with the first cause alone. The rule lives in the documentation of `WorkWorker.Failed` and `RunAsync` |

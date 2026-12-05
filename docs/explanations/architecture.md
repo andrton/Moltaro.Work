@@ -4,12 +4,12 @@ An explanation for a developer who uses the library, not a specification. The ru
 [concept §2, "What it is"](../concept.md#2-what-it-is), [§4, "Providers"](../concept.md#4-providers)
 and [§5, "Hosting"](../concept.md#5-hosting), and principle 12 of
 [`AGENTS.md`](../../AGENTS.md#architectural-principles). A version of this page with its figure
-is [architecture.html](architecture.html). How the library works at run time is the subject of
-the other explanations: [How an item is claimed, leased and fenced](claim-lease-fence.md),
+is [architecture.html](https://andrton.github.io/Moltaro.Work/explanations/architecture.html).
+How the library works at run time is the subject of the other explanations:
+[How an item is claimed, leased and fenced](claim-lease-fence.md),
 [How a worker wakes without polling](waking.md) and [The three shapes](shapes.md).
 
-**Status.** Built. The five packages below exist, and a test of each test project checks the
-dependencies of its library.
+A test of each test project checks the dependencies of its library.
 
 ## The idea
 
@@ -22,7 +22,9 @@ workers run in the application's own processes.
 
 ## At a glance
 
-The figure, drawn in [architecture.html](architecture.html), shows the five packages as boxes,
+The figure, drawn in
+[architecture.html](https://andrton.github.io/Moltaro.Work/explanations/architecture.html),
+shows the five packages as boxes,
 with an arrow from a package to each package it depends on. The core in the middle depends on
 .NET and on Moltaro.Signals. Each provider depends on the core and on the driver of its
 database. The hosting package depends on the core and on the hosting abstractions of .NET. The

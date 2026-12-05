@@ -37,8 +37,8 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
-      # ACCEPT_EULA accepts the licence of the SQL Server image, as the owner did with
-      # PQ5 of the Epic 1 plan. sqlcmd -C trusts the certificate the container made.
+      # ACCEPT_EULA accepts the licence of the SQL Server image, which the owner accepted
+      # on 27 November 2026. sqlcmd -C trusts the certificate the container made.
       sqlserver:
         image: mcr.microsoft.com/mssql/server:2019-latest
         env:
@@ -75,8 +75,7 @@ jobs:
       - run: dotnet build --configuration Release
       - run: dotnet format --verify-no-changes
       - run: dotnet test --configuration Release --no-build
-      # The samples run to the end on the PostgreSQL container; one that reaches what is
-      # not implemented yet says where it stops, and the program goes on and exits 0.
+      # The samples run to the end on the PostgreSQL container.
       - run: dotnet run --project Moltaro.Work.Samples -c Release --no-build
 
   # The same lane on Windows, with the tests that need no database. Only "build" is a

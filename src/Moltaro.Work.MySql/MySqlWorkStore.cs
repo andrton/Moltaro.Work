@@ -434,10 +434,10 @@ public sealed class MySqlWorkStore : IWorkStore
     private const string Due = "UTC_TIMESTAMP(6) + INTERVAL @delay MICROSECOND";
 
     // The changes of an enqueue to the coalescing item of its key, as docs/storage.md says per state: while the item
-    // waits, its due time becomes the earlier of the two, unless it waits for a retry (attempts above zero, PQ8); while
-    // it is held, its mark to run again takes the earlier of the mark and the new due time (W3); while it is dead, it is
-    // revived, waiting at the new due time with its attempts at zero and its reason kept (PQ1). The item keeps the scope
-    // of the enqueue that added it (W3). MySQL applies the assignments of one table from left to right, each seeing the
+    // waits, its due time becomes the earlier of the two, unless it waits for a retry (attempts above zero); while
+    // it is held, its mark to run again takes the earlier of the mark and the new due time; while it is dead, it is
+    // revived, waiting at the new due time with its attempts at zero and its reason kept. The item keeps the scope
+    // of the enqueue that added it. MySQL applies the assignments of one table from left to right, each seeing the
     // values assigned before it, so state is assigned last, and every other one reads the state as it was.
     private const string Coalesce =
         $"""
@@ -466,7 +466,7 @@ public sealed class MySqlWorkStore : IWorkStore
     // - The key's row is inserted, or, where it exists, locked by ON DUPLICATE KEY UPDATE, which locks that record of the
     //   primary key alone, also where a deleted row of the key is not purged yet, and sets LAST_INSERT_ID() to KeyFound;
     //   it is 0 before, and an insert into a table without AUTO_INCREMENT leaves it so. The second of two enqueues of a
-    //   new key waits for the first one's row, and once that committed it finds the first one's item (W10).
+    //   new key waits for the first one's row, and once that committed it finds the first one's item.
     // - Where the key's row exists, the row that names the key's item is locked, and LAST_INSERT_ID() becomes the
     //   item's id; then the item's row is locked by an update, which sets LAST_INSERT_ID() to ten times the id plus the
     //   state that the item had, and changes a coalescing item as Coalesce says. That product overflows above the id
@@ -533,7 +533,7 @@ public sealed class MySqlWorkStore : IWorkStore
         NewCoalescingItem);
 
     // The enqueue of a log or run item with a key: the active item of the key is reported, its row locked until the
-    // caller's transaction ends and unchanged, and the payload dropped (W2).
+    // caller's transaction ends and unchanged, and the payload dropped.
     private static readonly string EnqueueKeyedWithPayloadSql = EnqueueKeyedSql("", NewItemWithPayload);
 
     // The enqueue of a log or run item without a key: a new item, which no other item's key meets. It returns what
@@ -545,7 +545,7 @@ public sealed class MySqlWorkStore : IWorkStore
         """;
 
     // The candidates of an unscoped claim, locked in one statement: first the held items whose lease ended, by
-    // lease_until, so that an item whose holder died is taken by the next claim (W7), then the waiting items that are due,
+    // lease_until, so that an item whose holder died is taken by the next claim, then the waiting items that are due,
     // by due_at and id. Each source is read in that order through its index by a consistent read, which locks no record
     // of the index, and each row it finds is locked through the primary key, skipping a row that another transaction
     // locks, and judged by its latest committed version. A locking read of the index range would lock the record after
@@ -635,7 +635,7 @@ public sealed class MySqlWorkStore : IWorkStore
     //
     // The checks are consistent reads, which lock nothing, and judge each item on the statement's snapshot, so a due
     // item that another transaction locks is skipped and keeps the later items of its scope out of this claim until
-    // that transaction ends (W7). Each is a dependent subquery, run for one row at a time as a lookup of the scope's
+    // that transaction ends. Each is a dependent subquery, run for one row at a time as a lookup of the scope's
     // primary key, NO_SEMIJOIN, or of the scope's first entry in the scoped index, so that no plan joins the scope rows
     // or the scoped index of the whole queue. The locking EXISTS comes after them, and MySQL evaluates the conditions of
     // a row in their order, so it locks a row only once the row passed them: the claim locks the items it takes and one
@@ -797,7 +797,7 @@ public sealed class MySqlWorkStore : IWorkStore
 
     // The fenced writes below each end a hold, in one command that EndingHold makes, on the item that the command locked
     // and recorded in the temporary table where it is held with the claim's fence. A completion of a coalescing item: one
-    // without a mark is deleted, one with a mark is waiting again at the mark's due time with its attempts at zero (W3).
+    // without a mark is deleted, one with a mark is waiting again at the mark's due time with its attempts at zero.
     // The choice reads the mark of the locked row, as the recorded again_due_at, so a mark that an enqueue committed
     // while the completion waited for it is applied, and the current holder is never refused for the lock. A deleted
     // item's key is free again.
@@ -820,7 +820,7 @@ public sealed class MySqlWorkStore : IWorkStore
         {FreeKey("WHERE step.at IS NULL")}
         """;
 
-    // A completed log item is deleted (PQ2), and its key is free again.
+    // A completed log item is deleted, and its key is free again.
     private static readonly string DeleteLog =
         $"""
         DELETE item
@@ -843,7 +843,7 @@ public sealed class MySqlWorkStore : IWorkStore
         """;
 
     // A retried item is waiting after the delay, the backoff of its attempt, with its attempts and the reason; a mark to
-    // run again stays for the next attempt (W3).
+    // run again stays for the next attempt.
     private const string Retry =
         """
         UPDATE moltaro_work_step AS step
@@ -856,7 +856,7 @@ public sealed class MySqlWorkStore : IWorkStore
 
     // A given-up item is dead with the reason; a dead log or run item gives up its key, while a coalescing item keeps its
     // key in every state. A coalescing item with a mark, the recorded again_due_at, is revived at once instead, as an
-    // enqueue of a dead item would revive it (PQ1): waiting at the mark's due time, with its attempts at zero and the
+    // enqueue of a dead item would revive it: waiting at the mark's due time, with its attempts at zero and the
     // reason kept. A log or run item never has a mark. MySQL assigns the columns of an update of several tables in no
     // promised order, so every assignment reads the record or its own column as it was.
     private static readonly string GiveUp =
@@ -875,7 +875,7 @@ public sealed class MySqlWorkStore : IWorkStore
         """;
 
     // A released item is waiting at once, with the attempt of this claim given back, because the stop, not the item,
-    // ended it (PQ7); a mark stays, as with a retry.
+    // ended it; a mark stays, as with a retry.
     private const string Release =
         """
         UPDATE moltaro_work_step AS step
@@ -886,7 +886,7 @@ public sealed class MySqlWorkStore : IWorkStore
             item.attempts = item.attempts - 1;
         """;
 
-    // A requeued item is waiting at once, with its attempts at zero and its reason kept (W8), in one command. The dead
+    // A requeued item is waiting at once, with its attempts at zero and its reason kept, in one command. The dead
     // item's row is locked through the primary key and recorded first, so that a delete skips the item while the requeue
     // waits for its key. A log or run item with a key then takes its key back where no other item holds it: the key's
     // row is inserted, or, where it exists, locked by ON DUPLICATE KEY UPDATE as an enqueue locks it, and left as it is.
@@ -1038,7 +1038,7 @@ public sealed class MySqlWorkStore : IWorkStore
     // within the statement; negative once the time has passed, and NULL where there is none. The store takes the earlier
     // of the pair of expiries. An item is claimable at once while a held item's lease has ended, and otherwise when the
     // earliest waiting item without a scope, or of a scope that has no row, is due: a lease that has not ended is never a
-    // due time (W7), and a waiting item of a held scope is claimable only once that hold ended (Q2). The earliest waiting
+    // due time, and a waiting item of a held scope is claimable only once that hold ended. The earliest waiting
     // item of a free scope is the first of its scope, so the look needs no check of earlier items. It walks the waiting
     // index in the order of due_at from its first entry and stops at the first item that passes; the check of the scope
     // row is a dependent subquery, as in LockScopedClaimableSql, and it reads each waiting item of a held scope that
@@ -1102,7 +1102,7 @@ public sealed class MySqlWorkStore : IWorkStore
     // The enqueue, in one command in the caller's transaction, at its isolation, as EnqueueKeyedSql says for an item with
     // a key: one round trip, which locks the rows of its key and the item's row and no other record. A database error
     // that ends the command reaches the caller as MySqlConnector raises it, and neither the command nor the transaction
-    // is retried (W10). It keeps the cancellation rule (Q4) as InOwnTransactionAsync does.
+    // is retried. It keeps the cancellation rule as InOwnTransactionAsync does.
     private static async Task<WorkEnqueueResult> EnqueueInTransactionAsync(
         MySqlConnection connection,
         MySqlTransaction transaction,
@@ -1237,7 +1237,7 @@ public sealed class MySqlWorkStore : IWorkStore
     // latest committed rows rely on; MySqlConnector sets it for the session. A failure of operation propagates, and the
     // dispose of the transaction rolls it back. A token that is already cancelled ends it cancelled before it opens a
     // connection, as IWorkStore promises for every operation. Once the token is cancelled, a MySqlException is the
-    // caller's cancellation (Q4), as the remarks of the class say, and ends it cancelled; a requeue that committed has
+    // caller's cancellation, as the remarks of the class say, and ends it cancelled; a requeue that committed has
     // its status already.
     private async Task<T> InOwnTransactionAsync<T>(
         Func<MySqlConnection, MySqlTransaction, Task<T>> operation,
@@ -1265,7 +1265,7 @@ public sealed class MySqlWorkStore : IWorkStore
         }
     }
 
-    // The caller's cancellation (Q4), which MySqlConnector reported as its own error, with that error as the inner one.
+    // The caller's cancellation, which MySqlConnector reported as its own error, with that error as the inner one.
     private static OperationCanceledException Cancelled(MySqlException exception, CancellationToken cancellationToken)
     {
         return new OperationCanceledException("The operation was cancelled through its token.", exception, cancellationToken);
@@ -1278,7 +1278,7 @@ public sealed class MySqlWorkStore : IWorkStore
     // CREATE TABLE of the later one waits for the earlier one's and then finds the table, and its insert of the version
     // row fails as a duplicate entry, the row that the other call inserted after every table; the call goes on and reads
     // it. No advisory lock is needed. It runs outside a transaction, which each CREATE TABLE would commit, and keeps the
-    // cancellation rule (Q4) as InOwnTransactionAsync does.
+    // cancellation rule as InOwnTransactionAsync does.
     private async Task ApplySchemaWhereMissingAsync(CancellationToken cancellationToken)
     {
         try

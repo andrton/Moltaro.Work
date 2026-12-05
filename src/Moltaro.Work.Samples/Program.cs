@@ -11,8 +11,8 @@ using Moltaro.Work.Samples.Scopes;
 using Moltaro.Work.Samples.Start;
 using Moltaro.Work.Samples.Worker;
 
-// "dotnet run" runs every sample of intended use once, in the order of their numbered folders. A sample that reaches
-// what is not implemented yet says where it stops, and the next one runs. From 02 on the samples use PostgreSQL.
+// "dotnet run" runs every sample of intended use once, in the order of their numbered folders. From 02 on the samples
+// use PostgreSQL.
 Console.WriteLine("== 01 Declaring queues and a handler");
 DeclaringQueues.Run();
 

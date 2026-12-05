@@ -149,10 +149,6 @@ public sealed class WorkTransaction
     /// Thrown by the call: <paramref name="delay"/> is negative or above 3650 days. It writes nothing and leaves the
     /// transaction open.
     /// </exception>
-    /// <exception cref="NotSupportedException">
-    /// Thrown by the call, after the checks: the provider does not implement the enqueue yet. It writes nothing and
-    /// leaves the transaction open.
-    /// </exception>
     /// <exception cref="DbException">Reported by the task: the database failed; the driver's exception.</exception>
     /// <exception cref="OperationCanceledException">
     /// Reported by the task: <paramref name="cancellationToken"/> was cancelled.
@@ -230,7 +226,7 @@ public sealed class WorkTransaction
         }
 
         // What the store throws by the call wrote nothing: an argument error, such as its ArgumentException for a
-        // connection of another database, or its NotSupportedException until the sprint that implements the enqueue.
+        // connection of another database.
         // Like the core's own argument errors it leaves the transaction open; only a task that faulted or was cancelled
         // closes it.
         Task<WorkEnqueueResult> enqueue = _client.Store.EnqueueAsync(

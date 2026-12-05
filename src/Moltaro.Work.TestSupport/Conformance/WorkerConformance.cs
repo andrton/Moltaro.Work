@@ -5,16 +5,17 @@ using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.TestSupport.Conformance;
 
-// The worker on a real database (rules 2, 3 and 6 of concept section 3, W6, W7, W9, W12, W16): a commit and its wake
-// start the handler, a due time starts it on the database's clock, an idle worker sends no statement before its idle
-// bound and none for a locked due item, workers hand the signal on, its lanes bound the handlers that run at once,
-// heartbeats keep a lease until the attempt's timeout, a handler whose item was claimed again is cancelled and refused,
-// a stop waits for the handlers, and the run ends only by the refusal of its database, a subscriber that threw or a
-// failed wait for its signal. It measures each claim, each reported outcome and each look through WorkMetrics.
+// The worker on a real database (rules 2, 3 and 6 of concept section 3, the remarks of WorkWorker.RunAsync and of its
+// event Failed, and those of the constructor of WorkClient): a commit and its wake start the handler, a due time starts
+// it on the database's clock, an idle worker sends no statement before its idle bound and none for a locked due item,
+// workers hand the signal on, its lanes bound the handlers that run at once, heartbeats keep a lease until the
+// attempt's timeout, a handler whose item was claimed again is cancelled and refused, a stop waits for the handlers,
+// and the run ends only by the refusal of its database, a subscriber that threw or a failed wait for its signal. It
+// measures each claim, each reported outcome and each look through WorkMetrics.
 //
-// A case of waiting gives the signal host and the client one FakeClock (W6) and moves it, and the database's clock,
-// only once the worker has armed the timer of its wait. A worker's own deadlines are the now of that clock plus a
-// duration, so a case finds them at an instant it knows.
+// A case of waiting gives the signal host and the client one FakeClock, as the constructor of WorkClient requires, and
+// moves it, and the database's clock, only once the worker has armed the timer of its wait. A worker's own deadlines
+// are the now of that clock plus a duration, so a case finds them at an instant it knows.
 public abstract class WorkerConformance
 {
     private readonly ConformanceDatabase _database;
@@ -125,7 +126,7 @@ public abstract class WorkerConformance
         Assert.Equal(start, clock.GetUtcNow());
     }
 
-    // W6: the database says how long the item has left, and the worker waits that long by its client's clock.
+    // The database says how long the item has left, and the worker waits that long by its client's clock.
     [Fact]
     public async Task An_item_due_in_30_seconds_starts_once_the_clocks_of_the_database_and_the_worker_moved()
     {
@@ -183,7 +184,7 @@ public abstract class WorkerConformance
         Assert.Equal(idle + 1, statements.Value);
     }
 
-    // W16: one wake reaches one of the two waiting workers. The first two handlers wait until both run, which each
+    // One wake reaches one of the two waiting workers. The first two handlers wait until both run, which each
     // worker, with its one lane, reaches only if the worker that took the first item handed the signal on to the other.
     [Fact]
     public async Task Two_workers_of_one_lane_each_share_a_commit_of_three_items_without_waiting_for_an_idle_bound()
@@ -245,7 +246,7 @@ public abstract class WorkerConformance
         Assert.Equal(start, clock.GetUtcNow());
     }
 
-    // W16: the worker knows the due time of the second item from its look, and its one lane is busy with the first when
+    // The worker knows the due time of the second item from its look, and its one lane is busy with the first when
     // that time comes. The second member stands for another worker that has not looked since the item was enqueued: it
     // is woken only when the busy worker sets the queue's key, once for that time.
     [Fact]
@@ -313,7 +314,7 @@ public abstract class WorkerConformance
         }
     }
 
-    // W16: the enqueue while the item is held commits without a wake, so only the worker's own look after its
+    // The enqueue while the item is held commits without a wake, so only the worker's own look after its
     // completion finds the item waiting again.
     [Fact]
     public async Task A_completion_that_applies_a_mark_starts_the_item_again_without_a_signal()
@@ -357,7 +358,7 @@ public abstract class WorkerConformance
         Assert.Equal(start, clock.GetUtcNow());
     }
 
-    // Q2: the worker waits for the earlier item, which another store claims first. Its claim at that deadline takes
+    // The worker waits for the earlier item, which another store claims first. Its claim at that deadline takes
     // nothing, and the look after it finds the later item, which starts at its own due time.
     [Fact]
     public async Task An_item_that_another_store_claimed_first_keeps_no_later_item_from_starting_at_its_own_due_time()
@@ -390,7 +391,7 @@ public abstract class WorkerConformance
         Assert.Equal("invoice-later", (await started.Task.WaitAsync(cancellationToken)).Key);
     }
 
-    // W7: an open transaction enqueues the key of the due item and keeps its row locked. The worker's claims skip the
+    // An open transaction enqueues the key of the due item and keeps its row locked. The worker's claims skip the
     // row, and after a second look that returns zero it waits for its signal or its idle bound, with no timer that would
     // wake it sooner, so it sends no statement; the commit and its wake start the item, at the cost of its claim alone.
     [Fact]
@@ -443,7 +444,7 @@ public abstract class WorkerConformance
         }
     }
 
-    // W7: the idle bound covers a rollback, which wakes nobody. The worker waits with no timer before its idle bound
+    // The idle bound covers a rollback, which wakes nobody. The worker waits with no timer before its idle bound
     // and sends no statement until then; at the idle bound it looks, finds the item due and claims it.
     [Fact]
     public async Task A_due_item_locked_by_a_transaction_that_rolls_back_starts_at_the_idle_bound_and_costs_no_statement_before_it()
@@ -848,7 +849,7 @@ public abstract class WorkerConformance
         Assert.Equal(WorkAttemptOutcomeEnum.Refused, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
     }
 
-    // W9: the handler ends only when the case lets it, after its token was cancelled.
+    // The handler ends only when the case lets it, after its token was cancelled.
     [Fact]
     public async Task A_stop_cancels_the_handlers_and_the_run_completes_after_they_ended()
     {
@@ -915,7 +916,7 @@ public abstract class WorkerConformance
         await Assert.ThrowsAsync<InvalidOperationException>(() => worker.RunAsync(cancellationToken).WaitAsync(cancellationToken));
     }
 
-    // W12: the check of the database is the worker's first statement, and it fails, then fails again once the failure
+    // The check of the database is the worker's first statement, and it fails, then fails again once the failure
     // delay has passed.
     [Fact]
     public async Task A_worker_whose_database_cannot_be_reached_raises_Failed_and_goes_on_after_its_failure_delay()
@@ -982,9 +983,10 @@ public abstract class WorkerConformance
         await Assert.ThrowsAsync<ObjectDisposedException>(() => run.WaitAsync(cancellationToken));
     }
 
-    // Each counter is measured, with the queue's tag, before the worker reports the event it counts, so the case sees it
-    // once that report has come: one item completes, one asks for a retry and completes at its second attempt, and one
-    // is given up, from four claims.
+    // Each counter is measured, with the queue's tag, before the worker reports the event it counts: one item completes,
+    // one asks for a retry and completes at its second attempt, and one is given up, from four claims. The worker goes on
+    // to the next item while the case reads, so at a report a counter holds at least the reports of its outcome so far,
+    // and exactly them once the last attempt has ended and no item is left.
     [Fact]
     public async Task Each_counter_counts_its_event_with_the_queue_as_its_tag()
     {
@@ -1019,12 +1021,21 @@ public abstract class WorkerConformance
             WorkAttemptOutcomeEnum outcome = (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome;
             reported[outcome] = reported.GetValueOrDefault(outcome) + 1;
 
-            Assert.Equal(reported[outcome], measurements.Sum(counters[outcome]));
+            double measured = measurements.Sum(counters[outcome]);
+            Assert.True(
+                measured >= reported[outcome],
+                $"The counter {counters[outcome]} holds {measured}, fewer than the {reported[outcome]} reports of its outcome.");
         }
 
         Assert.Equal(2, reported[WorkAttemptOutcomeEnum.Completed]);
         Assert.Equal(1, reported[WorkAttemptOutcomeEnum.Retried]);
         Assert.Equal(1, reported[WorkAttemptOutcomeEnum.Dead]);
+
+        foreach ((WorkAttemptOutcomeEnum outcome, string counter) in counters)
+        {
+            Assert.Equal(reported[outcome], measurements.Sum(counter));
+        }
+
         Assert.Equal(4, measurements.Sum("moltaro.work.claims"));
     }
 
@@ -1062,7 +1073,7 @@ public abstract class WorkerConformance
         Assert.Equal(2, measurements.Sum("moltaro.work.claims"));
     }
 
-    // W16: the enqueue while the item is held marks it, so its completion makes it waiting at once; the look after the
+    // The enqueue while the item is held marks it, so its completion makes it waiting at once; the look after the
     // attempt's end finds it claimable now, and the claim at once after that look takes it, which is no idle claim.
     [Fact]
     public async Task Idle_claims_does_not_count_the_items_of_a_claim_at_once_after_a_look_that_an_attempts_end_brought()

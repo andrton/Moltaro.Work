@@ -204,7 +204,7 @@ internal sealed class ProviderMeasurement
         return times;
     }
 
-    // W7: an item committed without a wake is claimed at once by a holder that dies, with a lease of DeadLease, beside an
+    // An item committed without a wake is claimed at once by a holder that dies, with a lease of DeadLease, beside an
     // idle worker whose idle bound is DeadIdleBound. The worker does not wait for lease ends: its look at its idle bound
     // finds the ended lease, and its claim takes the item. The lease ends DeadLease after the database's now at the
     // claim, so the figure, from the instant before the claim, is at most the claim's round trip too long.

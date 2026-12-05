@@ -423,7 +423,7 @@ public sealed class SqlServerWorkStore : IWorkStore
     // transaction ends, so the update then locks the row after the entry, as a write of the holder does. The loop adds
     // the item again only if the item it found was ended in between. SET XACT_ABORT OFF, which ends with the batch,
     // keeps the caller's transaction committable after the caught error, whatever the caller's session sets. Any other
-    // error is thrown again unchanged, a deadlock (1205) or an update conflict under SNAPSHOT (3960) among them (W10).
+    // error is thrown again unchanged, a deadlock (1205) or an update conflict under SNAPSHOT (3960) among them.
     // The batch returns the item's id and whether the enqueue added it.
     private static string Upsert(string update, string insert)
     {
@@ -470,10 +470,10 @@ public sealed class SqlServerWorkStore : IWorkStore
 
     // The enqueue of a coalescing item, as docs/storage.md says per state of the item of its key: one row per key in
     // every state, which the unique index on queue and active_key keeps. While the item waits, its due time becomes the
-    // earlier of the two, unless it waits for a retry (attempts above zero, PQ8); while it is held, its mark to run
-    // again takes the earlier of the mark and the new due time (W3); while it is dead, it is revived, waiting at the
-    // new due time with its attempts at zero and its reason kept, and the enqueue added it (PQ1). The item keeps the
-    // scope of the enqueue that added it (W3). Every expression reads the row as it was before the update.
+    // earlier of the two, unless it waits for a retry (attempts above zero); while it is held, its mark to run
+    // again takes the earlier of the mark and the new due time; while it is dead, it is revived, waiting at the
+    // new due time with its attempts at zero and its reason kept, and the enqueue added it. The item keeps the
+    // scope of the enqueue that added it. Every expression reads the row as it was before the update.
     private static readonly string EnqueueCoalescingSql = Upsert(
         """
         SET due_at = CASE
@@ -496,7 +496,7 @@ public sealed class SqlServerWorkStore : IWorkStore
         VALUES (@queue, 1, @key, @key, @scope, @due, @now);
         """);
 
-    // The enqueue of a log or run item (W2): where an active item has the key, it sets the item's key to itself, a
+    // The enqueue of a log or run item: where an active item has the key, it sets the item's key to itself, a
     // column outside every index, which changes no value but locks the row until the caller's transaction ends, as a
     // coalescing enqueue does, and reports that item; otherwise it adds a waiting item with its payload and its scope.
     // Only an active key is in the unique index, so an item without a key never conflicts, and one whose key a finished
@@ -529,7 +529,7 @@ public sealed class SqlServerWorkStore : IWorkStore
     // at the count and one more: the forced seek makes each lock a nested loop's seek of one row, so that no plan locks
     // a row that the claim does not read, and READPAST on the row itself, not on an index, finds every writer, because
     // every write locks the row. First the held items whose lease ended, by lease_until, so that an item whose holder
-    // died is taken by the next claim (W7).
+    // died is taken by the next claim.
     private const string LeaseEnded =
         """
         INSERT INTO @candidate (id, scope, source)
@@ -618,7 +618,7 @@ public sealed class SqlServerWorkStore : IWorkStore
     // The walk is a derived table under a TOP, which keeps its filters below the CROSS APPLY that locks: without it SQL
     // Server may lock an item before it filters it, and so lock items that the claim leaves out. The filters judge each
     // item on the statement's snapshot, so a due item that another transaction locks is skipped and keeps the later
-    // items of its scope out of this claim until that transaction ends (W7). Each check is a forced seek, so that no
+    // items of its scope out of this claim until that transaction ends. Each check is a forced seek, so that no
     // plan, one cached for a small queue among them, scans the scope rows or the scoped index once per item. The walk
     // reads each due item it passes over, of a held scope or behind an earlier item of its scope: where many items of
     // one scope fall due before those of other scopes, a claim reads each of them.
@@ -774,7 +774,7 @@ public sealed class SqlServerWorkStore : IWorkStore
 
     // The completion of a held coalescing item. It locks the entry of its key first, and then the row WITH (UPDLOCK),
     // which waits for a transaction that locks it and reads its latest committed version, and decides from the locked
-    // row: deleted without a mark, and with one waiting again at the mark's due time with its attempts at zero (W3). A
+    // row: deleted without a mark, and with one waiting again at the mark's due time with its attempts at zero. A
     // choice by a snapshot would miss a mark committed during the wait and refuse the current holder. Either ends the
     // hold: the scope row that names the item is deleted after the row of the item was locked.
     private static readonly string CompleteCoalescingSql =
@@ -806,7 +806,7 @@ public sealed class SqlServerWorkStore : IWorkStore
         {FreeScope("@held")}
         """;
 
-    // A completed log item is deleted (PQ2).
+    // A completed log item is deleted.
     private static readonly string DeleteLogSql = EndingHold(
         """
         DELETE FROM moltaro_work_item
@@ -823,7 +823,7 @@ public sealed class SqlServerWorkStore : IWorkStore
         """);
 
     // A retried item is waiting after the delay, the backoff of its attempt, with its attempts and the reason; a mark
-    // to run again stays for the next attempt (W3).
+    // to run again stays for the next attempt.
     private static readonly string RetrySql = EndingHold(
         """
         UPDATE moltaro_work_item
@@ -835,7 +835,7 @@ public sealed class SqlServerWorkStore : IWorkStore
 
     // A given-up item is dead with the reason; a dead log or run item gives up its key, while a coalescing item keeps
     // its key in every state. A coalescing item with a mark is revived at once instead, as an enqueue of a dead item
-    // would revive it (PQ1): waiting at the mark's due time, with its attempts at zero and the reason kept. A log or
+    // would revive it: waiting at the mark's due time, with its attempts at zero and the reason kept. A log or
     // run item never has a mark. Every expression reads the row as it was before this update.
     private static readonly string GiveUpSql = EndingHold(
         """
@@ -851,7 +851,7 @@ public sealed class SqlServerWorkStore : IWorkStore
         """);
 
     // A released item is waiting at once, with the attempt of this claim given back, because the stop, not the item,
-    // ended it (PQ7); a mark stays, as with a retry.
+    // ended it; a mark stays, as with a retry.
     private static readonly string ReleaseSql = EndingHold(
         """
         UPDATE moltaro_work_item
@@ -861,7 +861,7 @@ public sealed class SqlServerWorkStore : IWorkStore
             attempts = attempts - 1
         """);
 
-    // A requeued item is waiting at once, with its attempts at zero and its reason kept (W8). A log or run item takes
+    // A requeued item is waiting at once, with its attempts at zero and its reason kept. A log or run item takes
     // its key back: where an active item of the queue has that key, the unique index on queue and active_key refuses
     // the statement with a duplicate key, also once an enqueue of the key that the statement waited for has committed,
     // and the store reports KeyActive. A coalescing item kept its key while dead, so it never conflicts. The statement
@@ -942,8 +942,8 @@ public sealed class SqlServerWorkStore : IWorkStore
     // The next due times of a queue, in one batch, as durations in microseconds from the database's now; negative once
     // the time has passed, and NULL where there is none. An item is claimable at once while a held item's lease has
     // ended, and otherwise when the earliest waiting item without a scope, or of a scope that has no row, is due: a
-    // lease that has not ended is never a due time (W7), and a waiting item of a held scope is claimable only once that
-    // hold ended (Q2). The earliest waiting item of a free scope is the first of its scope, so the look needs no check
+    // lease that has not ended is never a due time, and a waiting item of a held scope is claimable only once that
+    // hold ended. The earliest waiting item of a free scope is the first of its scope, so the look needs no check
     // of earlier items. It walks the filtered index in the order of due_at from its first entry and stops at the first
     // item that passes, so that no statistics make it read every entry; the check of the scope row is a forced seek, as
     // in ClaimScopedSql, and it reads each waiting item of a held scope that falls due before that item. A queue that
@@ -1052,7 +1052,7 @@ public sealed class SqlServerWorkStore : IWorkStore
     // the claims and the look choose, while a read WITH (UPDLOCK) and a write lock the rows they read and judge their
     // latest committed version. A failure of operation propagates, and the dispose of the transaction rolls it back.
     //
-    // It is the one place of the cancellation rule (Q4) for the store's own transactions: a token that is already
+    // It is the one place of the cancellation rule for the store's own transactions: a token that is already
     // cancelled ends it cancelled before it opens a connection, as IWorkStore promises for every operation, and once
     // the token is cancelled, the driver's report of the cancelled command ends it cancelled as well.
     private async Task<T> InOwnTransactionAsync<T>(
@@ -1084,7 +1084,7 @@ public sealed class SqlServerWorkStore : IWorkStore
     // Runs the enqueue's batch on the caller's connection, in the caller's transaction, at its isolation, and reports
     // the item's id and status. A database error that ends the batch reaches the caller as Microsoft.Data.SqlClient
     // raises it, and neither the batch nor the transaction is retried; inside the batch only the duplicate key of a
-    // concurrent enqueue of its key is handled, as Upsert says (W10). It keeps the cancellation rule (Q4) as
+    // concurrent enqueue of its key is handled, as Upsert says. It keeps the cancellation rule as
     // InOwnTransactionAsync does.
     private static async Task<WorkEnqueueResult> EnqueueInTransactionAsync(
         string sql,
@@ -1133,7 +1133,7 @@ public sealed class SqlServerWorkStore : IWorkStore
         }
     }
 
-    // Whether exception is the driver's report of the caller's cancellation (Q4): once the token is cancelled,
+    // Whether exception is the driver's report of the caller's cancellation: once the token is cancelled,
     // Microsoft.Data.SqlClient reports the cancellation of a command it sent as a SqlException, of error number 0 or
     // 3980, and of one not yet sent as an InvalidOperationException. Either is the caller's own cancellation, not a
     // database error.

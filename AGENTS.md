@@ -28,15 +28,16 @@ of its modules, tables or customers, in code, tests, samples or documents.
 
 | Path | Contents |
 | --- | --- |
-| `src` | The solution, every project and the build settings. Run `dotnet` from here. The solution holds the projects created so far |
+| `src` | The solution, every project and the build settings, and `PackageReadme.md`, the README that every package carries to nuget.org. Run `dotnet` from here. The solution holds the projects created so far |
+| `docs/guide.md` | Configuration and operation, for a developer who uses the library: the options and their defaults, the handler's rules, deployment, the log lines, the metrics, a checklist per database and every limitation |
 | `docs/concept.md` | Where the library comes from, its semantics, decisions, non-goals and quality bar |
 | `docs/storage.md` | The provider contract and what the schema of each database means, written with the sprint that introduces them; the schema itself is the provider's script |
 | `docs/explanations` | Explanations of the architecture and of how the library works, each as Markdown and as HTML |
 | `docs/images` | Pictures that the documents show |
 | `docs/work` | Working documents: the epics in progress, the development process, branches and releases, exceptions to the rules, open questions |
 
-Each project is created by the sprint that first needs it, under the name the plan of the
-first epic fixes. The packages planned by the concept:
+Each project is created by the sprint that first needs it, under the name the table below
+gives. The packages planned by the concept:
 
 | Project | Contents |
 | --- | --- |
@@ -292,7 +293,8 @@ Writing code:
   tests of its own against its guarantees. A committed test changes its assertion only with the
   coordinator's agreement, and the commit says why.
 - **Samples and README code.** Every sample runs to the end with `dotnet run`. Code shown in
-  `README.md` must compile against the current contract.
+  `README.md`, `docs/guide.md` and `src/PackageReadme.md` must compile against the current
+  contract.
 - **Samples are read in order.** Each sample of `Moltaro.Work.Samples` has a folder of its own,
   numbered from `01` so that the folders sort in the order they are read, such as `01-Start`. Its
   namespace is the folder's name without the number, `Moltaro.Work.Samples.Start`, because a C#
@@ -326,11 +328,13 @@ dotnet format --verify-no-changes
   - the concept for semantics and decisions;
   - the providers' scripts for the schemas, and `docs/storage.md` for the provider contract
     and what the schemas mean;
+  - `docs/guide.md` for the options and their defaults, the handler's rules, deployment, the
+    log lines, the metrics, the checklists of the databases and the limitations;
   - `README.md` for status and use.
 - **When a larger block of work is finished** — a sprint, an epic, a change of the public
-  contract — compare `README.md`, the concept, `docs/storage.md` and the explanations with
-  what now exists. Correct every statement of status, every name, limit and described
-  behavior that no longer holds, in the same change.
+  contract — compare `README.md`, the guide, the concept, `docs/storage.md` and the
+  explanations with what now exists. Correct every statement of status, every name, limit
+  and described behavior that no longer holds, in the same change.
 - That check never changes a guarantee. When the code and an accepted decision disagree,
   it is a finding to report, not a sentence to edit.
 - Requirements that come from a particular consumer are written in general terms.

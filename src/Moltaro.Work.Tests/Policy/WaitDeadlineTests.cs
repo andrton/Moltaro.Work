@@ -3,11 +3,12 @@ using Moltaro.Work.TestSupport;
 
 namespace Moltaro.Work.Tests.Policy;
 
-// How long a worker waits (rules 3 and 11 of concept section 3, W6, W7, W16): with a free lane, until the next
-// claimable time or expiry its last look found, the claimable time at a tie, or its idle bound, whichever comes first;
-// while no lane is free, until the claimable time, to hand the signal on, or the expiry, whichever comes first, however
-// far. A reached claimable time after a claim that found nothing behind a look that returned zero counts as none, and
-// a delete after one that took fewer than its batch waits until an idle bound after the look that followed it.
+// How long a worker waits (rules 3 and 11 of concept section 3 and the remarks of WorkWorker.RunAsync): with a free
+// lane, until the next claimable time or expiry its last look found, the claimable time at a tie, or its idle bound,
+// whichever comes first; while no lane is free, until the claimable time, to hand the signal on, or the expiry,
+// whichever comes first, however far. A reached claimable time after a claim that found nothing behind a look that
+// returned zero counts as none, and a delete after one that took fewer than its batch waits until an idle bound after
+// the look that followed it.
 public sealed class WaitDeadlineTests
 {
     private static readonly DateTimeOffset Now = new(2026, 11, 29, 12, 0, 0, TimeSpan.Zero);
@@ -51,7 +52,7 @@ public sealed class WaitDeadlineTests
         Assert.Equal(new WaitDeadline(Now, WaitDeadlineEnum.Claimable), deadline);
     }
 
-    // W7: a transaction locks the item, and its end wakes a worker; the idle bound covers a rollback.
+    // A transaction locks the item, and its end wakes a worker; the idle bound covers a rollback.
     [Fact]
     public void After_an_empty_claim_behind_a_look_that_returned_zero_a_reached_claimable_time_counts_as_none()
     {
@@ -61,7 +62,7 @@ public sealed class WaitDeadlineTests
         Assert.Equal(new WaitDeadline(Now + IdleBound, WaitDeadlineEnum.IdleBound), deadline);
     }
 
-    // Q2: the item that could not be taken does not hide a later one, which starts at its own due time.
+    // The item that could not be taken does not hide a later one, which starts at its own due time.
     [Fact]
     public void After_an_empty_claim_a_claimable_time_still_to_come_is_waited_for()
     {
@@ -73,7 +74,7 @@ public sealed class WaitDeadlineTests
         Assert.Equal(new WaitDeadline(claimableAt, WaitDeadlineEnum.Claimable), deadline);
     }
 
-    // W16: the idle bound does not apply, because a busy worker does not wait for its signal.
+    // The idle bound does not apply, because a busy worker does not wait for its signal.
     [Fact]
     public void Without_a_free_lane_the_worker_hands_on_at_a_claimable_time_however_far_away()
     {
@@ -155,7 +156,7 @@ public sealed class WaitDeadlineTests
         Assert.Equal(new WaitDeadline(Now, WaitDeadlineEnum.HandOn), deadline);
     }
 
-    // W7: after a delete that took fewer than its batch, the items left are locked or expire one at a time, so the next
+    // After a delete that took fewer than its batch, the items left are locked or expire one at a time, so the next
     // delete waits until an idle bound after the look that followed it, which a later look does not move.
     [Fact]
     public void With_a_free_lane_a_reached_expiry_waits_until_the_instant_before_which_no_delete_is_due()
@@ -179,7 +180,7 @@ public sealed class WaitDeadlineTests
         Assert.Equal(new WaitDeadline(Now + IdleBound, WaitDeadlineEnum.IdleBound), deadline);
     }
 
-    // W7, W16: a worker whose lanes are busy waits for that instant with a timer, and a claimable time before it is still
+    // A worker whose lanes are busy waits for that instant with a timer, and a claimable time before it is still
     // handed on.
     [Fact]
     public void Without_a_free_lane_a_reached_expiry_waits_until_the_instant_before_which_no_delete_is_due()

@@ -11,7 +11,7 @@ its commits go.
 - **All work happens on a short branch** and reaches `main` through a pull request.
   Nobody commits to `main` directly: not an agent, not the owner.
 - **A release is a tag** `vX.Y.Z` on a commit of `main`. Pushing the tag publishes the
-  packages.
+  packages and creates the GitHub Release.
 
 `main` can be both the place where work is integrated and the place releases come from
 because of how features are built here. A feature enters as contract: what is not
@@ -105,6 +105,10 @@ only documents: a required check that does not run would block the pull request.
   builds, tests and packs that commit with the version of the tag and pushes the packages
   to nuget.org; it refuses a tag that is not on `main`. There is no stored API key: the
   workflow signs in through nuget.org Trusted Publishing.
+- **Publish then creates the GitHub Release of the tag**, in a job of its own that runs only
+  once the packages are pushed and is the only one allowed to write to the repository. The
+  Release is regular, and its notes link the version's packages on nuget.org and
+  `README.md` and the [guide](../guide.md) at the tag.
 - **Every package is released together**, with the version of the tag: the core, the three
   providers and the hosting package.
 - **A release tag is permanent.** The ruleset in
@@ -164,12 +168,11 @@ GitHub enforces rulesets in a public repository on every plan, and in a private
 repository only on a paid plan. While the repository is private on a free plan, the rules
 hold by this document and by [AGENTS.md](../../AGENTS.md).
 
-**Publishing to nuget.org.** Once, before the first release, the owner signs in to
-nuget.org and adds a policy named "Moltaro.Work" under **Trusted Publishing**: package
-owner `andrton`, repository owner `andrton`, repository `Moltaro.Work`, workflow file
-`publish.yml`, no environment, scope "Push new packages and package versions", glob
-pattern `Moltaro.Work*`. The workflow then gets a short-lived key for each run; no API key
-is created or stored. Renaming the workflow file or the repository breaks publishing until
+**Publishing to nuget.org.** The policy "Moltaro.Work" under **Trusted Publishing** on
+nuget.org was created on 5 December 2026 at the owner's request, and it is active:
+repository `andrton/Moltaro.Work`, workflow file `publish.yml`, the packages `Moltaro.Work`
+and `Moltaro.Work.*`. The workflow gets a short-lived key for each run; no API key is
+created or stored. Renaming the workflow file or the repository breaks publishing until
 the policy is changed to match.
 
 nuget.org keeps a new policy active for seven days until a first publish fixes it to the

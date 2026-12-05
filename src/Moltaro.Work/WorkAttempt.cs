@@ -64,7 +64,7 @@ internal sealed class WorkAttempt : IDisposable
 
     // The arguments of AttemptEnded once the write was done or refused, faulted with the store's exception when the
     // write failed; every attempt writes once. A write does not take the stop's token: after the stop each outcome is
-    // written once (W9).
+    // written once.
     public async Task<WorkAttemptEndedEventArgs> RunAsync()
     {
         WorkItem item = Claim.Item;

@@ -1,26 +1,27 @@
 name: Publish
 
 # Pushing a tag such as v0.1.0 builds, tests and publishes that version of the packages to
-# nuget.org. A release is cut from main only; see docs/work/branches.md. There is no stored
-# API key: nuget.org Trusted Publishing exchanges the GitHub OIDC token of this run for a
-# short-lived key, under the policy the owner created on nuget.org for this repository and
-# this workflow file.
+# nuget.org, and then creates the GitHub Release of the tag. A release is cut from main only;
+# see docs/work/branches.md. There is no stored API key: nuget.org Trusted Publishing
+# exchanges the GitHub OIDC token of this run for a short-lived key, under the policy
+# created on nuget.org for this repository and this workflow file.
 on:
   push:
     tags: ['v*']
 
 permissions:
   contents: read
-  # Lets GitHub issue the OIDC token that NuGet/login exchanges for the short-lived key.
-  id-token: write
-
-defaults:
-  run:
-    working-directory: src
 
 jobs:
   publish:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # Lets GitHub issue the OIDC token that NuGet/login exchanges for the short-lived key.
+      id-token: write
+    defaults:
+      run:
+        working-directory: src
     # The tests of the tag run as in CI, with the databases of the providers as service
     # containers; their throwaway connection strings are named here and in ci.yml only
     # (exception X1 of docs/work/exceptions.md).
@@ -36,8 +37,8 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 12
-      # ACCEPT_EULA accepts the licence of the SQL Server image, as the owner did with
-      # PQ5 of the Epic 1 plan. sqlcmd -C trusts the certificate the container made.
+      # ACCEPT_EULA accepts the licence of the SQL Server image, which the owner accepted
+      # on 27 November 2026. sqlcmd -C trusts the certificate the container made.
       sqlserver:
         image: mcr.microsoft.com/mssql/server:2019-latest
         env:
@@ -92,3 +93,29 @@ jobs:
           dotnet nuget push "../artifacts/*.nupkg"
           --source "https://api.nuget.org/v3/index.json"
           --api-key "${{ steps.login.outputs.NUGET_API_KEY }}"
+
+  # Only once the packages are on nuget.org, and the only job that may write to the
+  # repository: it creates the Release and nothing else.
+  release:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Write the notes of the release
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          docs="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_REF_NAME"
+          {
+            printf 'Moltaro.Work %s, on nuget.org:\n\n' "$version"
+            for package in Moltaro.Work Moltaro.Work.PostgreSql Moltaro.Work.SqlServer Moltaro.Work.MySql Moltaro.Work.Hosting; do
+              printf -- '- [%s %s](https://www.nuget.org/packages/%s/%s)\n' "$package" "$version" "$package" "$version"
+            done
+            printf '\nThe documentation at %s: [README.md](%s/README.md) and [the guide](%s/docs/guide.md).\n' "$GITHUB_REF_NAME" "$docs" "$docs"
+          } > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+      - name: Create the Release of the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file "$RUNNER_TEMP/notes.md"

@@ -1,8 +1,6 @@
 # Moltaro.Work — concept
 
-Status: agreed concept, 26 November 2026, with the owner's answers of 27 November 2026 to the
-questions of the Epic 1 plan and his decisions of 29 November 2026 on the review of the public
-contract. [README.md](../README.md) says what works today.
+Status: agreed concept. [README.md](../README.md) says what works today.
 
 ## 1. Where it comes from
 
@@ -197,8 +195,7 @@ stops.
 
 **Not in the first release:**
 - a message broker or delivery of one item to many consumers;
-- an enqueue outside the application's transaction: the application opens one and joins it,
-  as the owner decided on 29 November 2026;
+- an enqueue outside the application's transaction: the application opens one and joins it;
 - exactly-once execution;
 - priorities and ordering across scopes;
 - cron expressions;
@@ -216,12 +213,12 @@ with a delay, as sample 10 of `Moltaro.Work.Samples` shows.
 
 ## 8. Existing tools
 
-| Tool | Why not |
+| Tool | How Moltaro.Work differs |
 | --- | --- |
-| River (Go), Oban (Elixir), graphile-worker (Node.js) | Close in spirit, and a source of ideas; not .NET |
-| Hangfire | Its own job model and storage abstraction, serialized method calls, polling; no coalescing per key |
-| Quartz.NET | A scheduler of triggers, not a queue of work items |
-| Wolverine, MassTransit (SQL transport), DotNetCore.CAP | Messaging frameworks with durable inboxes and outboxes; a message model, not coalescing work items, and much more than this |
+| River (Go), Oban (Elixir), graphile-worker (Node.js) | The same idea, work kept in the application's own database, for .NET and on PostgreSQL, SQL Server and MySQL; these libraries were a source of ideas |
+| Hangfire | An item is a row written in the application's ADO.NET transaction and run by the handler of its queue, not a serialized method call; a coalescing queue keeps one item per key; a worker wakes at its queue's signal or at the earliest due time |
+| Quartz.NET | A queue of work items with due times, attempts and leases, not triggers; recurring work is a coalescing handler that enqueues its own key with a delay |
+| Wolverine, MassTransit (SQL transport), DotNetCore.CAP | Work items, not messages: no broker, no delivery to many consumers, no inbox or outbox; a coalescing queue keeps one item per key |
 
 ## 9. Quality bar
 
@@ -231,6 +228,25 @@ with a delay, as sample 10 of `Moltaro.Work.Samples` shows.
   SQL;
 - every provider passes the conformance suite on its real database in CI;
 - no test sleeps; time is injected through `TimeProvider`.
+
+**How each rule of section 3 is held.** "Policy" is the decision component, tested in
+`Moltaro.Work.Tests/Policy`; "conformance" is the suite of `Moltaro.Work.TestSupport/Conformance`,
+which each provider's test project runs on its real database.
+
+| Rule | Held by |
+| --- | --- |
+| 1. Enqueue is transactional | Conformance, `EnqueueConformance`: after a rolled-back enqueue the same key is added again, after a committed one it coalesces; `ClaimsConformance`: a committed item is claimable |
+| 2. New work wakes a worker | Conformance, `WorkerConformance`: a commit and its wake start the handler without moving a clock; `EnqueueConformance`: the wake signals each queue enqueued into once |
+| 3. Waiting is bounded without polling | Policy, `WaitDeadlineTests` and `WaitStateTests`: the wait is the shorter of the next due time and the idle bound; conformance, `WorkerConformance`: no statement while idle, none for a locked due item, two workers share a burst |
+| 4. A claim is exclusive | Conformance, `ClaimsConformance`: many claimers at once never return one item twice |
+| 5. Every write of a holder is fenced | Conformance, `ClaimsConformance` and `RetriesConformance`: every write with a reclaimed fence is refused |
+| 6. A lease is kept alive while the handler runs | Conformance, `ClaimsConformance`: a heartbeat moves the lease, and an ended lease makes the item claimable and counts the attempt; `WorkerConformance`: heartbeats keep the item of a long handler until its attempt timeout; policy, `LeasePolicyTests`: the lease's end |
+| 7. Failure is retried, then given up | Policy, `AttemptPolicyTests`: the delay of each attempt, giving up after the limit; conformance, `RetriesConformance`: retry, dead with its reason, requeue |
+| 8. Retry state lives in the item | Conformance, `RetriesConformance`: a new store and a new worker continue the attempts |
+| 9. At least once | Conformance, `ClaimsConformance`: of two holders of one item, only the current one completes it |
+| 10. Scope serializes | Conformance, `ScopesConformance`: no claim while an item of the scope is held, also under concurrent claimers |
+| 11. Nothing grows forever | Conformance, `RetentionConformance`: bounded batches, never an item that is not finished or dead; policy, `WaitDeadlineTests`: the wait includes the next expiry |
+| 12. The database's clock decides | The review of the SQL: every comparison of a due time or a lease end uses the database's time function, and no provider sends a time of the worker |
 
 **Performance targets.** A target that is exact is asserted by a test; a time is measured by a
 measurement program, never by a gating test:

@@ -2,11 +2,11 @@ using Moltaro.Work.Policy;
 
 namespace Moltaro.Work.Tests.Policy;
 
-// How each step of a worker's loop changes what its wait depends on (rules 3 and 11 of concept section 3, W7, W16,
-// Q10): a look sets the times it found from its own now; a delete that took fewer than its batch holds the next delete
-// off until an idle bound after the look that followed it; a claim spends only a claimable time it reached; a claim
-// that filled the lanes is followed by a look once the last look is an idle bound old; a retry makes its due time the
-// claimable time when that is earlier; and a hand-on spends its time.
+// How each step of a worker's loop changes what its wait depends on (rules 3 and 11 of concept section 3 and the
+// remarks of WorkWorker.RunAsync): a look sets the times it found from its own now; a delete that took fewer than its
+// batch holds the next delete off until an idle bound after the look that followed it; a claim spends only a claimable
+// time it reached; a claim that filled the lanes is followed by a look once the last look is an idle bound old; a retry
+// makes its due time the claimable time when that is earlier; and a hand-on spends its time.
 public sealed class WaitStateTests
 {
     private static readonly DateTimeOffset Now = new(2026, 11, 30, 12, 0, 0, TimeSpan.Zero);
@@ -26,7 +26,7 @@ public sealed class WaitStateTests
         Assert.Equal(new WaitDeadline(lookedAt + IdleBound, WaitDeadlineEnum.IdleBound), nothing);
     }
 
-    // W7: the claim at the deadline of a look that returned zero comes at once after that look; a claim at any other
+    // The claim at the deadline of a look that returned zero comes at once after that look; a claim at any other
     // claimable time does not.
     [Fact]
     public void A_look_that_returned_zero_is_told_apart_from_one_that_found_a_later_time()
@@ -35,7 +35,7 @@ public sealed class WaitStateTests
         Assert.False(LookAt(Now, TimeSpan.FromSeconds(1)).LookReturnedZero);
     }
 
-    // W7: a claim that took nothing at once after a look that returned zero, and a look that returns zero again, mean a
+    // A claim that took nothing at once after a look that returned zero, and a look that returns zero again, mean a
     // transaction locks the item, whose end wakes a worker; the idle bound covers a rollback.
     [Fact]
     public void A_look_that_returned_zero_again_after_an_empty_claim_waits_for_the_idle_bound()
@@ -45,7 +45,7 @@ public sealed class WaitStateTests
         Assert.Equal(new WaitDeadline(Now + IdleBound, WaitDeadlineEnum.IdleBound), deadline);
     }
 
-    // Rule 11, W7: after a delete that took fewer than its batch the next delete comes an idle bound after the look that
+    // Rule 11: after a delete that took fewer than its batch the next delete comes an idle bound after the look that
     // followed it, and a later look does not move that instant.
     [Fact]
     public void After_a_delete_that_took_fewer_than_its_batch_the_next_waits_an_idle_bound_from_the_look_that_followed_it()
@@ -80,7 +80,7 @@ public sealed class WaitStateTests
         Assert.Equal(new WaitDeadline(Now + TimeSpan.FromSeconds(30), WaitDeadlineEnum.Claimable), later);
     }
 
-    // Q10: a worker whose claims keep finding more still looks, and so deletes and reports its gauges, once per idle
+    // A worker whose claims keep finding more still looks, and so deletes and reports its gauges, once per idle
     // bound.
     [Fact]
     public void A_claim_that_filled_the_lanes_is_followed_by_a_look_once_the_last_look_is_an_idle_bound_old()
@@ -91,7 +91,7 @@ public sealed class WaitStateTests
         Assert.True(state.IsLookIdleBoundOld(Now + IdleBound, IdleBound));
     }
 
-    // W16: after a retry the next deadline is at most the retry's delay, also when the freed lane claims without a look.
+    // After a retry the next deadline is at most the retry's delay, also when the freed lane claims without a look.
     [Fact]
     public void After_a_retry_the_claimable_time_is_the_earlier_of_the_retrys_due_time_and_the_one_the_look_found()
     {
@@ -103,7 +103,7 @@ public sealed class WaitStateTests
         Assert.Equal(Now + TimeSpan.FromSeconds(5), LookAt(Now, TimeSpan.FromSeconds(5)).Retried(retryAt).ClaimableAt);
     }
 
-    // W7: the retry's due time comes from no look, so the claim at it is not one at once after a look that returned zero.
+    // The retry's due time comes from no look, so the claim at it is not one at once after a look that returned zero.
     [Fact]
     public void A_claim_at_a_retrys_due_time_does_not_follow_a_look_that_returned_zero()
     {
@@ -117,7 +117,7 @@ public sealed class WaitStateTests
         Assert.Equal(retryAt, retried.ClaimableAt);
     }
 
-    // W16: while no lane is free the worker hands on once for a claimable time it knows, not again at each wait.
+    // While no lane is free the worker hands on once for a claimable time it knows, not again at each wait.
     [Fact]
     public void A_hand_on_spends_its_claimable_time()
     {

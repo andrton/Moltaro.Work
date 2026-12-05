@@ -4,9 +4,8 @@ An explanation for a developer who uses the library, not a specification. The ru
 [concept §3, "Rules"](../concept.md#rules) 2, 3 and 11 and decision D7, and every case in
 which a worker sends a statement while nothing is due is in
 [What waiting costs](../storage.md#what-waiting-costs). An animated version of this page is
-[waking.html](waking.html).
+[waking.html](https://andrton.github.io/Moltaro.Work/explanations/waking.html).
 
-**Status.** Built. The worker of `Moltaro.Work` waits as this page shows on every provider.
 Every step below is held by a test of the worker's pure wait state, which runs without a
 database, and most also by a case of the conformance suite, which runs on each database.
 

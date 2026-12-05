@@ -3,10 +3,11 @@
 An explanation for a developer who uses the library, not a specification. The rules are
 [concept §3, "Rules"](../concept.md#rules) 4, 5, 6, 9 and 10, and what each operation does to
 an item is [the provider contract](../storage.md#the-provider-contract). An animated version
-of this page is [claim-lease-fence.html](claim-lease-fence.html).
+of this page is
+[claim-lease-fence.html](https://andrton.github.io/Moltaro.Work/explanations/claim-lease-fence.html).
 
-**Status.** Built, on PostgreSQL, SQL Server and MySQL. Every step below is held by a case of
-the conformance suite, which each provider passes on its real database.
+Every step below is held by a case of the conformance suite, which each provider passes on its
+real database.
 
 ## The idea
 

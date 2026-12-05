@@ -28,7 +28,7 @@ namespace Moltaro.Work;
 /// </remarks>
 public sealed class WorkQueue
 {
-    // The Moltaro.Signals group of the workers of every queue (W11). The key of a queue's signal begins with it.
+    // The Moltaro.Signals group of the workers of every queue. The key of a queue's signal begins with it.
     internal const string SignalGroup = "moltaro.work";
 
     /// <summary>
@@ -97,7 +97,7 @@ public sealed class WorkQueue
     public string Name { get; }
 
     // The key of the queue's signal, on which its workers are members of SignalGroup and which a wake after a commit
-    // sets (W11). A name has no ".", so the key of one queue is never an ancestor of another's.
+    // sets. A name has no ".", so the key of one queue is never an ancestor of another's.
     internal string SignalKey { get; }
 
     /// <summary>
