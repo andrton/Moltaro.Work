@@ -353,8 +353,9 @@ here for the owner, with the sprint and the reason.
   `VALUES` takes at most 1,000 rows, and its batch then sends 2,002 of SQL Server's 2,100 parameters. The owner decided
   it on 1 December 2026, after the architect's review of Stage 4. S15A makes it.
 - **S16A, the index of scoped queues.** The three version-1 scripts gain the index `moltaro_work_item_scoped`: on
-  PostgreSQL and SQL Server on `(queue, scope, due_at, id)` where `state = 1 AND scope IS NOT NULL`, on MySQL on `(queue,
-  state, scope, due_at, id)`, which holds every row there. It serves one operation, the scoped claim's check that no
+  PostgreSQL on `(queue, scope, due_at, id)` where `state < 2 AND scope IS NOT NULL`, on SQL Server on the same columns
+  where `state = 1 AND scope IS NOT NULL`, on MySQL on `(queue, state, scope, due_at, id)`, which holds every row there.
+  PostgreSQL's predicate is the coordinator's decision of 5 December 2026, after review round 1, as S16A's brief says. It serves one operation, the scoped claim's check that no
   earlier due item of an item's scope waits, so that the scoped claim and the next claimable time walk the waiting items
   in due order instead of reading every due item of the queue. Each script's comment and `docs/storage.md` say so. The
   owner's rule of 1 December 2026 adds it on every provider, because one scoped claim of 20 took more than 100 ms on each
@@ -2896,7 +2897,7 @@ provider's `StaleStatisticsTests` alone (#29), both merged.
 - **The index,** in the contract commit, listed under [Changes of the contract](#changes-of-the-contract) with the
   owner's rule of 1 December 2026.
   - PostgreSQL and SQL Server: `CREATE INDEX moltaro_work_item_scoped ON moltaro_work_item (queue, scope, due_at, id)
-    WHERE state = 1 AND scope IS NOT NULL;`.
+    WHERE state = 1 AND scope IS NOT NULL;`; on PostgreSQL `state < 2` instead, after review round 1.
   - MySQL: `INDEX moltaro_work_item_scoped (queue, state, scope, due_at, id)` in the item table, beginning with `queue`
     and `state` as its other indexes do. Without a partial index it holds every row, so every enqueue and every change
     of an item's state updates it.
@@ -3017,6 +3018,36 @@ provider's `StaleStatisticsTests` alone (#29), both merged.
     first release (4 December 2026).
   - Tests gated on times.
   - Any change of the core.
+- **After review round 1,** the coordinator's decisions of 5 December 2026. The breaker found no failure. The
+  reviewer found that the check of an earlier item of the scope does not seek on two providers.
+  - **PostgreSQL's scoped index is partial on `state < 2 AND scope IS NOT NULL`,** and the claim's check reads
+    `earlier.state < 2`.
+    - **Why.** With statistics taken while the queue was small, PostgreSQL served the check from the waiting index,
+      whose predicate `state = 1` the check implied, and so read every waiting entry of the queue before each item. A
+      claim of 10 over a burst of 5,000 items in 20 scopes, each scope's items due in one block, took 2.1 s, against
+      18.5 ms for S16's claim; a claim of 300 over 100,000 items in blocks took 96.7 s. The committed case did not show
+      it, because its interleaved items meet an earlier item of their scope within about 20 entries.
+    - **The form.** A predicate that the check implies and the waiting index's does not leaves the scoped index as the
+      only one for the check: the same claim took 57 ms. `CHECK (state BETWEEN 1 AND 4)` makes `state < 2` mean
+      waiting. SQL Server keeps `state = 1`, because its check forces the scoped index.
+    - **The case.** Each provider's `StaleStatisticsTests` gains a scoped claim of 20 after a burst that the statistics
+      predate, of 5,000 items in 20 scopes whose items are due in blocks, bounded as the other cases are.
+  - **MySQL's check compares an item with the first waiting item of its scope:** `due.id = (SELECT first.id … FORCE
+    INDEX (moltaro_work_item_scoped) … ORDER BY first.queue, first.state, first.scope, first.due_at, first.id LIMIT 1)`.
+    - **Why.** The `NOT EXISTS` of an earlier item is a lookup on `(queue, state, scope)` with `due_at` and `id` as a
+      filter. So for the first item of a scope, which the claim takes, it read every waiting entry of the scope, due or
+      not: 99,004 entries and 65–106 ms for a claim of 1 where one due item led 98,999 later items of its scope, and
+      2,160 entries for a claim of 20 on A. The stated limitation does not cover this, because no due item is passed
+      over.
+    - **The form.** Ordered by the whole prefix of the forced index, the subquery reads one entry and does not sort: 1
+      entry and 2.4 ms on that backlog, and 20 entries for a claim of 20 on A, with the claim still locking its count
+      and one more. The planner's finding that `due.id = (SELECT … ORDER BY due_at, id LIMIT 1)` sorts per row holds
+      for that order only.
+  - **The sentences.** With both forms, the check is one seek on every provider, as the scripts' comments and
+    `docs/storage.md` say. MySQL's comment on the form with `LIMIT` changes with it, and PostgreSQL's comment says
+    that a row which another transaction changed after the claim's snapshot stays locked once the recheck refuses it.
+  - **Left as it is.** The look's estimated cost passes PostgreSQL's `jit_above_cost` at about 1,400,000 waiting items,
+    beyond the bound of the brief. Nothing is built for it.
 
 ### S18 · The release of 0.1.0
 
