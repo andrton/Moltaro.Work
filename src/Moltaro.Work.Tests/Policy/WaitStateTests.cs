@@ -1,12 +1,14 @@
 using Moltaro.Work.Policy;
+using Moltaro.Work.TestSupport;
 
 namespace Moltaro.Work.Tests.Policy;
 
-// How each step of a worker's loop changes what its wait depends on (rules 3 and 11 of concept section 3 and the
+// How each step of a worker's loop changes what its wait depends on (rules 3, 11 and 13 of concept section 3 and the
 // remarks of WorkWorker.RunAsync): a look sets the times it found from its own now; a delete that took fewer than its
 // batch holds the next delete off until an idle bound after the look that followed it; a claim spends only a claimable
 // time it reached; a claim that filled the lanes is followed by a look once the last look is an idle bound old; a retry
-// or a defer makes its due time the claimable time when that is earlier; and a hand-on spends its time.
+// or a defer makes its due time the claimable time when that is earlier; a hand-on spends its time; a report that is
+// due makes its time the report time when that is earlier; and a take spends only a report time it reached.
 public sealed class WaitStateTests
 {
     private static readonly DateTimeOffset Now = new(2026, 11, 30, 12, 0, 0, TimeSpan.Zero);
@@ -137,19 +139,78 @@ public sealed class WaitStateTests
         Assert.Null(state.HandOnReached().GetDeadline(IdleBound, laneFree: false));
     }
 
+    // Rule 13: the time at which the next report of a dead item may be taken counts from the look's own now.
+    [Fact]
+    public void A_look_sets_the_report_time_from_its_own_now()
+    {
+        DateTimeOffset lookedAt = Now + TimeSpan.FromSeconds(5);
+
+        WaitState found = LookAt(lookedAt, untilClaimable: null, untilReport: TimeSpan.FromSeconds(30));
+        WaitState nothing = LookAt(lookedAt, untilClaimable: null);
+
+        Assert.Equal(lookedAt + TimeSpan.FromSeconds(30), found.ReportAt);
+        Assert.Null(nothing.ReportAt);
+    }
+
+    // After a give-up of this worker the report is due at its now, and after a report that failed at the end of its
+    // lease, also when the freed lane takes without a look: the time moves the report time earlier, never later.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public void A_due_report_makes_the_report_time_the_earlier_of_its_instant_and_the_one_the_look_found()
+    {
+        DateTimeOffset dueAt = Now + TimeSpan.FromSeconds(10);
+
+        WaitState nothingFound = LookAt(Now, untilClaimable: null).ReportDue(dueAt);
+        WaitState earlierFound = LookAt(Now, untilClaimable: null, untilReport: TimeSpan.FromSeconds(5)).ReportDue(dueAt);
+
+        Assert.Equal(dueAt, nothingFound.ReportAt);
+        Assert.Equal(Now + TimeSpan.FromSeconds(5), earlierFound.ReportAt);
+        Assert.Equal(new WaitDeadline(dueAt, WaitDeadlineEnum.Report), nothingFound.GetDeadline(IdleBound, laneFree: true));
+    }
+
+    // The report that a give-up of this worker made is not the one a transaction locks, so it is taken at once.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public void After_an_empty_take_a_due_report_counts_again_before_the_idle_bound()
+    {
+        WaitState afterEmptyTake = LookAt(Now, untilClaimable: null, untilReport: TimeSpan.Zero, afterEmptyTake: true);
+
+        WaitState due = afterEmptyTake.ReportDue(Now);
+
+        Assert.Equal(new WaitDeadline(Now + IdleBound, WaitDeadlineEnum.IdleBound), afterEmptyTake.GetDeadline(IdleBound, laneFree: true));
+        Assert.False(due.AfterEmptyTake);
+        Assert.Equal(new WaitDeadline(Now, WaitDeadlineEnum.Report), due.GetDeadline(IdleBound, laneFree: true));
+    }
+
+    // The take took what was due when it was sent, so a free lane waits for the idle bound, not for that time; a later
+    // time is still waited for.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public void A_take_spends_a_report_time_it_reached_and_no_later_one()
+    {
+        WaitDeadline? reached = LookAt(Now, untilClaimable: null, untilReport: TimeSpan.Zero)
+            .ReportsTaken(Now)
+            .GetDeadline(IdleBound, laneFree: true);
+        WaitDeadline? later = LookAt(Now, untilClaimable: null, untilReport: TimeSpan.FromSeconds(30))
+            .ReportsTaken(Now)
+            .GetDeadline(IdleBound, laneFree: true);
+
+        Assert.Equal(new WaitDeadline(Now + IdleBound, WaitDeadlineEnum.IdleBound), reached);
+        Assert.Equal(new WaitDeadline(Now + TimeSpan.FromSeconds(30), WaitDeadlineEnum.Report), later);
+    }
+
     // The state after a look at lookedAt, the first look of the passes, which began at Now.
     private static WaitState LookAt(
         DateTimeOffset lookedAt,
         TimeSpan? untilClaimable,
         TimeSpan? untilExpired = null,
-        bool afterEmptyClaim = false)
+        bool afterEmptyClaim = false,
+        TimeSpan? untilReport = null,
+        bool afterEmptyTake = false)
     {
         return new WaitState(Now).Looked(
             lookedAt,
             untilClaimable,
             untilExpired,
-            untilReport: null,
+            untilReport,
             afterEmptyClaim,
-            afterEmptyTake: false);
+            afterEmptyTake);
     }
 }

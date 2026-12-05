@@ -4,13 +4,15 @@ using Microsoft.Extensions.Logging;
 using Moltaro.Signals;
 using Moltaro.Signals.Hosting;
 using Moltaro.Work.Hosting.Tests.Doubles;
+using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Hosting.Tests.Registration;
 
 // What AddWorkWorker registers: a worker of the queue in the generic host, over the container's client, with a scope
-// per item, stopped with the application, and its log lines: a retry after a failed attempt, a dead item, a write the
-// fence refused and a failure of the worker, and none for a deferred attempt.
+// per item and per report of a dead item, stopped with the application, and its log lines: a retry after a failed
+// attempt, a dead item, a write the fence refused, a report that failed and a failure of the worker, and none for a
+// deferred attempt.
 public sealed class AddWorkWorkerTests
 {
     private const string WorkerCategory = "Moltaro.Work.WorkWorker";
@@ -61,6 +63,29 @@ public sealed class AddWorkWorkerTests
 
         Assert.Equal([7L, 8L], [first.Item.Id, second.Item.Id]);
         Assert.NotSame(first.Services, second.Services);
+    }
+
+    // The handler gives the item up, and the report of the dead item reaches the same handler type, resolved in a scope
+    // of its own.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task A_handler_gets_the_report_of_a_dead_item_in_a_scope_of_its_own()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        var store = new HandOutWorkStore();
+        store.HandOut(Balances, itemId: 7);
+        var handled = new HandledItems();
+        HostApplicationBuilder builder = CreateBuilder(store, handled);
+        builder.Services.AddWorkWorker<GivingUpHandler>(Balances);
+        using IHost host = builder.Build();
+
+        await host.StartAsync(cancellationToken);
+        HandledItem attempt = await handled.NextStartedAsync(cancellationToken);
+        ReportedItem report = await handled.NextReportedAsync(cancellationToken);
+        await host.StopAsync(cancellationToken);
+
+        Assert.Equal(7, report.Item.Id);
+        Assert.Equal(GivingUpHandler.Reason, report.Reason);
+        Assert.NotSame(attempt.Services, report.Services);
     }
 
     [Fact]
@@ -207,6 +232,31 @@ public sealed class AddWorkWorkerTests
 
         Assert.Equal(8L, entry.Values["ItemId"]);
         Assert.Same(ThrowingHandler.Failure, entry.Exception);
+    }
+
+    // The item's report fails after its give-up: the first warning of the worker is that of the report, the dead item
+    // being an error.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task A_report_whose_handler_threw_is_logged_as_a_warning_FailedReport_with_its_queue_item_and_exception()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        var store = new HandOutWorkStore();
+        store.HandOut(Balances, itemId: 7);
+        var logs = new RecordingLoggerProvider(WorkerCategory, LogLevel.Warning);
+        HostApplicationBuilder builder = CreateBuilder(store, new HandledItems());
+        builder.Logging.AddProvider(logs);
+        builder.Services.AddWorkWorker<FailingReportHandler>(Balances);
+        using IHost host = builder.Build();
+
+        await host.StartAsync(cancellationToken);
+        LogEntry entry = await logs.Entry.WaitAsync(cancellationToken);
+        await host.StopAsync(cancellationToken);
+
+        Assert.Equal(5, entry.EventId.Id);
+        Assert.Equal("FailedReport", entry.EventId.Name);
+        Assert.Equal("balances", entry.Values["Queue"]);
+        Assert.Equal(7L, entry.Values["ItemId"]);
+        Assert.Same(FailingReportHandler.Failure, entry.Exception);
     }
 
     [Fact]

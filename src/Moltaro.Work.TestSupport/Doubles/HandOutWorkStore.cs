@@ -4,16 +4,21 @@ namespace Moltaro.Work.TestSupport.Doubles;
 
 // The provider of the tests that need no database: the tests of the worker in the core and of the hosting package. It
 // records the transactions of its enqueues and the reasons of its retries and give-ups, and hands out the claims a test
-// gave it, each once; every fenced write succeeds, every heartbeat renews, nothing falls due later, and no report of a
-// dead item is pending. A test changes
-// that with the properties below, each standing for what a real database does: ClaimException, CompleteException and
-// HeartbeatException make that operation fail, as on an unreachable database; RefusesWrites refuses every fenced write,
-// as for a holder whose lease was reclaimed; Lock has every heartbeat neither renew nor refuse the claims of one item,
-// as when another transaction locks its row; HangNextHeartbeat has the next heartbeat wait until its token is
-// cancelled, as one that waits for a connection or a lock.
+// gave it, each once; every fenced write succeeds, every heartbeat renews, and nothing falls due later. A give-up
+// makes its item dead and adds the item's pending report, due at the now of Clock, as a real give-up does; AddReport
+// adds one as a give-up of another process would. A take returns the due reports, the earliest first, and moves each
+// one's due time to the now of Clock plus its lease; a completion deletes the report while it has the report's fence.
+// A test changes that with the properties below, each standing for what a real database does: ClaimException,
+// CompleteException and HeartbeatException make that operation fail, as on an unreachable database; GiveUpException
+// has a give-up commit and then fail, as one whose result was lost; CompleteReportException has a completion of a report
+// fail and write nothing; RefusesWrites refuses every fenced write, as for a holder whose lease was reclaimed; Lock has
+// every heartbeat neither renew nor refuse the claims of one item, as when another transaction locks its row;
+// HangNextHeartbeat has the next heartbeat wait until its token is cancelled, as one that waits for a connection or a
+// lock.
 public sealed class HandOutWorkStore : IWorkStore
 {
-    // Guards _claims, _enqueues and _reasons, which the lanes of a worker and the test reach at once.
+    // Guards _claims, _enqueues, _reasons, _locked, _reports and _hangsNext, which the lanes of a worker and the test
+    // reach at once.
     private readonly Lock _lock = new();
 
     private readonly Queue<WorkClaim> _claims = new();
@@ -25,15 +30,28 @@ public sealed class HandOutWorkStore : IWorkStore
     // The items whose rows another transaction locks, which every heartbeat skips.
     private readonly HashSet<long> _locked = [];
 
+    // The pending reports of dead items, by item id, each with its due time by Clock.
+    private readonly Dictionary<long, (WorkDeadReport Report, DateTimeOffset DueAt)> _reports = [];
+
     // Whether the next heartbeat hangs, which that heartbeat's call consumes.
     private bool _hangsNext;
 
     // Changed only by Interlocked, from the lanes of a worker.
     private int _completions;
 
+    // Changed only by Interlocked, from the loop of a worker.
+    private int _takes;
+
+    // The clock of the due times of the reports, which a test of the worker shares with the worker's client.
+    public TimeProvider Clock { get; init; } = TimeProvider.System;
+
     public Exception? ClaimException { get; set; }
 
     public Exception? CompleteException { get; set; }
+
+    public Exception? GiveUpException { get; set; }
+
+    public Exception? CompleteReportException { get; set; }
 
     public Exception? HeartbeatException { get; set; }
 
@@ -66,6 +84,21 @@ public sealed class HandOutWorkStore : IWorkStore
     // The completions asked for so far, also those that failed or were refused.
     public int Completions => Volatile.Read(ref _completions);
 
+    // The takes of reports asked for so far, also those that returned nothing.
+    public int Takes => Volatile.Read(ref _takes);
+
+    // The ids of the items whose reports are pending, in order.
+    public IReadOnlyList<long> PendingReports
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _reports.Keys.Order()];
+            }
+        }
+    }
+
     // The next heartbeat waits until its token is cancelled; the call of that heartbeat consumes it, so that a test that
     // asks for it before the heartbeat starts cannot take it back too early.
     public void HangNextHeartbeat()
@@ -83,6 +116,15 @@ public sealed class HandOutWorkStore : IWorkStore
         {
             _locked.Add(itemId);
         }
+    }
+
+    // Adds the pending report of a dead item of queue with id itemId, given up at its first attempt with reason and
+    // fence 1, due at the now of Clock, as a give-up of another process that no worker reported yet.
+    public void AddReport(WorkQueue queue, long itemId, string reason)
+    {
+        var item = new WorkItem(queue, itemId, key: null, scope: null, payload: null, attempt: 1);
+
+        AddReport(new WorkDeadReport(item, reason, fence: 1));
     }
 
     // Gives the next claims an item of queue with id itemId, at its first attempt.
@@ -208,11 +250,24 @@ public sealed class HandOutWorkStore : IWorkStore
         return Task.FromResult(!RefusesWrites);
     }
 
+    // The item becomes dead, so its report is pending; a give-up whose result is lost has committed that first.
     public Task<bool> GiveUpAsync(WorkClaim claim, string reason, CancellationToken cancellationToken)
     {
         AddReason(reason);
 
-        return Task.FromResult(!RefusesWrites);
+        if (RefusesWrites)
+        {
+            return Task.FromResult(false);
+        }
+
+        AddReport(new WorkDeadReport(claim.Item, reason, claim.Fence));
+
+        if (GiveUpException is not null)
+        {
+            return Task.FromException<bool>(GiveUpException);
+        }
+
+        return Task.FromResult(true);
     }
 
     public Task<bool> ReleaseAsync(WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
@@ -225,17 +280,27 @@ public sealed class HandOutWorkStore : IWorkStore
         return Task.FromResult(WorkRequeueStatusEnum.NotDead);
     }
 
-    // Claimable at once while claims are left to hand out, each a waiting item due now; otherwise nothing is due.
+    // Claimable at once while claims are left to hand out, each a waiting item due now; otherwise nothing is claimable.
+    // The next report is the one due first, zero once it is due.
     public Task<WorkNextDue> GetNextDueAsync(WorkQueue queue, CancellationToken cancellationToken)
     {
+        DateTimeOffset now = Clock.GetUtcNow();
+
         lock (_lock)
         {
             TimeSpan? untilClaimable = _claims.Count > 0 ? TimeSpan.Zero : null;
+            TimeSpan? untilReport = null;
+
+            if (_reports.Count > 0)
+            {
+                DateTimeOffset reportAt = _reports.Values.Min(pending => pending.DueAt);
+                untilReport = reportAt > now ? reportAt - now : TimeSpan.Zero;
+            }
 
             return Task.FromResult(new WorkNextDue(
                 untilClaimable,
                 UntilExpired: null,
-                UntilReport: null,
+                untilReport,
                 Depth: _claims.Count,
                 OldestDueAge: untilClaimable));
         }
@@ -246,18 +311,65 @@ public sealed class HandOutWorkStore : IWorkStore
         return Task.FromResult(0);
     }
 
+    // The due reports, the earliest first, each leased until the now of Clock plus lease.
     public Task<IReadOnlyList<WorkDeadReport>> TakeReportsAsync(
         WorkQueue queue,
         int count,
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        return Task.FromResult<IReadOnlyList<WorkDeadReport>>([]);
+        Interlocked.Increment(ref _takes);
+        DateTimeOffset now = Clock.GetUtcNow();
+
+        lock (_lock)
+        {
+            List<WorkDeadReport> taken = [.. _reports.Values
+                .Where(pending => pending.DueAt <= now)
+                .OrderBy(pending => pending.DueAt)
+                .ThenBy(pending => pending.Report.Item.Id)
+                .Take(count)
+                .Select(pending => pending.Report)];
+
+            foreach (WorkDeadReport report in taken)
+            {
+                _reports[report.Item.Id] = (report, now + lease);
+            }
+
+            return Task.FromResult<IReadOnlyList<WorkDeadReport>>(taken);
+        }
     }
 
+    // Deletes the report while it has the report's fence; a completion that fails writes nothing.
     public Task<bool> CompleteReportAsync(WorkDeadReport report, CancellationToken cancellationToken)
     {
-        return Task.FromResult(true);
+        if (CompleteReportException is not null)
+        {
+            return Task.FromException<bool>(CompleteReportException);
+        }
+
+        lock (_lock)
+        {
+            if (_reports.TryGetValue(report.Item.Id, out (WorkDeadReport Report, DateTimeOffset DueAt) pending)
+                && pending.Report.Fence == report.Fence)
+            {
+                _reports.Remove(report.Item.Id);
+
+                return Task.FromResult(true);
+            }
+
+            return Task.FromResult(false);
+        }
+    }
+
+    // The report is pending, due now; it replaces the report of an earlier death of the item.
+    private void AddReport(WorkDeadReport report)
+    {
+        DateTimeOffset now = Clock.GetUtcNow();
+
+        lock (_lock)
+        {
+            _reports[report.Item.Id] = (report, now);
+        }
     }
 
     private void AddReason(string reason)

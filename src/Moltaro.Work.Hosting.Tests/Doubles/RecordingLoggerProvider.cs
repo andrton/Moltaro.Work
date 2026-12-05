@@ -50,7 +50,7 @@ internal sealed class RecordingLoggerProvider(string category, LogLevel? level) 
             }
         }
 
-        _entry.TrySetResult(new LogEntry(values, exception));
+        _entry.TrySetResult(new LogEntry(eventId, values, exception));
     }
 
     public void Dispose()
