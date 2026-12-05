@@ -3090,19 +3090,14 @@ provider's `StaleStatisticsTests` alone (#29), both merged.
   - `src/PackageReadme.md`: `Directory.Build.props` (`PackageReadmeFile`) and `Directory.Build.targets`, which packs
     `../README.md`, both change. Nothing compiles the package README's code, and no sample builds a SQL Server or MySQL
     store, so its snippet comes from a compiled sample.
-- **The technical writer,** by the owner's decision of 5 December 2026: a role of this sprint only, held
-  by a fresh Opus 5.5 agent at `xhigh`, as a review of a document is. It reads the documentation as a
-  reader meets it on GitHub and on nuget.org: the repository's front page and description, `README.md`,
-  `docs`, the explanations in both forms, the samples, the package README. It judges how they present
-  the library to a team choosing how to run its background work, how they explain to a developer how
-  the library works and how to use it, and whether they are accurate. It reports findings and edits
-  nothing. It works twice:
-  1. **Before the brief is completed,** on `main` at `49d7bba`. The coordinator weighs its findings:
-     one that changes no behavior and no guarantee becomes part of this brief's acceptance; one that
-     would change the contract or a guarantee goes to the owner. The owner's rule on `README.md` of
-     4 December 2026 holds: it is for users, short and readable, with no progress of epics or sprints.
-  2. **Beside the independent reviewer,** on the sprint's head, against the same lenses and this brief.
-     Its findings are weighed as the reviewer's are.
+- **The technical writer,** by the owner's decision of 5 December 2026, which the same day made it a
+  role of the [development process](process.md#review); the role's text in `process.md` is a change
+  of this sprint. As a release sprint, S18 has it read the whole documentation twice:
+  1. **Before the brief is completed,** on `main` at `49d7bba`, including the repository's front page
+     and description and the package metadata. The coordinator weighs its findings: one that changes
+     no behavior and no guarantee becomes part of this brief's acceptance; one that needs the owner
+     goes to the owner.
+  2. **Beside the independent reviewer,** on the sprint's head, against this brief.
 
   Then a planner completes this brief from the writer's findings and the hard points above, the author
   carries it out, and the review repeats as [Review](process.md#review) says.
