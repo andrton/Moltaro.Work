@@ -1,12 +1,13 @@
 using Moltaro.Work.Policy;
+using Moltaro.Work.TestSupport;
 
 namespace Moltaro.Work.Tests.Policy;
 
-// What becomes of an attempt (rules 6 and 7 of concept section 3, the remarks of WorkWorker.RunAsync and of
-// IWorkHandler): a claim beyond the attempt limit is given up before its handler; after the handler a completion
-// completes, also during a stop, anything else is released once the stop began, a give-up gives up, and a retry or a
-// failure retries until the limit, where it gives up; a retry waits the first delay doubled after each further attempt,
-// up to the longest delay.
+// What becomes of an attempt (rules 6 and 7 of concept section 3, the remarks of WorkWorker.RunAsync, of IWorkHandler
+// and of WorkHandlerResult.Defer): a claim beyond the attempt limit is given up before its handler; after the handler a
+// completion completes and a defer defers, also during a stop and at the limit, anything else is released once the stop
+// began, a give-up gives up, and a retry or a failure retries until the limit, where it gives up; a retry waits the
+// first delay doubled after each further attempt, up to the longest delay.
 public sealed class AttemptPolicyTests
 {
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(10);
@@ -66,6 +67,19 @@ public sealed class AttemptPolicyTests
         Assert.Equal(AttemptWriteEnum.GiveUp, AttemptPolicy.GetWrite(AttemptEndEnum.GiveUp, attempt, 10, stopping: false));
     }
 
+    // A defer is not a failure: it has no limit, so a deferred item is never given up, and the stop does not change
+    // it, so a defer during a stop keeps its delay.
+    [Theory(Skip = SkipReason.NotImplemented)]
+    [InlineData(1, false)]
+    [InlineData(10, false)]
+    [InlineData(1, true)]
+    [InlineData(10, true)]
+    public void A_defer_is_deferred_at_the_first_attempt_at_the_limit_and_once_the_stop_began(int attempt, bool stopping)
+    {
+        Assert.Equal(AttemptWriteEnum.Defer, AttemptPolicy.GetWrite(AttemptEndEnum.Defer, attempt, 10, stopping));
+        Assert.Equal(AttemptWriteEnum.Defer, AttemptPolicy.GetWrite(AttemptEndEnum.Defer, 1, 1, stopping));
+    }
+
     // The stop, not the item, ended the attempt, so a failure during a stop keeps neither its reason nor its backoff,
     // and a give-up or a retry at the limit is not written either.
     [Theory]
@@ -73,7 +87,7 @@ public sealed class AttemptPolicyTests
     [InlineData(false, 10)]
     [InlineData(true, 1)]
     [InlineData(true, 10)]
-    public void Anything_but_a_completion_once_the_stop_began_is_released(bool givenUp, int attempt)
+    public void Anything_but_a_completion_or_a_defer_once_the_stop_began_is_released(bool givenUp, int attempt)
     {
         AttemptEndEnum end = givenUp ? AttemptEndEnum.GiveUp : AttemptEndEnum.Retry;
 

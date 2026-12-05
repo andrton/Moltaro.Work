@@ -181,7 +181,8 @@ public abstract class ConformanceDatabase : IAsyncDisposable
         return (double)(statements.Value - before) / claims.Count;
     }
 
-    // One of the writes that end a hold, by its name: "complete", "retry", "give-up" or "release".
+    // One of the writes that end a hold, by its name: "complete", "retry", "give-up", "release" or "defer", a release
+    // with a delay, as the worker writes a handler's defer.
     public static Task<bool> WriteAsync(IWorkStore store, WorkClaim claim, string write, CancellationToken cancellationToken)
     {
         return write switch
@@ -189,6 +190,7 @@ public abstract class ConformanceDatabase : IAsyncDisposable
             "complete" => store.CompleteAsync(claim, cancellationToken),
             "retry" => store.RetryAsync(claim, TimeSpan.FromSeconds(10), "The invoice was locked.", cancellationToken),
             "give-up" => store.GiveUpAsync(claim, "The invoice is gone.", cancellationToken),
+            "defer" => store.ReleaseAsync(claim, TimeSpan.FromSeconds(10), cancellationToken),
             _ => store.ReleaseAsync(claim, TimeSpan.Zero, cancellationToken),
         };
     }

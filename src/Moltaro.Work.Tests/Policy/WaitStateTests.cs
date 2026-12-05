@@ -6,7 +6,7 @@ namespace Moltaro.Work.Tests.Policy;
 // remarks of WorkWorker.RunAsync): a look sets the times it found from its own now; a delete that took fewer than its
 // batch holds the next delete off until an idle bound after the look that followed it; a claim spends only a claimable
 // time it reached; a claim that filled the lanes is followed by a look once the last look is an idle bound old; a retry
-// makes its due time the claimable time when that is earlier; and a hand-on spends its time.
+// or a defer makes its due time the claimable time when that is earlier; and a hand-on spends its time.
 public sealed class WaitStateTests
 {
     private static readonly DateTimeOffset Now = new(2026, 11, 30, 12, 0, 0, TimeSpan.Zero);
@@ -91,32 +91,34 @@ public sealed class WaitStateTests
         Assert.True(state.IsLookIdleBoundOld(Now + IdleBound, IdleBound));
     }
 
-    // After a retry the next deadline is at most the retry's delay, also when the freed lane claims without a look.
+    // After a retry or a defer the next deadline is at most its delay, also when the freed lane claims without a look:
+    // the due time moves the claimable time earlier, never later.
     [Fact]
-    public void After_a_retry_the_claimable_time_is_the_earlier_of_the_retrys_due_time_and_the_one_the_look_found()
+    public void After_a_retry_or_a_defer_the_claimable_time_is_the_earlier_of_its_due_time_and_the_one_the_look_found()
     {
-        DateTimeOffset retryAt = Now + TimeSpan.FromSeconds(10);
+        DateTimeOffset dueAt = Now + TimeSpan.FromSeconds(10);
 
         WaitDeadline? deadline = LookAt(Now, untilClaimable: null)
-            .DueAgain(retryAt)
+            .DueAgain(dueAt)
             .GetDeadline(IdleBound, laneFree: true);
 
-        Assert.Equal(new WaitDeadline(retryAt, WaitDeadlineEnum.Claimable), deadline);
-        Assert.Equal(Now + TimeSpan.FromSeconds(5), LookAt(Now, TimeSpan.FromSeconds(5)).DueAgain(retryAt).ClaimableAt);
+        Assert.Equal(new WaitDeadline(dueAt, WaitDeadlineEnum.Claimable), deadline);
+        Assert.Equal(Now + TimeSpan.FromSeconds(5), LookAt(Now, TimeSpan.FromSeconds(5)).DueAgain(dueAt).ClaimableAt);
     }
 
-    // The retry's due time comes from no look, so the claim at it is not one at once after a look that returned zero.
+    // The due time of a retry or a defer comes from no look, so the claim at it is not one at once after a look that
+    // returned zero.
     [Fact]
-    public void A_claim_at_a_retrys_due_time_does_not_follow_a_look_that_returned_zero()
+    public void A_claim_at_the_due_time_of_a_retry_or_a_defer_does_not_follow_a_look_that_returned_zero()
     {
-        DateTimeOffset retryAt = Now + TimeSpan.FromSeconds(10);
+        DateTimeOffset dueAt = Now + TimeSpan.FromSeconds(10);
         WaitState spent = LookAt(Now, TimeSpan.Zero).Claimed(Now);
 
-        WaitState retried = spent.DueAgain(retryAt);
+        WaitState dueAgain = spent.DueAgain(dueAt);
 
         Assert.True(spent.LookReturnedZero);
-        Assert.False(retried.LookReturnedZero);
-        Assert.Equal(retryAt, retried.ClaimableAt);
+        Assert.False(dueAgain.LookReturnedZero);
+        Assert.Equal(dueAt, dueAgain.ClaimableAt);
     }
 
     // While no lane is free the worker hands on once for a claimable time it knows, not again at each wait.
