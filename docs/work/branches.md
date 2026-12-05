@@ -100,15 +100,18 @@ only documents: a required check that does not run would block the pull request.
 - **A release is made by the owner**, or by an agent that the owner tells to make it, for
   that version. First a pull request sets `<Version>` in `src/Directory.Build.props`, the
   version of local builds, to the next patch with `-dev`, for example `0.1.2-dev` for
-  0.1.1, so that a local build never sorts below a release. Then, with `main` green, tag
-  the commit and push the tag. The [Publish](../../.github/workflows/publish.yml) workflow
-  builds, tests and packs that commit with the version of the tag and pushes the packages
-  to nuget.org; it refuses a tag that is not on `main`. There is no stored API key: the
-  workflow signs in through nuget.org Trusted Publishing.
+  0.1.1, so that a local build never sorts below a release, and adds the version's section
+  to [`CHANGELOG.md`](../../CHANGELOG.md): what changed for a user and which versions are
+  supported. Then, with `main` green, tag the commit and push the tag. The
+  [Publish](../../.github/workflows/publish.yml) workflow builds, tests and packs that commit
+  with the version of the tag and pushes the packages to nuget.org; it refuses a tag that is
+  not on `main`, and one whose version has no section in the changelog. There is no stored
+  API key: the workflow signs in through nuget.org Trusted Publishing.
 - **Publish then creates the GitHub Release of the tag**, in a job of its own that runs only
   once the packages are pushed and is the only one allowed to write to the repository. The
-  Release is regular, and its notes link the version's packages on nuget.org and
-  `README.md` and the [guide](../guide.md) at the tag.
+  Release is regular. Its notes start with the version's section of the changelog, then
+  link the version's packages on nuget.org and `README.md` and the [guide](../guide.md) at
+  the tag.
 - **Every package is released together**, with the version of the tag: the core, the three
   providers and the hosting package.
 - **A release tag is permanent.** The ruleset in

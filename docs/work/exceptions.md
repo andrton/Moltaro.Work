@@ -54,6 +54,18 @@ An entry is a table:
 | **Since** | Epic 1, S15 |
 | **Until** | Permanent |
 
+### X5. The SQL Server provider's dependency on System.Security.Cryptography.Pkcs
+
+| | |
+| --- | --- |
+| **Rule** | "A provider depends on the core and its database driver: Npgsql, Microsoft.Data.SqlClient or MySqlConnector." (principle 12) |
+| **Departure** | `src/Moltaro.Work.SqlServer/Moltaro.Work.SqlServer.csproj` references `System.Security.Cryptography.Pkcs`, at 10.0.13 in `src/Directory.Packages.props` |
+| **Why** | Microsoft.Data.SqlClient 6.1.1, which EF Core 10.0.0's provider requires, brings Pkcs 9.0.4 with two security advisories. The first 6.1.x that brings a fixed Pkcs is 6.1.8, above the 6.1.7 that EF Core 10.0.15 requires, so a floor of 6.1.8 would fail the restore of an application that pins its SqlClient. EF Core 10.0.15's provider makes the same reference |
+| **Kept small by** | One package, in one provider, which only raises a dependency that the driver already brings |
+| **Approved** | By the owner, 5 December 2026 |
+| **Since** | Release 0.1.1 |
+| **Until** | The provider's SqlClient floor is a version whose Pkcs has no advisory; the reference is then removed |
+
 ## Approved, not in force yet
 
 None.

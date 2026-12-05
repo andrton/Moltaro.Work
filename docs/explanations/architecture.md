@@ -27,7 +27,8 @@ The figure, drawn in
 shows the five packages as boxes,
 with an arrow from a package to each package it depends on. The core in the middle depends on
 .NET and on Moltaro.Signals. Each provider depends on the core and on the driver of its
-database. The hosting package depends on the core and on the hosting abstractions of .NET. The
+database; the SQL Server provider also depends on System.Security.Cryptography.Pkcs, which the
+figure leaves out and the table below names (exception X5). The hosting package depends on the core and on the hosting abstractions of .NET. The
 application, at the top, depends on the core, on one provider and, in a generic host, on the
 hosting package; nothing of the library depends on it.
 
@@ -37,7 +38,7 @@ hosting package; nothing of the library depends on it.
 | --- | --- | --- |
 | `Moltaro.Work` | The core: the public contract, the worker and the pure decisions | .NET and Moltaro.Signals |
 | `Moltaro.Work.PostgreSql` | The PostgreSQL store, its SQL and its schema script | The core and Npgsql |
-| `Moltaro.Work.SqlServer` | The SQL Server store, its SQL and its schema script | The core and Microsoft.Data.SqlClient |
+| `Moltaro.Work.SqlServer` | The SQL Server store, its SQL and its schema script | The core, Microsoft.Data.SqlClient and System.Security.Cryptography.Pkcs |
 | `Moltaro.Work.MySql` | The MySQL store, its SQL and its schema script | The core and MySqlConnector |
 | `Moltaro.Work.Hosting` | Registration in a .NET generic host and its container | The core and Microsoft.Extensions.Hosting.Abstractions |
 
