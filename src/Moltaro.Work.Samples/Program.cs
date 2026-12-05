@@ -1,4 +1,5 @@
 using Moltaro.Work.Samples;
+using Moltaro.Work.Samples.Defer;
 using Moltaro.Work.Samples.Deployment;
 using Moltaro.Work.Samples.EfCore;
 using Moltaro.Work.Samples.Enqueue;
@@ -70,3 +71,7 @@ await RecurringWork.RunAsync(connectionString, CancellationToken.None);
 Console.WriteLine();
 Console.WriteLine("== 11 Metrics");
 await CollectingMetrics.RunAsync(connectionString, CancellationToken.None);
+
+Console.WriteLine();
+Console.WriteLine("== 12 Deferring work");
+await DeferringWork.RunAsync(connectionString, CancellationToken.None);

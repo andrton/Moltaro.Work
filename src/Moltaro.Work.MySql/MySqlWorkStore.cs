@@ -315,8 +315,14 @@ public sealed class MySqlWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
-    public Task<bool> ReleaseAsync(WorkClaim claim, CancellationToken cancellationToken)
+    public Task<bool> ReleaseAsync(WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
     {
+        // A release with a delay, which a defer writes, is not implemented yet; one at once is the release of a stop.
+        if (delay != TimeSpan.Zero)
+        {
+            throw new NotSupportedException("Defer is not implemented yet.");
+        }
+
         return WriteHeldAsync(Release, claim, [], cancellationToken);
     }
 

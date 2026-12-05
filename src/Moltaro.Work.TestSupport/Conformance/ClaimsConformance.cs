@@ -624,7 +624,7 @@ public abstract class ClaimsConformance
             store.CompleteAsync(held, cancelled),
             store.RetryAsync(held, TimeSpan.FromSeconds(10), "The export was locked.", cancelled),
             store.GiveUpAsync(held, "The invoice is gone.", cancelled),
-            store.ReleaseAsync(held, cancelled),
+            store.ReleaseAsync(held, TimeSpan.Zero, cancelled),
             store.RequeueAsync(queue, held.Item.Id, cancelled),
             store.GetNextDueAsync(queue, cancelled),
             store.DeleteExpiredAsync(queue, 10, cancelled),

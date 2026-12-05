@@ -189,7 +189,7 @@ public abstract class ConformanceDatabase : IAsyncDisposable
             "complete" => store.CompleteAsync(claim, cancellationToken),
             "retry" => store.RetryAsync(claim, TimeSpan.FromSeconds(10), "The invoice was locked.", cancellationToken),
             "give-up" => store.GiveUpAsync(claim, "The invoice is gone.", cancellationToken),
-            _ => store.ReleaseAsync(claim, cancellationToken),
+            _ => store.ReleaseAsync(claim, TimeSpan.Zero, cancellationToken),
         };
     }
 

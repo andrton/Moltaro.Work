@@ -12,13 +12,14 @@ namespace Moltaro.Work;
 /// <para>
 /// The handler reports the outcome of its attempt as a <see cref="WorkHandlerResult"/>:
 /// <see cref="WorkHandlerResult.Completed"/>; <see cref="WorkHandlerResult.Retry"/> to ask for another attempt, with a
-/// reason or without one; or <see cref="WorkHandlerResult.GiveUp"/>, with a reason, when the item cannot succeed, so
-/// that it is dead at once. An exception it throws is a failure, and so is a <see langword="null"/> result, which the
-/// worker records as an <see cref="InvalidOperationException"/> saying that the handler returned no result. The
-/// reason kept with a failed attempt is the <see cref="Exception.ToString"/> of its exception. Every reason is written
-/// with U+0000 and each unpaired surrogate replaced with U+FFFD, so that every provider stores it, and cut to at most
-/// 4000 characters, never inside a surrogate pair. The worker writes the item's outcome after the handler returned;
-/// the handler itself writes nothing of the item.
+/// reason or without one; <see cref="WorkHandlerResult.GiveUp"/>, with a reason, when the item cannot succeed, so that
+/// it is dead at once; or <see cref="WorkHandlerResult.Defer"/>, with a delay, when the item cannot run yet, so that it
+/// is due again after the delay with the attempt given back. An exception it throws is a failure, and so is a
+/// <see langword="null"/> result, which the worker records as an <see cref="InvalidOperationException"/> saying that
+/// the handler returned no result. The reason kept with a failed attempt is the <see cref="Exception.ToString"/> of
+/// its exception. Every reason is written with U+0000 and each unpaired surrogate replaced with U+FFFD, so that every
+/// provider stores it, and cut to at most 4000 characters, never inside a surrogate pair. The worker writes the item's
+/// outcome after the handler returned; the handler itself writes nothing of the item.
 /// </para>
 /// <para>
 /// The worker may run several handlers at once, one per lane, so one handler object may be called from several
@@ -39,9 +40,9 @@ public interface IWorkHandler
     /// worker's clock, as a system timer fires: up to one tick of it early, or a few milliseconds late, when another
     /// worker may already hold the item. The fence, not the token, decides who may write: it refuses this holder's
     /// write once another claim took the item. After a stop began, an attempt that ends with anything but
-    /// <see cref="WorkHandlerResult.Completed"/> is released: the item is waiting again at once, with the attempts it had
-    /// before this claim. What becomes of an attempt after its timeout, the remarks of
-    /// <see cref="WorkWorker.RunAsync"/> say.
+    /// <see cref="WorkHandlerResult.Completed"/> or <see cref="WorkHandlerResult.Defer"/> is released: the item is
+    /// waiting again at once, with the attempts it had before this claim. What becomes of an attempt after its timeout,
+    /// the remarks of <see cref="WorkWorker.RunAsync"/> say.
     /// </param>
     /// <returns>The outcome of the attempt.</returns>
     Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken);

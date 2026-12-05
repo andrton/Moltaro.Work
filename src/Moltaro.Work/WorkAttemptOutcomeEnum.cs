@@ -38,4 +38,10 @@ public enum WorkAttemptOutcomeEnum
     /// holder. Nothing was written.
     /// </summary>
     Refused = 5,
+
+    /// <summary>
+    /// The handler deferred the item: it is waiting again after its delay, with the attempt given back, as
+    /// <see cref="WorkHandlerResult.Defer"/> says.
+    /// </summary>
+    Deferred = 6,
 }

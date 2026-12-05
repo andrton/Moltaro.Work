@@ -12,13 +12,19 @@ internal static class AttemptPolicy
         return attempt > attemptLimit;
     }
 
-    // After the handler: Complete for Completed, also after the timeout or the stop; Release for anything else once the
-    // stop began; GiveUp for GiveUp, and for Retry at the limit; Retry otherwise.
+    // After the handler: Complete for Completed, also after the timeout or the stop; Defer for Defer at any attempt,
+    // the limit included, and also once the stop began; Release for anything else once the stop began; GiveUp for
+    // GiveUp, and for Retry at the limit; Retry otherwise.
     public static AttemptWriteEnum GetWrite(AttemptEndEnum end, int attempt, int attemptLimit, bool stopping)
     {
         if (end == AttemptEndEnum.Completed)
         {
             return AttemptWriteEnum.Complete;
+        }
+
+        if (end == AttemptEndEnum.Defer)
+        {
+            throw new NotSupportedException("Defer is not implemented yet.");
         }
 
         if (stopping)

@@ -37,6 +37,13 @@ namespace Moltaro.Work;
 /// <description>Each attempt that the worker reports as <see cref="WorkAttemptOutcomeEnum.Dead"/>.</description>
 /// </item>
 /// <item>
+/// <term><c>moltaro.work.deferrals</c>, a <c>Counter&lt;long&gt;</c> in <c>{item}</c></term>
+/// <description>
+/// Each attempt that the worker reports as <see cref="WorkAttemptOutcomeEnum.Deferred"/>: a defer that the store
+/// wrote, not one that the fence refused. A deferral is not a retry: <c>moltaro.work.retries</c> does not count it.
+/// </description>
+/// </item>
+/// <item>
 /// <term><c>moltaro.work.idle_claims</c>, a <c>Counter&lt;long&gt;</c> in <c>{item}</c></term>
 /// <description>
 /// The items of a claim at once after a look at the worker's <see cref="WorkWorkerOptions.IdleBound"/> that found an
@@ -97,6 +104,11 @@ public static class WorkMetrics
         "moltaro.work.dead",
         "{item}",
         "The attempts reported as Dead.");
+
+    internal static readonly Counter<long> Deferrals = Meter.CreateCounter<long>(
+        "moltaro.work.deferrals",
+        "{item}",
+        "The attempts reported as Deferred.");
 
     internal static readonly Counter<long> IdleClaims = Meter.CreateCounter<long>(
         "moltaro.work.idle_claims",

@@ -755,7 +755,7 @@ public abstract class RetriesConformance
         WorkClaim claim = await WriteBehindAnOpenEnqueueAsync(
             store,
             queue,
-            held => store.ReleaseAsync(held, cancellationToken),
+            held => store.ReleaseAsync(held, TimeSpan.Zero, cancellationToken),
             commit,
             cancellationToken);
 
@@ -929,7 +929,7 @@ public abstract class RetriesConformance
         double release = await ConformanceDatabase.CountPerItemAsync(
             statements,
             await ConformanceDatabase.ClaimBatchAsync(store, queue, batch, cancellationToken),
-            claim => store.ReleaseAsync(claim, cancellationToken));
+            claim => store.ReleaseAsync(claim, TimeSpan.Zero, cancellationToken));
 
         IReadOnlyList<WorkClaim> dead = await ConformanceDatabase.ClaimBatchAsync(store, queue, batch, cancellationToken);
         double giveUp = await ConformanceDatabase.CountPerItemAsync(

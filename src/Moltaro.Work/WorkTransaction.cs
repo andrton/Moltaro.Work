@@ -215,9 +215,9 @@ public sealed class WorkTransaction
             WorkChecks.CheckPayload(payload, nameof(payload));
         }
 
-        if (delay is { } wait && (wait < TimeSpan.Zero || wait > WorkChecks.LongestQueueTime))
+        if (delay is { } wait)
         {
-            throw new ArgumentOutOfRangeException(nameof(delay), delay, "A delay is zero to 3650 days.");
+            WorkChecks.CheckDelay(wait, nameof(delay));
         }
 
         if (cancellationToken.IsCancellationRequested)

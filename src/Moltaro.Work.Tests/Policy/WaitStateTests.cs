@@ -97,10 +97,12 @@ public sealed class WaitStateTests
     {
         DateTimeOffset retryAt = Now + TimeSpan.FromSeconds(10);
 
-        WaitDeadline? deadline = LookAt(Now, untilClaimable: null).Retried(retryAt).GetDeadline(IdleBound, laneFree: true);
+        WaitDeadline? deadline = LookAt(Now, untilClaimable: null)
+            .DueAgain(retryAt)
+            .GetDeadline(IdleBound, laneFree: true);
 
         Assert.Equal(new WaitDeadline(retryAt, WaitDeadlineEnum.Claimable), deadline);
-        Assert.Equal(Now + TimeSpan.FromSeconds(5), LookAt(Now, TimeSpan.FromSeconds(5)).Retried(retryAt).ClaimableAt);
+        Assert.Equal(Now + TimeSpan.FromSeconds(5), LookAt(Now, TimeSpan.FromSeconds(5)).DueAgain(retryAt).ClaimableAt);
     }
 
     // The retry's due time comes from no look, so the claim at it is not one at once after a look that returned zero.
@@ -110,7 +112,7 @@ public sealed class WaitStateTests
         DateTimeOffset retryAt = Now + TimeSpan.FromSeconds(10);
         WaitState spent = LookAt(Now, TimeSpan.Zero).Claimed(Now);
 
-        WaitState retried = spent.Retried(retryAt);
+        WaitState retried = spent.DueAgain(retryAt);
 
         Assert.True(spent.LookReturnedZero);
         Assert.False(retried.LookReturnedZero);

@@ -86,6 +86,7 @@ internal sealed class WorkAttempt : IDisposable
             WorkHandlerResultEnum.Completed => AttemptEndEnum.Completed,
             WorkHandlerResultEnum.GiveUp => AttemptEndEnum.GiveUp,
             WorkHandlerResultEnum.Retry or null => AttemptEndEnum.Retry,
+            WorkHandlerResultEnum.Defer => AttemptEndEnum.Defer,
             _ => throw new UnreachableException(),
         };
 
@@ -169,7 +170,7 @@ internal sealed class WorkAttempt : IDisposable
 
     private async Task<WorkAttemptEndedEventArgs> ReleaseAsync(Exception? failure)
     {
-        bool released = await _worker.Client.Store.ReleaseAsync(Claim, CancellationToken.None).ConfigureAwait(false);
+        bool released = await _worker.Client.Store.ReleaseAsync(Claim, TimeSpan.Zero, CancellationToken.None).ConfigureAwait(false);
 
         return Ended(released ? WorkAttemptOutcomeEnum.Released : WorkAttemptOutcomeEnum.Refused, reason: null, failure);
     }

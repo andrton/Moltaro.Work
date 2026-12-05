@@ -34,7 +34,8 @@ public sealed class WorkAttemptEndedEventArgs : EventArgs
 
     /// <summary>
     /// The reason that the worker wrote with a retry or a give-up, as the item keeps it, at most 4000 characters;
-    /// <see langword="null"/> for every other outcome.
+    /// <see langword="null"/> for every other outcome, <see cref="WorkAttemptOutcomeEnum.Deferred"/> included, because
+    /// a defer writes no reason.
     /// </summary>
     public string? Reason { get; }
 

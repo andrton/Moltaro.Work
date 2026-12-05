@@ -245,19 +245,24 @@ public interface IWorkStore
     Task<bool> GiveUpAsync(WorkClaim claim, string reason, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Releases a claimed item when its worker stops: it is waiting again at once, and the attempt is given back.
+    /// Releases a claimed item: it is waiting again, due <paramref name="delay"/> after the database's now, with the
+    /// attempts it had before the claim.
     /// </summary>
     /// <param name="claim">The claim of the item.</param>
+    /// <param name="delay">
+    /// How long after the database's now the item is due again. The worker passes zero when its stop ended the
+    /// attempt, and the handler's delay for a <see cref="WorkHandlerResult.Defer"/>; the core passes zero to 3650 days.
+    /// </param>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
     /// <returns>
     /// <see langword="true"/> when the item was released; <see langword="false"/> when the item is not held with the
     /// claim's fence, and nothing was written.
     /// </returns>
     /// <remarks>
-    /// The item is due at the database's now, with the attempts it had before the claim, because the stop, not the
-    /// item, ended the attempt. A mark to run again stays, as with a retry.
+    /// The attempt of the claim is given back, because the stop or the handler's defer, not a failure of the item,
+    /// ended it. A mark to run again and the reason stay, and the lease and the hold of the item's scope end.
     /// </remarks>
-    Task<bool> ReleaseAsync(WorkClaim claim, CancellationToken cancellationToken);
+    Task<bool> ReleaseAsync(WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken);
 
     /// <summary>
     /// Puts a dead item back: it is waiting at the database's now, with its attempts at zero.

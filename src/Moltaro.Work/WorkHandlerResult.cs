@@ -1,13 +1,14 @@
 namespace Moltaro.Work;
 
 /// <summary>
-/// What a handler reports about the attempt it ran: the item is completed, retried, or given up, with a reason.
+/// What a handler reports about the attempt it ran: the item is completed, retried, or given up, with a reason, or
+/// deferred.
 /// </summary>
 /// <remarks>
 /// <para>
-/// A handler returns <see cref="Completed"/>, <see cref="Retry"/> or <see cref="GiveUp"/>. An exception it throws is
-/// a failure, and so is a <see langword="null"/> result. <see cref="Kind"/> and <see cref="Reason"/> are there so that
-/// an application can test its own handlers.
+/// A handler returns <see cref="Completed"/>, <see cref="Retry"/>, <see cref="GiveUp"/> or <see cref="Defer"/>. An
+/// exception it throws is a failure, and so is a <see langword="null"/> result. <see cref="Kind"/>,
+/// <see cref="Reason"/> and <see cref="Delay"/> are there so that an application can test its own handlers.
 /// </para>
 /// <para>
 /// A reason is kept with the item, so that a dead item and the history of a run say why. It is not empty and contains
@@ -21,10 +22,11 @@ namespace Moltaro.Work;
 /// </remarks>
 public sealed class WorkHandlerResult
 {
-    private WorkHandlerResult(WorkHandlerResultEnum kind, string? reason)
+    private WorkHandlerResult(WorkHandlerResultEnum kind, string? reason, TimeSpan? delay = null)
     {
         Kind = kind;
         Reason = reason;
+        Delay = delay;
     }
 
     /// <summary>
@@ -34,15 +36,20 @@ public sealed class WorkHandlerResult
     public static WorkHandlerResult Completed { get; } = new(WorkHandlerResultEnum.Completed, reason: null);
 
     /// <summary>
-    /// Whether the handler completed the item, asks for a retry or gives the item up.
+    /// Whether the handler completed the item, asks for a retry, gives the item up or defers it.
     /// </summary>
     public WorkHandlerResultEnum Kind { get; }
 
     /// <summary>
-    /// The reason of a retry or a give-up, as the handler gave it; <see langword="null"/> for <see cref="Completed"/>
-    /// and for a <see cref="Retry"/> without a reason.
+    /// The reason of a retry or a give-up, as the handler gave it; <see langword="null"/> for <see cref="Completed"/>,
+    /// for a <see cref="Defer"/> and for a <see cref="Retry"/> without a reason.
     /// </summary>
     public string? Reason { get; }
+
+    /// <summary>
+    /// The delay of a <see cref="Defer"/>; <see langword="null"/> for the other results.
+    /// </summary>
+    public TimeSpan? Delay { get; }
 
     /// <summary>
     /// Asks for another attempt. As a failure does, the attempt counts: the item is due again after the queue's
@@ -83,5 +90,37 @@ public sealed class WorkHandlerResult
         WorkChecks.CheckReason(reason, nameof(reason));
 
         return new WorkHandlerResult(WorkHandlerResultEnum.GiveUp, reason);
+    }
+
+    /// <summary>
+    /// Puts the item back without counting the attempt: it is waiting again, due <paramref name="delay"/> after the
+    /// database's now, with the attempts it had before this claim.
+    /// </summary>
+    /// <param name="delay">
+    /// How long after the database's now the item is due again; zero makes it due at once.
+    /// </param>
+    /// <returns>A new result whose <see cref="Kind"/> is <see cref="WorkHandlerResultEnum.Defer"/>.</returns>
+    /// <remarks>
+    /// <para>
+    /// The item's reason and a mark to run again are unchanged, and the lease and the hold of the item's scope end
+    /// with the write. A defer is not a failure: no reason is stored, no backoff applies and there is no limit to how
+    /// often an item is deferred. It is written as a defer also at the queue's attempt limit and after the worker's
+    /// stop began. A holder whose lease was reclaimed cannot defer: the fence refuses the write, and the attempt
+    /// ends as <see cref="WorkAttemptOutcomeEnum.Refused"/>.
+    /// </para>
+    /// <para>
+    /// While the item waits, an enqueue of a coalescing item moves its due time earlier only while the item's
+    /// attempts are at zero, and the key of a log or run item stays active. A zero delay makes the item due at once,
+    /// so a handler that keeps deferring by zero has its item claimed again and again.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// <paramref name="delay"/> is negative or above 3650 days, the rule of an enqueue's delay.
+    /// </exception>
+    public static WorkHandlerResult Defer(TimeSpan delay)
+    {
+        WorkChecks.CheckDelay(delay, nameof(delay));
+
+        return new WorkHandlerResult(WorkHandlerResultEnum.Defer, reason: null, delay);
     }
 }
