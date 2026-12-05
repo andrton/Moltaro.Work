@@ -746,7 +746,7 @@ sprint.
 | S16 | The measurements and the explanations | Light | Done, in three review rounds |
 | S16A | The index of scoped queues, on all three providers, whose scoped claim met the owner's rule in S16 | Full | Done, in two review rounds, with a breaker |
 | S17 | Merged into S16 | — | — |
-| S18 | The release of 0.1.0 | Light | In progress: the technical writer reviews the documentation |
+| S18 | The release of 0.1.0 | Light | Brief completed |
 
 A sprint of Stages 2–5 starts only once its stage's contract is approved.
 
@@ -3069,36 +3069,19 @@ provider's `StaleStatisticsTests` alone (#29), both merged.
 
 ### S18 · The release of 0.1.0
 
-**Track:** light · **Branch:** `chore/release-0.1.0` · **Author:** Opus 5.5, `high` ·
-**Needs:** S16A.
+**Track:** light · **Branch:** `chore/release-0.1.0` · **Author:** Opus 5.5, `xhigh`, an agent with no other role in
+the epic, because the sprint touches about forty files, every default, range and log line of the guide has to match the
+code, and the release job first runs on the release tag · **Review:** an independent reviewer and the technical writer,
+both `xhigh`, in rounds as for code; no breaker · **Needs:** S16A.
 
-- **Goal.** Everything the owner needs to tag `v0.1.0`, as
-  [branches and releases](branches.md#releases) says.
-- **Acceptance.** `README.md` says what works, with the samples' use and the figures; what
-  the epic delivered moves into the product documentation, and this document is removed;
-  `<Version>` is `0.1.1-dev`; the packages carry `src/PackageReadme.md`, a short README of their own
-  without pictures, as the owner answered Q9 on 1 December 2026; the open questions are gone through
-  with the owner. The coordinator tags `v0.1.0` on the owner's word, as decision 5 below records.
-- **Hard point,** from the architect's review of Stage 3: code comments cite W- and Q-labels of
-  this document, which S18 removes.
-- **Hard points,** from the architect's review of Stage 4:
-  - the labels: 111 citations in 11 files of the libraries and 114 in tests and samples; S15R removes the three of
-    `docs/storage.md`. Each rule that stays gets a home first, best in S16 with E2, so that S18's sweep is mechanical and
-    a grep accepts it;
-  - `src/PackageReadme.md`: `Directory.Build.props` (`PackageReadmeFile`) and `Directory.Build.targets`, which packs
-    `../README.md`, both change. Nothing compiles the package README's code, and no sample builds a SQL Server or MySQL
-    store, so its snippet comes from a compiled sample.
-- **The technical writer,** by the owner's decision of 5 December 2026, which the same day made it a
-  role of the [development process](process.md#review); the role's text in `process.md` is a change
-  of this sprint. As a release sprint, S18 has it read the whole documentation twice:
-  1. **Before the brief is completed,** on `main` at `49d7bba`, including the repository's front page
-     and description and the package metadata. The coordinator weighs its findings: one that changes
-     no behavior and no guarantee becomes part of this brief's acceptance; one that needs the owner
-     goes to the owner.
-  2. **Beside the independent reviewer,** on the sprint's head, against this brief.
-
-  Then a planner completes this brief from the writer's findings and the hard points above, the author
-  carries it out, and the review repeats as [Review](process.md#review) says.
+- **Goal.** Everything the owner needs to tag `v0.1.0`, as [branches and releases](branches.md#releases) says: the
+  documentation that a team and a developer meet, the packages as nuget.org shows them, the release automated, and this
+  document removed, every rule it holds kept in a home of its own. Nothing the library does changes.
+- **The technical writer,** by the owner's decision of 5 December 2026, which the same day made it a role of the
+  [development process](process.md#review); the role's text in `process.md` is a change of this sprint. Its first pass
+  read the whole documentation on `main` at `49d7bba`, with the repository's front page and the package metadata. Its
+  report numbers 25 findings, cited below as F1 to F25; the coordinator hands it to the author, the reviewer and the
+  writer with this brief. Its second pass reads the sprint's head beside the independent reviewer, against this brief.
 - **The owner's decisions of 5 December 2026** on the findings of the writer's first pass, which needed
   the owner:
   1. **Configuration and operation** get a product document of their own, `docs/guide.md`: the options
@@ -3133,4 +3116,179 @@ provider's `StaleStatisticsTests` alone (#29), both merged.
   6. **The process stays public as it is.** `docs/work/README.md` opens by saying that it holds the
      maintainers' working documents and that nothing in it is needed to use the library; the link of
      `README.md` to `AGENTS.md` reads "Contributing: how the project is built and reviewed".
-- **Out of scope.** Any change of behavior.
+- **Where the parts of this document go.**
+
+  | Part | Home after S18 |
+  | --- | --- |
+  | Status, Standing permission, Requirements, Acceptance, Changes of the contract, Order, the Status table, Stage 1's rules for every public member, the briefs S1 to S16A | Nowhere: Git history and the pull requests keep them. What they decided is in the code and its XML documentation, which states Stage 1's rules on each member, in the schema scripts and in `docs/storage.md`. The checks of the Acceptance that still apply are this brief's |
+  | Goal; Scope, "Included" | `README.md`, "Status" |
+  | Scope, "Left out" | Concept §7 for the non-goals; the guide's limitations for the five left out because nothing needed them |
+  | The study | Nowhere: no code was adapted from a source, so `THIRD-PARTY-NOTICES.md` stays as it is |
+  | Open questions, PQ1 to PQ8; Where the concept is silent, W1 to W16 | The homes of the table of labels below |
+  | Rules and their tests | Concept §9 (F7): one row per rule of §3 with the test classes that hold it, those of `Moltaro.Work.Tests/Policy` where .NET decides and the conformance areas where SQL decides, and the review of the SQL for rule 12; no sprint and no label |
+  | Rules for every sprint | `process.md`, `branches.md`, `AGENTS.md` and the comment of `ConformanceDatabase` hold them; the table of samples goes to `README.md` (F19) |
+  | The figures and findings of S16 and S16A | `README.md`, "Performance", and `docs/storage.md` hold what a reader needs |
+
+- **The labels.** Comments cite this document's labels: 233 citations in 34 files, counted with the first grep below.
+  112 are in 11 files of the libraries, 97 of W and Q and 15 of PQ. 119 are in 21 files of the tests, the test support,
+  the samples and the measurement program: 98 of W and Q, 17 of PQ and 4 of sprints (`S9`, `S12`) in
+  `RetentionConformance`. 2 are `PQ5` in the comments of `ci.yml` and `publish.yml`. Every one is in a comment: no XML
+  documentation, SQL script or product document cites a label. Each rule cited already has a home:
+
+  | Label | Rule | Home |
+  | --- | --- | --- |
+  | W2 | Keys of logs and runs, `KeyActive` | Concept §3, "Shapes"; the table of operations of `docs/storage.md` |
+  | W3, PQ1, PQ8 | Coalescing: due time and backoff, the mark, revival, the scope of the first enqueue | Concept §3, "Shapes"; `WorkShapeEnum.Coalescing`; the table of operations |
+  | PQ2 | A log item is deleted after success | Concept §3, "Shapes" |
+  | PQ4 | No read API; an application reads the tables | `docs/storage.md`, "Reading the tables" |
+  | PQ5 | The connection strings of CI | `exceptions.md`, X1 |
+  | W6 | A wait's deadline from durations, on the client's clock | The constructor of `WorkClient`; `WorkNextDue` |
+  | W7, W16, Q2, Q10 | Waiting: lease ends, a locked due item, deletes, handing on, a held scope, the look under a backlog | The remarks of `WorkWorker.RunAsync`; `docs/storage.md`, "What waiting costs" and its paragraph on `GetNextDueAsync`; `WorkNextDue` |
+  | W8 | Requeue | `WorkClient.RequeueAsync`; the table of operations |
+  | W9, PQ7 | The stop, and a release that gives the attempt back | The remarks of `RunAsync`; `IWorkStore.ReleaseAsync`; the table of operations |
+  | W10 | Errors of an enqueue | `docs/storage.md`, "Errors"; `WorkTransaction.EnqueueAsync` |
+  | W11 | The signal's group and key | The remarks of `WorkQueue` |
+  | W12, Q5 | The worker's own failures, and which exception ends its run | `WorkWorker.Failed` and `RunAsync` |
+  | W13 | Handler outcomes and the reason kept | `IWorkHandler`; `docs/storage.md`, "Limits that the schema fixes" |
+  | Q4 | A cancellation that the driver reports as its own error | `docs/storage.md`, "Cancellation" and the sections of SQL Server and MySQL; the remarks of their stores |
+
+  W1, W4, W5, W14 and W15 are cited nowhere; `docs/storage.md`, `WorkTransaction.EnqueueAsync` and
+  `WorkWorkerOptions.Lanes` hold them. A home that turns out not to hold the rule a comment cites is reported to the
+  coordinator, not written by the author.
+  - **The sweep.** A citation goes. Where a comment without it no longer says which rule it follows, a head comment
+    that lists the rules its file holds or a sentence that reads only through the label ("as W6 requires"), it names
+    the home instead, in words such as "the remarks of `WorkWorker.RunAsync`". No rule is restated, and nothing else of
+    a comment changes. A comment names no sprint and no breaker's probe: "The breaker's S9 of S12" and its like go,
+    and what the case shows stays. The two workflows cite exception X1, as their other comment does.
+  - **Done** when both come back empty, from the repository's root; `docs/work` keeps its own entries and records:
+
+    ```bash
+    git grep -nE '\b(PQ|Q|W)[0-9]+[a-z]?\b|\bS[0-9]+[A-Z]?\b|Epic 1 plan' -- . ':!docs/work'
+    ```
+
+    ```bash
+    git grep -n 'epic-1-first-release'
+    ```
+- **Acceptance.** The owner's rule on `README.md` of 4 December 2026 holds for every text a reader meets: short
+  paragraphs or lists, no epic, stage, sprint or process.
+  - **The front page, `README.md`** (decisions 1, 3 and 6; F1, F3, F5, F6, F12, F14, F19, F21, F22, F23).
+    - It opens with what the library is and why, in plain words, and half a sentence on Moltaro.Signals, as F3 says.
+    - "Status", which `AGENTS.md` names, says: 0.1.0, the first release; versions stay 0.x until a first production
+      adopter, so the API may change (D14); what works, on .NET 10 and the three databases; and in one sentence how it
+      is tested, as F6 says. Nothing in it is untrue once the tag is pushed: nothing says that a release is planned or
+      that nothing is published.
+    - The install, with the `dotnet add package` lines F1 names, and the quick start come before the shapes. The quick
+      start's first registration snippet has its `using` lines, and it links the guide's checklist of its database.
+    - Waking is described as F12 says; a scope of the container is "a service scope", here and in sample 04 (F21).
+    - The shapes keep their diagrams, the table side by side and "Which one to choose"; their bullets move to the
+      explanation of the shapes (F22).
+    - "Samples": a table of each folder and what it shows, from this document's table of samples (F19).
+    - "Performance": headers in a reader's words, one value per cell, drains as items per second, and more workers
+      "not measured" (F14). The figures are the run of 5 December 2026, as they are or by arithmetic the text states.
+    - A short list of limitations, a line each, that links the guide's full list (decision 1, F5); one line that
+      links the comparison of concept §8 (decision 3).
+    - "Packages" says that a provider brings the core and what a process with and without a generic host adds (F1),
+      and links each package's page on nuget.org. "Deployment" and "Metrics" move to the guide.
+    - "Documentation" links the guide, each explanation in Markdown and as its page served by GitHub Pages, and
+      `AGENTS.md` in decision 6's words.
+  - **The guide, `docs/guide.md`** (decision 1; F4, F5, F8, F9, F13, F17), for a developer who adopted the library:
+    - the options of `WorkQueueOptions` and `WorkWorkerOptions` in two tables, each default and range as the code has
+      it, the handler's rules and the caveat of `WorkQueue` (F4);
+    - the log lines of `AddWorkWorker` as the remarks of `WorkServiceCollectionExtensions` give them, and what an
+      application without the hosting package does instead (F13);
+    - the metrics and deployment, moved from `README.md`, deployment with the sentence on identical replicas (F17);
+    - per database, a checklist "Before you start": version, setting, rights, how the schema is applied, how the store
+      is created over the driver's data source, and that a worker refuses a database whose check fails (F8, F9);
+    - the full list of limitations, a line each with a link to where it is explained: those F5 names and the five that
+      Scope left out because nothing needed them.
+  - **The concept, storage, the explanations and the index** (decisions 2 and 3; F7, F18, F22, F23, F24).
+    - The concept: its status line names no plan and no question, and §7 dates no decision (F24); §8 states how this
+      library differs from each tool, facts about it and no verdict on the others (F23); §9 gains the table of rules
+      and tests (F7). No guarantee and no decision changes.
+    - `docs/storage.md` loses "What exists" (F24).
+    - Each explanation, in both forms, has no status line of history and keeps which tests hold its steps (F24). A
+      Markdown explanation links its served page, `https://andrton.github.io/Moltaro.Work/explanations/<name>.html`. An
+      HTML explanation links another HTML explanation relatively and everything else on github.com, on `main`, its own
+      Markdown form included, because Pages serves Markdown as plain text. `docs/.nojekyll` exists (decision 2, F2).
+    - What `README.md` drops of the shapes is in `shapes.md` and `shapes.html` alike, and S16's rule of agreement holds:
+      the Markdown steps and "All steps as text" compare equal without their tags, and the diagrams do not change.
+    - `docs/README.md` opens with a reading order, the guide in it, and leaves to `AGENTS.md` the rules it states (F18).
+  - **The packages** (decisions 4 and 5; F10, F11; Q9).
+    - `src/PackageReadme.md` holds what F10 lists and nothing it excludes, but it names no version, because every later
+      version carries the same file and nuget.org shows the version. `Directory.Build.props` (`PackageReadmeFile`) and
+      `Directory.Build.targets` pack it in every package, and no package carries the repository's README.
+    - Every package has the tags `background-jobs`, `job-queue` and `work-queue`; a provider adds `postgresql`,
+      `sqlserver` or `mysql`. Each description is at most two plain sentences; the hosting package's says what F11
+      proposes.
+    - `<Version>` in `src/Directory.Build.props` is `0.1.1-dev`.
+    - **Code a reader meets stays compiled.** Every code block of `README.md`, `docs/guide.md` and
+      `src/PackageReadme.md` is a copy of compiled code, shortened by leaving lines out, a value at most replaced by a
+      name: of a sample, or, for the stores of SQL Server and MySQL, of each provider's test
+      `A_store_over_a_…_data_source_is_created_without_opening_a_connection`. The reviewer compares each block with its
+      source. "Samples and README code" of `AGENTS.md` names the guide and the package README too. Nothing is built
+      for it.
+  - **The release** (decision 5; F16). In `publish.yml`, a job of its own creates the GitHub Release of the tag, after
+    the job that pushes the packages and only when that job passed.
+    - `contents: write` is granted to that job alone, which has no `id-token`. The job that pushes keeps
+      `contents: read` and `id-token: write`.
+    - The Release is regular, neither a draft nor a pre-release, and verifies its tag, as Moltaro.OnecOutpost's
+      `publish.yml` does with `gh release create --verify-tag`.
+    - Its notes, written from the tag by one step: the version, a link to each of the five packages on nuget.org at
+      that version, and `README.md` and the guide at the tag; no list of pull requests.
+    - `branches.md`, "Releases", says that Publish then creates the Release, and its setup of Trusted Publishing agrees
+      with the policy that decision 5 records.
+    - **Checked before a tag exists:** the reviewer reads the workflow against these points, runs the commands of the
+      notes step locally with `GITHUB_REF_NAME=v0.1.0` and the other variables they read, and reads the notes printed.
+  - **Samples and XML documentation** (F19, F20). `Program.cs` loses its stale sentence on samples that stop, and sample
+    05 gains its line on coalescing and logs (F19). `WorkTransaction.EnqueueAsync` documents no provider that "does not
+    implement the enqueue yet", and its comment names no sprint (F20); no other XML documentation changes.
+  - **The working documents** (decision 6; F25).
+    - `docs/work/README.md` opens as decision 6 says, names no epic in progress and no project still to be created, and
+      links no epic document.
+    - `open-questions.md`: every answered entry that says where its rule lives names its home: that of the table of
+      labels, the XML documentation of `WorkClient` (Q6) and of `AddWorkWorker` (Q8), or `src/PackageReadme.md` (Q9).
+      A question keeps its words, without its link to this document.
+    - `AGENTS.md`: "Layout" names `docs/guide.md`; its sentence on the names that "the plan of the first epic" fixes
+      points to no document; its lists of the documents that a change of behavior and the end of a larger block of
+      work bring up to date name the guide, and so does step 7 of `process.md`.
+    - `exceptions.md` stays as it is: "PQ5 of the Epic 1 plan" in X1 records an approval, which Git history keeps.
+    - This document is removed.
+  - **The documents against the code.** The author compares `README.md`, the guide, the concept, `docs/storage.md` and
+    the explanations with what exists, as `AGENTS.md` asks at the end of a larger block of work. A disagreement with an
+    accepted decision is reported, not edited.
+  - **Checks.**
+    - From `src`, `dotnet build`, `dotnet test` on the three databases and `dotnet format --verify-no-changes` pass. The
+      samples run to the end.
+    - `dotnet pack -c Release` from `src` produces exactly the five packages, each with `src/PackageReadme.md` as its
+      readme and its tags and description in its nuspec.
+    - No entry point throws `NotSupportedException`, and no test is skipped.
+    - The two greps of the labels come back empty.
+    - Every relative link and anchor of `README.md`, `docs/*.md` and the Markdown explanations resolves; every link of
+      `src/PackageReadme.md` is absolute; every link to a served page names a file under `docs`.
+- **Order and commits.** Light track, so no commits of contract, tests and implementation. One commit per area, the
+  build green after each, in this order, because the package README links the headings of `README.md` and the sweep
+  looks each label up here:
+  1. the front page and the guide, with `docs/.nojekyll`, `docs/README.md`, `AGENTS.md`, `process.md` and the samples;
+  2. the concept, `docs/storage.md` and the explanations;
+  3. the packages;
+  4. the release: `publish.yml` and `branches.md`;
+  5. the labels, with F20;
+  6. the working documents and the removal of this document.
+
+  The fixes of each review round follow, a commit each.
+- **At the close and after the merge,** the coordinator reports to the owner that no question is open. After the merge
+  it does what decisions 2, 4 and 5 give it, the tag on the owner's word, and then checks that both jobs of the tag's
+  Publish run passed, that the Release has its notes, that the five packages show this README on nuget.org, and that the
+  served pages open with their links. A failed job goes to the owner, and a tag never moves.
+- **To read.** `AGENTS.md`; [Review](process.md#review) and [Releases](branches.md#releases); `README.md`, the concept,
+  `docs/storage.md` and the explanations as they stand; the writer's report; this document as a whole, for the sweep and
+  the table of samples; the [open questions](open-questions.md); the remarks of `WorkQueueOptions`, `WorkWorkerOptions`,
+  `WorkMetrics` and `WorkServiceCollectionExtensions`, for the guide; the step of Moltaro.OnecOutpost's `publish.yml`
+  that creates its Release.
+- **Out of scope.**
+  - Any change of behavior, of the public API or of a guarantee.
+  - New measurements: the figures stay those of 5 December 2026.
+  - SQL Server's enqueue without its table variable, planned after the first release (the owner, 4 December 2026).
+  - A CI badge, a package icon and release notes inside the packages, which F6 and F11 leave to the owner and no
+    decision takes.
+  - The settings of the repository, which are the coordinator's after the merge.
