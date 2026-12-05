@@ -199,6 +199,29 @@ public abstract class ScopesConformance
         Assert.False(claimed.MoreClaimable);
     }
 
+    // The free scope's six items are due before the item of the other scope, and the batch holds two: the claim takes
+    // the first of the six, and the five behind it are left out before the claim counts, so they neither fill it nor
+    // count as more claimable.
+    [Fact]
+    public async Task A_free_scope_keeps_no_item_of_another_scope_from_being_claimed_even_when_more_of_its_items_than_a_batch_holds_are_due_earlier()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
+        IWorkStore store = _database.CreateStore();
+
+        for (int invoice = 1; invoice <= 6; invoice++)
+        {
+            await _database.EnqueueCommittedAsync(store, queue, $"invoice-{invoice}", "customer-7", cancellationToken);
+        }
+
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-other", "customer-8", cancellationToken);
+
+        WorkClaimResult claimed = await store.ClaimAsync(queue, 2, ConformanceDatabase.Lease, cancellationToken);
+
+        Assert.Equal(["invoice-1", "invoice-other"], claimed.Claims.Select(claim => claim.Item.Key).Order());
+        Assert.False(claimed.MoreClaimable);
+    }
+
     // Three items without a scope are held at once, beside one item of a scope.
     [Fact]
     public async Task Items_without_a_scope_are_not_serialized()

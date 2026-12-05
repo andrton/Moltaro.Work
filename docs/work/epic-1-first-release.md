@@ -352,6 +352,15 @@ here for the owner, with the sprint and the reason.
   Their parameters and the provider contract of `docs/storage.md` say so. SQL Server's heartbeat relies on it: one
   `VALUES` takes at most 1,000 rows, and its batch then sends 2,002 of SQL Server's 2,100 parameters. The owner decided
   it on 1 December 2026, after the architect's review of Stage 4. S15A makes it.
+- **S16A, the index of scoped queues.** The three version-1 scripts gain the index `moltaro_work_item_scoped`: on
+  PostgreSQL on `(queue, scope, due_at, id)` where `state < 2 AND scope IS NOT NULL`, on SQL Server on the same columns
+  where `state = 1 AND scope IS NOT NULL`, on MySQL on `(queue, state, scope, due_at, id)`, which holds every row there.
+  PostgreSQL's predicate is the coordinator's decision of 5 December 2026, after review round 1, as S16A's brief says. It serves one operation, the scoped claim's check that no
+  earlier due item of an item's scope waits, so that the scoped claim and the next claimable time walk the waiting items
+  in due order instead of reading every due item of the queue. Each script's comment and `docs/storage.md` say so. The
+  owner's rule of 1 December 2026 adds it on every provider, because one scoped claim of 20 took more than 100 ms on each
+  in the coordinator's run of S16. Version 1 is changed in place while the schema is a draft; a database created from
+  version 1 before S16A lacks the index, and its claims stay correct and can be slow. S16A makes it.
 
 ## Open questions
 
@@ -735,7 +744,7 @@ sprint.
 | S15R | The architect's list after Stage 4 | Refactoring | Done, in one review round |
 | S15A | MySQL's joins to the tables of scopes and keys, its schema script run as it is, and a probe of PostgreSQL's cancellations | Full | Done, in two review rounds, with a breaker |
 | S16 | The measurements and the explanations | Light | Done, in three review rounds |
-| S16A | The index of scoped queues, on all three providers, whose scoped claim met the owner's rule in S16 | Full | Not started |
+| S16A | The index of scoped queues, on all three providers, whose scoped claim met the owner's rule in S16 | Full | Done, in two review rounds, with a breaker |
 | S17 | Merged into S16 | — | — |
 | S18 | The release of 0.1.0 | Light | Not started |
 
@@ -2529,7 +2538,8 @@ leases and fencing, and a failed probe changes the cancellation of every operati
 
 ## Stage 5: measured, explained, released
 
-The planner completes these briefs from what the epic taught; they have no public contract.
+The planner completes these briefs from what the epic taught; they have no public contract but S16A's index, which the
+owner's rule of 1 December 2026 adds to the three schemas.
 
 ### S16 · The measurements and the explanations
 
@@ -2684,7 +2694,7 @@ no other role in the epic · **Needs:** S15A, and the light-track change that re
     - The rule is met by the scoped claim on all three providers, so S16A adds the index on each, and no drain ran.
   - **Where the rule adds the index,** the work goes into S16A, a sprint on the full track with a breaker after S16:
     - the index in the three version-1 scripts;
-    - a scoped claim and a look that seek each scope;
+    - a scoped claim and a look that no longer read every due item of the queue, as S16A's brief says;
     - the drain measured again;
     - two cases of `RetriesConformance` that load breaks, fixed in its commit of the tests (the owner, 4 December
       2026). Both are older than S16, and neither disproves a guarantee:
@@ -2788,10 +2798,279 @@ no other role in the epic · **Needs:** S15A, and the light-track change that re
   - A change of SQL Server's table variables, which the owner planned after the first release (4 December 2026).
   - Any change of behavior.
 
+### S16A · The index of scoped queues
+
+**Track:** full · **Branch:** `epic-1/sprint-16a-scoped-index` · **Implementer:** Opus 5.5, `xhigh`, because it
+rewrites the scoped claim and the next claimable time of every store, in the zone of claiming, leases and fencing and
+in the providers' SQL · **Breaker:** Opus 5.5, `xhigh` · **Needs:** S16, and the light-track change that runs each
+provider's `StaleStatisticsTests` alone (#29), both merged.
+
+- **Goal.** The owner's rule of 1 December 2026 adds the index of scoped queues on all three providers, because one
+  scoped claim of 20 took more than 100 ms on each in the coordinator's run of S16. S16A adds the index to the three
+  version-1 scripts, and rewrites the scoped claim and the next claimable time of each store so that neither reads every
+  due item of its queue. Every guarantee of scopes and every exact count stays as it is.
+  - **The target.** On each provider one scoped claim of 20 over the owner's backlog takes at most 100 ms, and the
+    scoped drain at most twice the unscoped one: the rule's own thresholds (the owner, 5 December 2026, on question 2
+    of the planner). The coordinator measures both on a quiet machine and records them in `README.md`.
+  - **The retries cases.** The sprint also fixes the two cases of `RetriesConformance` that load breaks, as S16's brief
+    recorded them.
+- **Where it starts.** S16's figures, from the coordinator's run of 4 December 2026 on a machine that ran nothing else:
+
+  | Figure | PostgreSQL | SQL Server | MySQL |
+  | --- | --- | --- | --- |
+  | One scoped claim of 20 over 100,000 due items in 1,000 scopes, the median of 10 | 1,109.6 ms | 297.4 ms | 508.2 ms |
+  | A look over 100,000 waiting items without a scope, the mean of 10 | 23.3 ms | 14.4 ms | 18.1 ms |
+
+  - **The claim today.** It sorts every due item of the queue that has a scope, together with the scope rows, to find
+    the first item of each free scope: `DISTINCT ON` on PostgreSQL, `ROW_NUMBER() OVER (PARTITION BY scope …)` on SQL
+    Server and MySQL. Then it locks those in due order until it has its count and one more. Its cost grows with the
+    queue's due items.
+  - **The look today.** Its scoped part sorts every waiting item in the same way. Its count of the waiting items and the
+    age of the oldest due one, which the gauges report (S12), read the waiting index too, and S16A leaves them as they
+    are: the look of the table above is mostly that count, and stays linear.
+- **What the planner found** (4 December 2026). By hand, on the owner's machine while it ran other work: PostgreSQL
+  15.20 and MySQL 8.4.13 in their shared containers, SQL Server 2019 in a container of its own. Each queue had 100,000
+  waiting items, all due, with fresh statistics, in one of four shapes:
+  - **A**, the owner's: 1,000 scopes of 100 items, interleaved in due order as the program writes them;
+  - **B**: 100,000 scopes of one item;
+  - **C**: one scope of 99,000 items due first, then 1,000 scopes of one item;
+  - **D**: 1,000 scopes of 100 items, the items of each scope due in one block.
+
+  One claim of one item, in ms; a claim of 20 took about the same where no second figure is given:
+
+  | Form | Database | A | B | C | D |
+  | --- | --- | --- | --- | --- | --- |
+  | Today's | PostgreSQL | 61–66 | 110 | 75 | 57–63 |
+  | Today's | SQL Server | 145–160 | 210–228 | 132–154 | 141–149 |
+  | Today's | MySQL | 387–391 | 666–728 | 417–429 | 519 |
+  | Skip scan | PostgreSQL | 15–18 | 530–590 | 16–17 | 16–21 |
+  | Walk | PostgreSQL | 0.9 | 0.6–0.9 | 733–788 | 1.0; 18 for 20 |
+  | Walk | SQL Server | 4 | 4 | 380–406; 470–551 for 20 | 4–8 |
+  | Walk | MySQL | 3.6–4.9 | 4.4–5.1 | 513–563 | 3.6–14 |
+
+  - **The skip scan** is the architect's seek per scope: a recursive statement that descends the new index once per
+    scope to the first due item of each. It reads one entry per scope, so its cost grows with the queue's scopes instead
+    of its items: below today's on A, C and D, five times today's on B.
+  - **The walk** reads the waiting index in due order and stops at its count and one more, as the claim of a queue
+    without scopes does. It passes over an item whose scope has a row, and over one that an earlier due item of its
+    scope precedes; the new index answers that second check with one seek. Its cost grows with the items it passes
+    over: few on A, B and D, and on C every item of the large scope, in the claim that takes that scope's first item.
+  - **C with its large scope held,** as during a drain once that scope's first item is claimed: the walk passes the
+    99,000 items with one seek of the scope row each. It took 25–37 ms on PostgreSQL, 255–390 ms on SQL Server and
+    172–184 ms on MySQL, against today's 70–72, 145–149 and 310–320 ms.
+  - **The look as a walk.** Its scoped part reads the waiting index in due order and stops at the first item whose
+    scope has no row; it needs no new index. On A it took 0.05–0.3 ms on PostgreSQL, under 1 ms on SQL Server and
+    0.4–5 ms on MySQL, against today's 36–49, 12–34 and 114–213 ms; with C's large scope held, 20, 194 and 203 ms, where
+    today's took 134 ms on PostgreSQL. A skip scan of the look took 21–81 ms on MySQL. The count of the waiting items
+    took 7–12 ms on PostgreSQL and 8–11 ms on MySQL, whatever the form.
+  - **The plans.**
+    - PostgreSQL locks after the filters by the statement's structure: the lateral's `FOR UPDATE SKIP LOCKED` sits
+      above the filtered walk of the waiting index, and the row comparison with an earlier item is an index condition
+      of the new index.
+    - SQL Server placed the locking `CROSS APPLY` below the filters in the plain form, so it would lock items that it
+      then leaves out. A `TOP` on the walk's derived table keeps the filters under the lock, as `SET SHOWPLAN_TEXT`
+      showed.
+    - MySQL evaluated the locking `EXISTS … FOR UPDATE SKIP LOCKED` last, after the two `NOT EXISTS` with
+      `NO_SEMIJOIN`, and locked exactly the count and one more: two rows of `performance_schema.data_locks` for a claim
+      of one.
+    - A check of the first item written as `due.id = (SELECT … ORDER BY due_at, id LIMIT 1)` planned a sort per row on
+      MySQL and ran more than 60 s on C. The `NOT EXISTS` of an earlier item, with `earlier.due_at <= due.due_at AND
+      (earlier.due_at < due.due_at OR earlier.id < due.id)`, seeks; PostgreSQL's row comparison
+      `(earlier.due_at, earlier.id) < (due.due_at, due.id)` does the same.
+  - **PostgreSQL's 1,109.6 ms** was not reproduced. Today's claim took 60–130 ms by hand on the same backlog, with fresh
+    statistics, with stale ones and after the program's 20 concurrent writers; S16's author had measured 132.3 ms, and
+    162.1 ms in an earlier run. With JIT forced, today's claim took 660–760 ms and the walk 443 ms. The estimated cost
+    over 100,000 items was 28,352 for today's claim and 66,715 for the walk; both grow with the backlog, and above
+    `jit_above_cost`, 100,000 by default, PostgreSQL compiles the statement. JIT is the candidate cause, not a proven
+    one.
+  - **An artifact of the planner's harness,** not of the stores: a MySQL user variable compared with the `ascii_bin`
+    column `queue` read no index, so the planner's runs used literals, as MySqlConnector sends the store's parameters.
+- **The form: a walk in due order** (the owner, 5 December 2026, on question 1 of the planner).
+  - **Why.** On the owner's shape the walk costs a few milliseconds on every provider, and it reads as the claim of a
+    queue without scopes does, with two checks more. Its bad case, C, is many items of one scope due before the others,
+    a burst of one scope. The skip scan's bad case, B, is many scopes of few items, the usual shape of a scope per
+    customer.
+  - **The limitation,** stated in `docs/storage.md` and nowhere built around: a scoped claim reads the waiting items in
+    due order until it has its count and one more, so it reads each due item it passes over, of a held scope or behind
+    an earlier due item of its scope. Where many items of one scope fall due before those of other scopes, a claim
+    reads each of them, as C shows.
+- **The index,** in the contract commit, listed under [Changes of the contract](#changes-of-the-contract) with the
+  owner's rule of 1 December 2026.
+  - PostgreSQL and SQL Server: `CREATE INDEX moltaro_work_item_scoped ON moltaro_work_item (queue, scope, due_at, id)
+    WHERE state = 1 AND scope IS NOT NULL;`; on PostgreSQL `state < 2` instead, after review round 1.
+  - MySQL: `INDEX moltaro_work_item_scoped (queue, state, scope, due_at, id)` in the item table, beginning with `queue`
+    and `state` as its other indexes do. Without a partial index it holds every row, so every enqueue and every change
+    of an item's state updates it.
+  - **One operation.** It serves the claim's check that no earlier due item of the item's scope waits. Each script's
+    comment and the sentence of `docs/storage.md` "Its indexes serve one operation each" say so; the MySQL section's
+    paragraph on its indexes names it.
+  - **Version 1, changed in place.** The schema is a draft until the first release, as the process's "Until the first
+    release the public contract is a draft" says, and S3, S4B, S14 and S15 changed version 1 in the same way. A version
+    2 would need the upgrade from version 1 that `docs/storage.md` plans "with the later version": a script and code for
+    databases that no adopter has. A database created from version 1 before S16A lacks the index; its claims stay
+    correct and can be slow. Nothing is built for it.
+- **The claims,** in the implementation commit. Each keeps one command or one batch, the part of the held items whose
+  lease ended, the scope rows inserted in the order of the scope, and what a claim takes and returns.
+  - **PostgreSQL.** The CTEs `head` and `due` give way to the walk inside `waiting`; `lease_ended`, `candidate`,
+    `taken`, `held_scope` and `claimed` stay.
+  - **SQL Server.** `@due` and its `ROW_NUMBER` go. The walk is a derived table under a `TOP`, with the `CROSS APPLY …
+    WITH (UPDLOCK, READPAST, FORCESEEK)` over it under `TOP (@count + 1 - @ended)`; the loop that inserts the scope rows
+    with `IGNORE_DUP_KEY` stays.
+  - **MySQL.** `ChooseScopedSql` and `LockChosenSql` become one `INSERT … SELECT` into `moltaro_work_step` that walks
+    and locks, the locking `EXISTS` last, and whose rows carry the scope; `HoldScopesSql` and `ScopedTaken` stay.
+  - **The look.** Each store's scoped part becomes the walk of the look above. What a queue declared without scopes
+    counts, the count of the waiting items and the age of the oldest due one do not change.
+  - **JIT.** Over 1,000,000 waiting items in each of the shapes A to D, PostgreSQL compiles neither the scoped claim nor
+    the look with JIT. The means is the author's, within the operation's one command, and the pull request shows it
+    with the plans. Before the implementation commit the author confirms or rules out JIT as the cause of the 1,109.6
+    ms with a control, and reports it.
+  - **Comments.** Each statement's comment says what it reads, why its lock comes after its filters, and the
+    limitation. The comments that say a claim or a look "grows linearly" with the queue's items change with them.
+- **The program,** in the implementation commit.
+  - **What it measures.** As S16's: the median of ten scoped claims of 20 over the scoped backlog, and the two drains
+    where that claim takes 100 ms or less. Each drain takes 20,000 items of its backlog of 100,000, the scoped one
+    stopping at twice the unscoped one (the owner, 5 December 2026, on question 3 of the planner).
+  - **Its outcome.** The rule's line says one of: "kept: a scoped claim within 100 ms and the scoped drain within twice
+    the unscoped one"; "missed by the scoped claim", and the drains are not run; "missed by the scoped drain".
+  - **Its bound.** S16's author measured MySQL's unscoped drain at about 6 items per second on the loaded machine: about
+    an hour for 20,000 items, and more than four hours for 100,000, beyond the program's bound of two hours. The author
+    runs each provider's drains once before the implementation commit. Where one cannot end within the bound, the
+    author finds the cause by the process's rule on a measured fall and reports it before the coordinator's run.
+- **Commits.**
+  1. **Contract.** The index in the three scripts with their comments; in `docs/storage.md`, the sentence of the indexes
+     and MySQL's paragraph on them; the entry under Changes of the contract. No statement of a store changes, and every
+     test passes.
+  2. **Tests.** The two cases of `RetriesConformance` fixed, as S16's brief recorded:
+     - `A_handler_that_ignores_its_token_after_the_attempt_timeout_loses_the_item_to_the_next_claim` hangs when a
+       statement fails before its `try`, because then nothing ends the handler, and the worker's dispose waits for it.
+       Its `try` starts right after the worker starts; no assertion changes.
+     - `An_item_that_keeps_failing_is_retried_after_a_doubling_backoff_and_is_dead_after_its_attempt_limit_with_its_text`
+       fails when more than a second passes between the retry's write and the next look, because the database's clock
+       runs on while the test's clock stands. Its two margins grow from 1 s to 5 s: a delay that did not double still
+       fails, and `AttemptPolicyTests` holds the exact doubling.
+
+     One new shared case, in `ScopesConformance`, beside the case of a held scope it mirrors:
+     `A_free_scope_keeps_no_item_of_another_scope_from_being_claimed_even_when_more_of_its_items_than_a_batch_holds_are_due_earlier`.
+     Six items of one scope are due, then one of another; a claim of 2 takes the first of the six and the other scope's
+     item, and reports no more claimable. A walk that counts the later items of a scope it took, or that gives up after
+     a number of reads, fails it. It passes at S16's head, so nothing is skipped.
+  3. **Implementation.** The three stores and their comments; the paragraph of `docs/storage.md` on a scoped claim; the
+     program.
+- **What must not change,** and what shows it. No assertion changes but those of the two recorded cases.
+
+  | Guarantee | Shown by |
+  | --- | --- |
+  | At most one item of a scope is held (rule 10) | `No_item_is_claimed_while_another_item_of_its_scope_is_held`, `Concurrent_claimers_never_hold_two_items_of_one_scope_at_once`, `Claimers_that_claim_and_complete_at_once_over_many_scopes_never_hold_two_items_of_one_scope_and_never_deadlock`, `A_batch_takes_at_most_one_item_per_scope_and_items_of_several_scopes_together`, `When_a_held_items_lease_ends_that_item_and_no_other_of_its_scope_is_claimed` |
+  | A due item that a transaction locks holds back its scope (W7) | `A_due_item_locked_by_an_open_transaction_holds_back_its_scope_and_costs_no_statement_until_that_transaction_ends`; each provider's `A_scoped_claim_after_a_burst_that_the_statistics_predate_ends_within_a_second`, whose claim now passes all 5,000 items |
+  | Of two claims that race for a free scope, the second leaves its item out without a unique violation, and keeps no item beyond its count and one more locked | `A_claim_whose_scope_row_another_transaction_inserts_first_waits_for_it_and_leaves_its_item_out_only_if_it_committed`, `A_claim_of_one_that_loses_the_race_for_its_scope_takes_nothing_and_reports_no_more_claimable`, `A_scoped_claim_that_waits_for_a_scope_row_keeps_no_item_beyond_its_count_and_one_more_locked`, and SQL Server's and MySQL's `A_large_scoped_claim_that_waits_for_a_scope_row_keeps_no_item_beyond_its_count_and_one_more_locked` |
+  | More claimable, exactly | `A_claim_that_leaves_only_items_of_a_held_scope_or_of_a_scope_it_took_reports_no_more_claimable`, `A_claim_that_leaves_an_item_of_a_free_scope_reports_more_claimable`, `A_held_scope_keeps_no_item_of_another_scope_from_being_claimed_even_when_more_of_its_items_than_a_batch_holds_are_due_earlier`, `An_item_waiting_for_a_retry_lets_the_next_item_of_its_scope_be_claimed_first`, `Items_without_a_scope_are_not_serialized`, the new case |
+  | The next claimable time | `The_next_claimable_time_leaves_out_a_waiting_item_whose_scope_is_held`, `The_next_claimable_time_of_a_queue_declared_without_scopes_counts_a_waiting_item_that_carries_a_scope`, `An_item_of_another_scope_that_falls_due_while_a_held_scopes_item_waits_starts_at_its_due_time`; each provider's `A_look_at_a_scoped_queue_behind_many_held_scopes_that_the_statistics_predate_ends_within_a_second` |
+  | The exact counts: one statement for the scoped claim of a batch and for each write that ends a hold, none for an item behind a held scope | `A_scoped_claim_of_a_batch_costs_one_statement_and_each_write_that_ends_a_hold_one`, `An_item_waiting_behind_a_held_scope_costs_no_statement`, `After_a_completion_the_next_item_of_the_scope_starts_without_waiting_for_an_idle_bound`, `A_completion_during_a_stop_hands_the_next_item_of_its_scope_on_to_another_worker`, the cases of W16 |
+  | The database's clock decides (rule 12) | The review of the SQL: every due time is compared with the database's now, as today: `statement_timestamp()`, the batch's `@now` and `UTC_TIMESTAMP(6)` |
+
+- **Acceptance.**
+  - From `src`, `dotnet build`, `dotnet test` on the three databases and `dotnet format --verify-no-changes` pass. The
+    samples run.
+  - Every conformance case passes on PostgreSQL, SQL Server and MySQL in CI, with its exact counts, and so do the cases
+    of each provider's project, `StaleStatisticsTests` among them.
+  - **The plans.** The pull request shows, per provider, the plans of the scoped claim and of the look on A, with the
+    lock above the filters, and the hand timings of both on A to D before and after, as the planner's table gives
+    them; for PostgreSQL also the plans over 1,000,000 items, without JIT.
+  - **The figures.** The coordinator runs the program on a machine that runs nothing else. On each provider the scoped
+    claim's median is at most 100 ms and the scoped drain at most twice the unscoped one (the owner, 5 December 2026,
+    on questions 2 and 3).
+  - **A miss** follows the process's rule on a measured fall: the cause, with a control or a profile; the comparison
+    with established systems; the alternatives, among them the skip scan on that provider, each kept only with a
+    number. The owner is asked only when nothing helped and the target is missed.
+  - **`README.md`.** The coordinator records "Performance" from that one run: the column of the scoped claim, every
+    other figure of the table, because the index changes the enqueue rates and the table names one run, and the line
+    of the machine. The words on a scoped claim say what it reads, instead of "an index that keeps it small is
+    planned". The owner's rule on `README.md` of 4 December 2026 holds.
+  - **`docs/storage.md`.** Its paragraph on a scoped claim no longer says that the claim and the look read every due
+    item. It states the limitation, says that the look's count still grows with the waiting items, and names what the
+    program measures.
+  - **The explanations.** The planner found that E1 and E2 say nothing of what a scoped claim reads, so neither changes;
+    a sentence that S16A makes untrue changes in both forms.
+- **Breaker's targets, in order.**
+  1. **At most one holder per scope.** Concurrent claimers of 1, 20 and hundreds over many scopes, with items without a
+     scope, completions, retries, releases, leases that end and reclaims, marks and revivals: never two items of a scope
+     held, never a deadlock, never a unique violation.
+  2. **The first item.** A head that a caller's transaction locks, at READ COMMITTED and at REPEATABLE READ, holds back
+     its scope; a head that a concurrent claim takes leaves its scope's next item out of the other claim; items of one
+     scope with the same due time go in the order of `id`; an item waiting for a retry lets the next one go first.
+  3. **What a claim locks.** Only the items it takes and one more, never an item of a held scope or a later item of a
+     free one, at counts of 1, 20 and hundreds, after stale statistics and, on SQL Server, under a plan cached for a
+     small queue; seen in `pg_locks`, `sys.dm_tran_locks` and `performance_schema.data_locks`.
+  4. **More claimable and the next claimable time,** exactly: behind held scopes, locked heads and items without a
+     scope, in a queue declared without scopes, and with W7 in the look.
+  5. **The fence.** A write with a reclaimed fence leaves the scope row of the current holder, and a write that ends a
+     hold hands the scope to its next item.
+  6. **One command per operation and the database's clock,** in every changed statement.
+- **To read.** S16's brief, "The index of scoped queues"; the briefs of S11 on scopes, of S14 on the scoped claim's lock
+  in order and of S15 on MySQL's claim; `docs/storage.md`, "The provider contract" and the section of each database;
+  each provider's `StaleStatisticsTests`; `Moltaro.Work.Measurements/ProviderMeasurement.cs`.
+- **Out of scope.**
+  - A head of each scope kept by the writes.
+  - Any other change of the schema. One that a number shows the walk needs, such as the scope in the waiting index, is
+    the coordinator's to take, listed as this index is.
+  - The claim and the look of a queue without scopes.
+  - SQL Server's table variables other than `@due`, which the walk makes needless; the owner planned them after the
+    first release (4 December 2026).
+  - Tests gated on times.
+  - Any change of the core.
+- **After review round 1,** the coordinator's decisions of 5 December 2026. The breaker found no failure. The
+  reviewer found that the check of an earlier item of the scope does not seek on two providers.
+  - **PostgreSQL's scoped index is partial on `state < 2 AND scope IS NOT NULL`,** and the claim's check reads
+    `earlier.state < 2`.
+    - **Why.** With statistics taken while the queue was small, PostgreSQL served the check from the waiting index,
+      whose predicate `state = 1` the check implied, and so read every waiting entry of the queue before each item. A
+      claim of 10 over a burst of 5,000 items in 20 scopes, each scope's items due in one block, took 2.1 s, against
+      18.5 ms for S16's claim; a claim of 300 over 100,000 items in blocks took 96.7 s. The committed case did not show
+      it, because its interleaved items meet an earlier item of their scope within about 20 entries.
+    - **The form.** A predicate that the check implies and the waiting index's does not leaves the scoped index as the
+      only one for the check: the same claim took 57 ms. `CHECK (state BETWEEN 1 AND 4)` makes `state < 2` mean
+      waiting. SQL Server keeps `state = 1`, because its check forces the scoped index.
+    - **The case.** Each provider's `StaleStatisticsTests` gains a scoped claim of 20 after a burst that the statistics
+      predate, of 5,000 items in 20 scopes whose items are due in blocks, bounded as the other cases are.
+  - **MySQL's check compares an item with the first waiting item of its scope:** `due.id = (SELECT first.id … FORCE
+    INDEX (moltaro_work_item_scoped) … ORDER BY first.queue, first.state, first.scope, first.due_at, first.id LIMIT 1)`.
+    - **Why.** The `NOT EXISTS` of an earlier item is a lookup on `(queue, state, scope)` with `due_at` and `id` as a
+      filter. So for the first item of a scope, which the claim takes, it read every waiting entry of the scope, due or
+      not: 99,004 entries and 65–106 ms for a claim of 1 where one due item led 98,999 later items of its scope, and
+      2,160 entries for a claim of 20 on A. The stated limitation does not cover this, because no due item is passed
+      over.
+    - **The form.** Ordered by the whole prefix of the forced index, the subquery reads one entry and does not sort: 1
+      entry and 2.4 ms on that backlog, and 20 entries for a claim of 20 on A, with the claim still locking its count
+      and one more. The planner's finding that `due.id = (SELECT … ORDER BY due_at, id LIMIT 1)` sorts per row holds
+      for that order only.
+  - **The sentences.** With both forms, the check is one seek on every provider, as the scripts' comments and
+    `docs/storage.md` say. MySQL's comment on the form with `LIMIT` changes with it, and PostgreSQL's comment says
+    that a row which another transaction changed after the claim's snapshot stays locked once the recheck refuses it.
+  - **Left as it is.** The look's estimated cost passes PostgreSQL's `jit_above_cost` at about 1,400,000 waiting items,
+    beyond the bound of the brief. Nothing is built for it.
+- **The outcome** (5 December 2026).
+  - **Review round 2** found nothing that blocks. Its two P4s are fixed:
+    - the block case of each provider's `StaleStatisticsTests` has 10,000 items, so that the old form fails it by a wide
+      margin; MySQL's has 5,000, because its forced index rules out that plan;
+    - the held-scopes case bounds a claim as well as a look.
+  - **The breaker** found no failure. Rerun at the fixes, its lock probe on SQL Server now and then saw an `OBJECT X`
+    lock of subtype `UPDSTATS` on the item table: SQL Server's own statistics update inside the claim. It covers no
+    row, blocks no claim, enqueue or look, and occurs as well before this sprint, so nothing changes.
+  - **The coordinator's run** on a machine that ran nothing else: PostgreSQL, SQL Server and MySQL each keep the rule's
+    thresholds.
+
+    | Figure | PostgreSQL | SQL Server | MySQL |
+    | --- | --- | --- | --- |
+    | One scoped claim of 20, the median of 10 | 4.3 ms | 10.7 ms | 10.7 ms |
+    | The drain of 20,000 items without a scope | 81.5 s | 170.5 s | 227.4 s |
+    | The drain of 20,000 scoped items | 103.8 s | 193.7 s | 234.4 s |
+
+    `README.md` records every figure of that run in "Performance".
+
 ### S18 · The release of 0.1.0
 
 **Track:** light · **Branch:** `chore/release-0.1.0` · **Author:** Opus 5.5, `high` ·
-**Needs:** S16.
+**Needs:** S16A.
 
 - **Goal.** Everything the owner needs to tag `v0.1.0`, as
   [branches and releases](branches.md#releases) says.

@@ -43,13 +43,15 @@ internal sealed class ProviderMeasurement
 
     private static readonly TimeSpan ClaimLease = TimeSpan.FromSeconds(30);
 
-    // The lanes of the worker of each drain.
+    // Each drain: one worker of 20 lanes, which takes 20,000 items of its backlog (the owner, 5 December 2026).
     private const int DrainLanes = 20;
+
+    private const int DrainItems = 20_000;
 
     // The longest that one wait of the program takes, so that a measurement that goes wrong ends with a TimeoutException
     // instead of holding the run. A drain of the unscoped backlog needs the most: its worker claims for each lane that
-    // an attempt freed, one transaction of the store's own per claim, so the drain takes as long as 100,000 such commits
-    // of the database, which a slow disk can make tens of minutes.
+    // an attempt freed, one transaction of the store's own per claim, so the drain takes as long as 20,000 such commits
+    // of the database, which a slow disk can make an hour.
     private static readonly TimeSpan Bound = TimeSpan.FromHours(2);
 
     private readonly MeasuredDatabase _database;
@@ -124,24 +126,23 @@ internal sealed class ProviderMeasurement
             $"One scoped claim of {ClaimBatch} over that backlog, the median of {Claims}",
             $"{Milliseconds(claim)}, largest {Milliseconds(claims.Max())}");
 
-        // The owner's rule of 1 December 2026: the index is added where one scoped claim of a batch takes more than
-        // 100 ms, or where the scoped drain takes more than twice as long as the unscoped one. A claim that meets the
-        // rule settles it, so the drains, which can take hours, are not run (the owner, 4 December 2026).
+        // The thresholds of the owner's rule of 1 December 2026 are the targets of the index of scoped queues (the
+        // owner, 5 December 2026): one scoped claim of a batch within 100 ms, and the scoped drain within twice the
+        // unscoped one. A claim that misses its target settles it, so the drains, which can take hours, are not run.
         if (claim > TimeSpan.FromMilliseconds(100))
         {
-            Write("The drains", "not run, because the scoped claim already meets the owner's rule");
-            Write("The owner's rule on the index of scoped queues", "met by the scoped claim: the index of scoped queues is added");
+            Write("The drains", "not run, because the scoped claim took more than 100 ms");
+            Write("The owner's rule on the index of scoped queues", "missed by the scoped claim");
             return;
         }
 
-        Drain unscopedDrain = await DrainAsync(unscoped, BacklogItems, stopAfter: null, cancellationToken);
+        Drain unscopedDrain = await DrainAsync(unscoped, DrainItems, stopAfter: null, cancellationToken);
         TimeSpan u = unscopedDrain.Elapsed;
-        Write($"The drain of {Count(BacklogItems)} items without a scope, one worker of {DrainLanes} lanes", Seconds(u));
+        Write($"The drain of {Count(DrainItems)} items without a scope, one worker of {DrainLanes} lanes", Seconds(u));
 
-        int left = BacklogItems - (Claims * ClaimBatch);
-        Drain scopedDrain = await DrainAsync(scoped, left, stopAfter: 2 * u, cancellationToken);
+        Drain scopedDrain = await DrainAsync(scoped, DrainItems, stopAfter: 2 * u, cancellationToken);
         Write(
-            $"The drain of the {Count(left)} scoped items left, one worker of {DrainLanes} lanes",
+            $"The drain of {Count(DrainItems)} scoped items, one worker of {DrainLanes} lanes",
             scopedDrain.Stopped
                 ? $"stopped at {Seconds(scopedDrain.Elapsed)}, twice the drain without a scope, after {Count(scopedDrain.Drained)} items"
                 : Seconds(scopedDrain.Elapsed));
@@ -149,8 +150,8 @@ internal sealed class ProviderMeasurement
         // A scoped drain that stopped took more than twice as long as the unscoped one.
         bool drainSlow = scopedDrain.Stopped || scopedDrain.Elapsed > 2 * u;
         string outcome = drainSlow
-            ? "met by the scoped drain: the index of scoped queues is added"
-            : "not met: the linear cost of a scoped claim stays stated";
+            ? "missed by the scoped drain"
+            : "kept: a scoped claim within 100 ms and the scoped drain within twice the unscoped one";
         Write("The owner's rule on the index of scoped queues", outcome);
     }
 

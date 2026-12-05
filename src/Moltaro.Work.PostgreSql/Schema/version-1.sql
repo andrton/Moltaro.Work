@@ -38,6 +38,11 @@ CREATE TABLE moltaro_work_item (
 CREATE UNIQUE INDEX moltaro_work_item_active_key ON moltaro_work_item (queue, active_key)
     WHERE active_key IS NOT NULL;
 CREATE INDEX moltaro_work_item_waiting ON moltaro_work_item (queue, due_at, id) WHERE state = 1;
+-- The waiting items of each scope in the order of due_at and id: the claim of a scoped queue checks with one seek that
+-- no earlier due item of an item's scope waits. Its predicate is state < 2, which the waiting index's predicate does not
+-- cover, so that no plan serves the check from the waiting index.
+CREATE INDEX moltaro_work_item_scoped ON moltaro_work_item (queue, scope, due_at, id)
+    WHERE state < 2 AND scope IS NOT NULL;
 CREATE INDEX moltaro_work_item_held ON moltaro_work_item (queue, lease_until) WHERE state = 2;
 -- The finished and the dead items each have a range of their own, under the retention of their state.
 CREATE INDEX moltaro_work_item_ended ON moltaro_work_item (queue, state, finished_at) WHERE state IN (3, 4);

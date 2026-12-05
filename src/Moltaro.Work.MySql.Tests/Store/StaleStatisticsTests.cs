@@ -95,8 +95,46 @@ public sealed class StaleStatisticsTests : IClassFixture<MySqlDatabase>
         await transaction.RollbackAsync(cancellationToken);
     }
 
-    // 1,000 held scopes with 20,000 due items behind them, and a scope table whose statistics were taken while it was
-    // empty: the look finds no claimable item, without scanning the scope rows once per item.
+    // 5,000 due items over 20 scopes, written in the order of their due times, the items of each scope due in one block:
+    // the claim of 20 takes the first item of each scope, without reading the waiting items before an item once per item
+    // it passes over. The burst is half the other providers' because the walk reads two index entries per item, and the
+    // forced index rules out the plan that their size guards against.
+    [Fact]
+    public async Task A_scoped_claim_after_a_burst_of_scopes_due_in_blocks_that_the_statistics_predate_takes_one_item_of_each_scope_within_a_second()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        await using ConformanceDatabase database = await CreateDatabaseAsync(cancellationToken);
+        IWorkStore store = database.CreateStore();
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
+        await database.EnqueueCommittedAsync(store, queue, "invoice-first", "customer-first", cancellationToken);
+        await TakeStatisticsAsync(database, cancellationToken);
+
+        await ExecuteAsync(database, "DELETE FROM moltaro_work_item WHERE queue = @queue", queue, 0, cancellationToken);
+        await ExecuteAsync(
+            database,
+            Burst("queue, state, item_key, scope, due_at, enqueued_at")
+            + """
+            SELECT @queue, 1, CONCAT('invoice-', g), CONCAT('customer-', (g - 1) DIV 250),
+                UTC_TIMESTAMP(6) - INTERVAL (10000 - g) * 1000 MICROSECOND, UTC_TIMESTAMP(6)
+            FROM numbers
+            """,
+            queue,
+            5000,
+            cancellationToken);
+
+        var watch = Stopwatch.StartNew();
+        WorkClaimResult claimed = await store
+            .ClaimAsync(queue, 20, ConformanceDatabase.Lease, cancellationToken)
+            .WaitAsync(Bound, cancellationToken);
+        TestContext.Current.TestOutputHelper?.WriteLine($"The claim took {watch.Elapsed.TotalMilliseconds} ms.");
+
+        string[] firsts = Enumerable.Range(0, 20).Select(scope => $"invoice-{scope * 250 + 1}").ToArray();
+        Assert.Equal(firsts.Order(), claimed.Claims.Select(claim => claim.Item.Key).Order());
+    }
+
+    // 1,000 held scopes, none of whose leases has ended, with 20,000 due items behind them, and a scope table whose
+    // statistics were taken while it was empty: the look finds no claimable item, and a claim of 20 takes nothing and
+    // reports no more claimable work, neither scanning the scope rows once per item.
     [Fact]
     public async Task A_look_at_a_scoped_queue_behind_many_held_scopes_that_the_statistics_predate_ends_within_a_second()
     {
@@ -140,6 +178,15 @@ public sealed class StaleStatisticsTests : IClassFixture<MySqlDatabase>
         TestContext.Current.TestOutputHelper?.WriteLine($"The look took {watch.Elapsed.TotalMilliseconds} ms.");
 
         Assert.Null(next.UntilClaimable);
+
+        watch.Restart();
+        WorkClaimResult claimed = await store
+            .ClaimAsync(queue, 20, ConformanceDatabase.Lease, cancellationToken)
+            .WaitAsync(Bound, cancellationToken);
+        TestContext.Current.TestOutputHelper?.WriteLine($"The claim took {watch.Elapsed.TotalMilliseconds} ms.");
+
+        Assert.Empty(claimed.Claims);
+        Assert.False(claimed.MoreClaimable);
     }
 
     // 100,000 waiting items of a queue that is not scoped, due from an hour on, which the statistics do not know: the
