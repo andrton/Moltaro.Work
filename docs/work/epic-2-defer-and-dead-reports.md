@@ -7,7 +7,9 @@ two rounds of the plan's independent review. The owner's answers to its question
 **Standing permission:** given by the owner on 5 December 2026, as in Epic 1
 ([branches and releases](branches.md#who-does-what), "Who does what"). Version 0.1.0 is released,
 so a change of the public contract that this plan does not write out waits for the owner
-([process](process.md#the-plan)); a sprint that finds one stops and asks.
+([process](process.md#the-plan)); a sprint that finds one stops and asks. For the night of 5 to 6
+December 2026 the owner let the coordinator decide such a question by its recommendation when every
+guarantee is kept, and report it the next morning; one that weakens a guarantee stops the release.
 
 ## Goal
 
@@ -124,7 +126,7 @@ reviewed alone. The architect's review comes before the release, so that a refac
 
 | Sprint | Result | Track | Status |
 | --- | --- | --- | --- |
-| S1 | Defer | Full | In progress |
+| S1 | Defer | Full | Done: three review rounds; the breaker's failure is a stated limitation and open question Q12 |
 | S2 | Schema version 2 and its upgrade | Full | Not started |
 | S3 | The report of dead items | Full | Not started |
 | S3R | The architect's list after S3, only if an entry is taken | Refactoring | — |
@@ -553,6 +555,10 @@ reviewed alone. The architect's review comes before the release, so that a refac
     of dead items, `moltaro.work.deferrals`, `FailedReport`), the changes of the public contract,
     schema version 2 with how and in which order a 0.1 database is brought up, and the supported
     versions.
+  - README's Status no longer says that Defer comes with the next version.
+  - The limitation "A due time can wait for an idle bound" also names the route where a hand-on's
+    claim fills the receiving worker's lanes, and "a later one known to this worker alone" no longer
+    reads as if it contradicted "earlier" (S1's review, round 3).
   - What this epic delivered is in the product documentation, and this document is removed.
   - The open questions are gone through with the owner.
   - The technical writer reads the whole documentation a second time, beside the reviewer.
