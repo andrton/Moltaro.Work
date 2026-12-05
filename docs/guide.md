@@ -162,7 +162,8 @@ A handler implements `IWorkHandler` for the items of one queue.
   complete the same item, but it does not make the handler's effects exactly-once.
 - **It returns the outcome of its attempt:** `WorkHandlerResult.Completed`;
   `WorkHandlerResult.Retry`, with a reason or without one, to have the item due again after the
-  queue's backoff; or `WorkHandlerResult.GiveUp` with a reason, when the item cannot succeed, so
+  queue's backoff, which counts the attempt as a failure does, so that the item is dead at the
+  attempt limit; or `WorkHandlerResult.GiveUp` with a reason, when the item cannot succeed, so
   that it is dead at once. The worker writes the outcome; the handler writes nothing of the item.
 - **An exception it throws is a failure,** and so is a `null` result: the item is retried after
   the backoff and is dead at the attempt limit. The reason kept with a failed attempt is the

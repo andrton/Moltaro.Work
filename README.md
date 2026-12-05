@@ -26,8 +26,8 @@ It runs on .NET 10 with one of three databases:
 - SQL Server 2019 or later, or Azure SQL Database;
 - MySQL 8.4 or later, not MariaDB.
 
-What each needs is in the guide's [checklists](docs/guide.md#before-you-start). On each of
-them an application can:
+What each needs is in the guide's [checklists](docs/guide.md#before-you-start). On each
+database an application can:
 
 - apply the library's schema to its database;
 - enqueue coalescing, log and run items in the transaction of its business write, and wake
@@ -45,6 +45,8 @@ Server 2019 and MySQL 8.4, its concurrency cases included, and the decisions the
 in .NET are tested deterministically, without a database.
 
 ## What it is, and what it is not
+
+What the library does:
 
 - **Enqueue in the application's transaction.** An item exists if and only if the business
   write commits. The application joins its ADO.NET `DbTransaction`; an ambient
