@@ -120,7 +120,7 @@ public sealed class EnqueueTests : IClassFixture<MySqlDatabase>
         Assert.Equal(enqueued.ItemId, next.Item.Id);
     }
 
-    // Q4: an enqueue of a new key whose token is cancelled while it waits to insert its item, or the row that names the
+    // An enqueue of a new key whose token is cancelled while it waits to insert its item, or the row that names the
     // item, ends cancelled, and the caller's connection stays usable. A session at REPEATABLE READ holds the gap where
     // the insert goes: the end of the item table's primary key, or the key's place in the table of the rows that name
     // items. MySqlConnector can end the command because its one result set comes after both inserts; an enqueue that

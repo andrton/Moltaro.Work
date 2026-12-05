@@ -9,8 +9,8 @@ namespace Moltaro.Work.MySql.Tests.Store;
 // cancelled task before anything else; nothing listens on port 1 of the loopback address, so a call that opened a
 // connection would fail. MySQL commits every CREATE TABLE at once, so a call that fails halfway leaves the tables it
 // created behind; the script writes its version row last, so the next call, which finds no row, creates the tables that
-// are missing. A call whose token is cancelled while it waits ends cancelled (Q4). What the call applies otherwise is
-// stated by the conformance cases of the area Schema.
+// are missing. A call whose token is cancelled while it waits ends cancelled (docs/storage.md, "Cancellation"). What
+// the call applies otherwise is stated by the conformance cases of the area Schema.
 public sealed class ApplySchemaTests : IClassFixture<MySqlDatabase>
 {
     private readonly MySqlDatabase _database;

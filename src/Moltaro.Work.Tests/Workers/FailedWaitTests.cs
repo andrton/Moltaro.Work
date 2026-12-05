@@ -5,7 +5,7 @@ using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Tests.Workers;
 
-// Q5: a wait for the signal that fails ends the raises as a subscriber that threw does. The worker stops, raises neither
+// A wait for the signal that fails ends the raises as a subscriber that threw does. The worker stops, raises neither
 // Failed nor AttemptEnded during that stop, also not for a write that fails, and its run ends with the wait's exception
 // alone.
 public sealed class FailedWaitTests

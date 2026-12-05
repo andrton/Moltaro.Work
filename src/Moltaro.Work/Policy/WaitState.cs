@@ -1,8 +1,8 @@
 namespace Moltaro.Work.Policy;
 
-// What a worker's wait depends on, and how each step of its loop changes it (rules 3 and 11 of concept section 3, W6,
-// W7, W16, Q10). It decides from the time it is given and depends on nothing of the library. Every time is by the
-// client's clock:
+// What a worker's wait depends on, and how each step of its loop changes it (rules 3 and 11 of concept section 3, the
+// remarks of WorkWorker.RunAsync and of the constructor of WorkClient). It decides from the time it is given and
+// depends on nothing of the library. Every time is by the client's clock:
 // - LookedAt is the now of the last look, from which the idle bound counts; the start of the passes before the first
 //   look. A round that a heartbeat or an attempt's end ends does not move it.
 // - ClaimableAt is LookedAt plus the look's UntilClaimable, or the due time of a retry written since, when that is
@@ -13,7 +13,7 @@ namespace Moltaro.Work.Policy;
 // - LookReturnedZero says whether the last look returned zero, so that a claim at the Claimable deadline it gave comes
 //   at once after it; false once a retry's due time is the claimable time.
 // - AfterEmptyClaim says whether the last look followed a claim that took nothing at once after a look that returned
-//   zero: a reached claimable time then counts as none (W7).
+//   zero: a reached claimable time then counts as none.
 internal readonly record struct WaitState(
     DateTimeOffset LookedAt,
     DateTimeOffset? ClaimableAt = null,
@@ -23,7 +23,7 @@ internal readonly record struct WaitState(
     bool AfterEmptyClaim = false)
 {
     // A look at now found the durations until its next claimable time and its next expiry. afterEmptyClaim says whether
-    // it follows a claim that took nothing at once after a look that returned zero (W7). It leaves DeleteNotBefore, which
+    // it follows a claim that took nothing at once after a look that returned zero. It leaves DeleteNotBefore, which
     // a later look does not move.
     public WaitState Looked(DateTimeOffset now, TimeSpan? untilClaimable, TimeSpan? untilExpired, bool afterEmptyClaim)
     {
@@ -39,7 +39,7 @@ internal readonly record struct WaitState(
 
     // A delete, once the look that follows it was taken: after one that took fewer than its batch, none included, no
     // delete comes before an idle bound after that look; after a full batch the next comes at that look's expiry (rule
-    // 11, W7).
+    // 11).
     public WaitState Deleted(bool tookFewer, TimeSpan idleBound)
     {
         return this with { DeleteNotBefore = tookFewer ? LookedAt + idleBound : null };
@@ -53,22 +53,22 @@ internal readonly record struct WaitState(
     }
 
     // Whether the last look is an idle bound old at now, so that a claim that filled its free lanes is followed by a
-    // look, and a worker whose claims keep finding more still deletes expired items and reports its gauges (Q10).
+    // look, and a worker whose claims keep finding more still deletes expired items and reports its gauges.
     public bool IsLookIdleBoundOld(DateTimeOffset now, TimeSpan idleBound)
     {
         return now - LookedAt >= idleBound;
     }
 
     // A retry was written, due at retryAt: the next claimable time is at most that, also when the freed lane claims
-    // without a look (W16). The retry's due time comes from no look, so a claim at it does not follow a look that
-    // returned zero (W7).
+    // without a look. The retry's due time comes from no look, so a claim at it does not follow a look that
+    // returned zero.
     public WaitState Retried(DateTimeOffset retryAt)
     {
         return ClaimableAt <= retryAt ? this : this with { ClaimableAt = retryAt, LookReturnedZero = false };
     }
 
     // The claimable time was reached while no lane was free: the hand-on for it, or the claim of a lane freed meanwhile,
-    // spends it, so that the worker hands on once for that time (W16).
+    // spends it, so that the worker hands on once for that time.
     public WaitState HandOnReached()
     {
         return this with { ClaimableAt = null };
@@ -77,8 +77,8 @@ internal readonly record struct WaitState(
     // The deadline of the wait. A delete is due at ExpiredAt, or at DeleteNotBefore when that is later. With a free lane:
     // the earlier of Claimable at ClaimableAt and Expired at that instant, Claimable at a tie, when the Claimable is at
     // most idleBound after LookedAt and the Expired less, else IdleBound at LookedAt plus idleBound. Without one: the
-    // earlier of HandOn at ClaimableAt (W16) and Expired at that instant, HandOn at a tie, or null. A ClaimableAt that
-    // the look found reached counts as none with a free lane when AfterEmptyClaim (W7).
+    // earlier of HandOn at ClaimableAt and Expired at that instant, HandOn at a tie, or null. A ClaimableAt that
+    // the look found reached counts as none with a free lane when AfterEmptyClaim.
     public WaitDeadline? GetDeadline(TimeSpan idleBound, bool laneFree)
     {
         DateTimeOffset? claimableAt = ClaimableAt;

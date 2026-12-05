@@ -2,10 +2,11 @@ using Moltaro.Work.Policy;
 
 namespace Moltaro.Work.Tests.Policy;
 
-// What becomes of an attempt (rules 6 and 7 of concept section 3, W9, W13): a claim beyond the attempt limit is given
-// up before its handler; after the handler a completion completes, also during a stop, anything else is released once
-// the stop began, a give-up gives up, and a retry or a failure retries until the limit, where it gives up; a retry waits
-// the first delay doubled after each further attempt, up to the longest delay.
+// What becomes of an attempt (rules 6 and 7 of concept section 3, the remarks of WorkWorker.RunAsync and of
+// IWorkHandler): a claim beyond the attempt limit is given up before its handler; after the handler a completion
+// completes, also during a stop, anything else is released once the stop began, a give-up gives up, and a retry or a
+// failure retries until the limit, where it gives up; a retry waits the first delay doubled after each further attempt,
+// up to the longest delay.
 public sealed class AttemptPolicyTests
 {
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(10);
@@ -65,7 +66,7 @@ public sealed class AttemptPolicyTests
         Assert.Equal(AttemptWriteEnum.GiveUp, AttemptPolicy.GetWrite(AttemptEndEnum.GiveUp, attempt, 10, stopping: false));
     }
 
-    // W9: the stop, not the item, ended the attempt, so a failure during a stop keeps neither its reason nor its backoff,
+    // The stop, not the item, ended the attempt, so a failure during a stop keeps neither its reason nor its backoff,
     // and a give-up or a retry at the limit is not written either.
     [Theory]
     [InlineData(false, 1)]

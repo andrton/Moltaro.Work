@@ -8,10 +8,10 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // waiting item's due time earlier and marks a held one to run once more, a heartbeat keeps a lease, an ended lease
 // makes the item claimable again as another attempt and is taken first, only the current holder writes, a transaction
 // that locks an item delays its completion but no heartbeat, a completion that waits for such a transaction ends
-// cancelled when its token is cancelled and writes nothing (Q4), and the next claimable time is the earliest due time
-// or an ended lease, never a lease end to come; a look also counts the waiting items and says since when the oldest due
-// one is due. Every operation of the store called with a token that is already cancelled ends cancelled and sends no
-// statement.
+// cancelled when its token is cancelled and writes nothing (docs/storage.md, "Cancellation"), and the next claimable
+// time is the earliest due time or an ended lease, never a lease end to come; a look also counts the waiting items and
+// says since when the oldest due one is due. Every operation of the store called with a token that is already cancelled
+// ends cancelled and sends no statement.
 public abstract class ClaimsConformance
 {
     private readonly ConformanceDatabase _database;
@@ -297,7 +297,7 @@ public abstract class ClaimsConformance
     }
 
     // The second item was enqueued while the first was held, so it was due before the first one's lease ended. A claim
-    // of one still takes the first, so that an item whose holder died is taken by the next claim (W7).
+    // of one still takes the first, so that an item whose holder died is taken by the next claim.
     [Fact]
     public async Task A_claim_takes_an_item_whose_lease_ended_before_a_waiting_item_that_was_due_earlier()
     {
@@ -441,7 +441,7 @@ public abstract class ClaimsConformance
         Assert.NotEqual(claim.Item.Id, next.ItemId);
     }
 
-    // Q4: the enqueue of the key, in a transaction still open, marks the held item and locks its row, and the completion
+    // The enqueue of the key, in a transaction still open, marks the held item and locks its row, and the completion
     // waits for that lock. Its token is cancelled once it waits, and its task ends cancelled, whatever the driver reports
     // of the command it cancelled. It wrote nothing: once the enqueue rolled back, the same claim completes the item.
     [Fact]
@@ -510,7 +510,7 @@ public abstract class ClaimsConformance
         Assert.Same(locked, Assert.Single((await store.HeartbeatAsync([locked], ConformanceDatabase.Lease, cancellationToken)).Renewed));
     }
 
-    // W6: the next claimable time is a duration from the database's now, which a worker adds to the now of its own clock.
+    // The next claimable time is a duration from the database's now, which a worker adds to the now of its own clock.
     // The later item is enqueued first, so that the earliest due time, not the first row, is returned.
     [Fact]
     public async Task The_next_claimable_time_is_the_time_until_the_earliest_waiting_item_and_zero_once_it_is_due()
@@ -537,7 +537,7 @@ public abstract class ClaimsConformance
         Assert.Equal(TimeSpan.Zero, (await store.GetNextDueAsync(queue, cancellationToken)).UntilClaimable);
     }
 
-    // W7: a worker does not wait for a lease end, which heartbeats keep moving. The held item's lease ends half a minute
+    // A worker does not wait for a lease end, which heartbeats keep moving. The held item's lease ends half a minute
     // before the waiting item is due, yet the next claimable time is the waiting item's until the lease has ended.
     [Fact]
     public async Task The_next_claimable_time_is_never_a_lease_end_and_zero_once_a_lease_ended()

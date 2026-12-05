@@ -6,7 +6,7 @@ namespace Moltaro.Work.Tests.Enqueue;
 
 // WorkTransaction.WakeAsync, which checks nothing of the transaction: the library cannot tell from it whether it was
 // committed. It sets the signal of each queue that a successful enqueue of the transaction reached, on the queue's key
-// in the group moltaro.work (W11), where a member of each queue waits as a worker of it does.
+// in the group moltaro.work (the remarks of WorkQueue), where a member of each queue waits as a worker of it does.
 public sealed class WakeTests : IAsyncDisposable
 {
     private static readonly CancellationToken Cancelled = new(canceled: true);

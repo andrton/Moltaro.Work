@@ -2,10 +2,11 @@ using Microsoft.Extensions.Time.Testing;
 
 namespace Moltaro.Work.TestSupport.Doubles;
 
-// The fake clock of a test: a FakeTimeProvider, whose time moves only when the test advances it, that also watches every
-// timer the code under test arms, changes or disposes. A test waits until the worker has armed the timer of its wait
-// before it advances the time; advanced too early, the time would pass before the timer is armed, and the worker would
-// wait for a later deadline. One clock serves the signal host and the clients over it, as W6 requires.
+// The fake clock of a test: a FakeTimeProvider, whose time moves only when the test advances it, that also watches
+// every timer the code under test arms, changes or disposes. A test waits until the worker has armed the timer of its
+// wait before it advances the time; advanced too early, the time would pass before the timer is armed, and the worker
+// would wait for a later deadline. One clock serves the signal host and the clients over it, as the constructor of
+// WorkClient requires.
 //
 // A timer counts as armed until it fires, is changed or is disposed. A subscription to a signal keeps the timer of its
 // last wait armed after that wait ended, so a timer due at an instant shows only that some wait had that deadline; a

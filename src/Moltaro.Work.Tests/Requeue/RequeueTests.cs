@@ -4,9 +4,9 @@ using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Tests.Requeue;
 
-// WorkClient.RequeueAsync: its checks, and the set of the queue's signal once the store's requeue committed (W8). The
-// set does not take the caller's token, so a requeue that committed completes with its status, and a set that fails is
-// not reported.
+// WorkClient.RequeueAsync: its checks, and the set of the queue's signal once the store's requeue committed (the
+// remarks of RequeueAsync). The set does not take the caller's token, so a requeue that committed completes with its
+// status, and a set that fails is not reported.
 public sealed class RequeueTests
 {
     private static readonly WorkQueue Mail = new("mail", WorkShapeEnum.Log);

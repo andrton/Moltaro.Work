@@ -142,7 +142,7 @@ public sealed class ActiveKeyTests : IClassFixture<MySqlDatabase>
         Assert.Equal(WorkEnqueueStatusEnum.Added, keyless.Status);
     }
 
-    // W10 at REPEATABLE READ: two callers that read first race for one new key. The second waits for the first, and once
+    // At REPEATABLE READ: two callers that read first race for one new key. The second waits for the first, and once
     // that committed it coalesces into the first one's item; then an enqueue without a key of another queue, a new row
     // at the end of the item table, does not wait for the second caller's transaction.
     [Fact]

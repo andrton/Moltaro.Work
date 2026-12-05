@@ -34,7 +34,7 @@ public sealed class WorkWorker
     private CancellationTokenSource? _stop;
 
     // The exception that ends the run, of the first raise in which a subscriber threw or of a wait for the signal that
-    // failed, whichever came first (Q5). Once it is set, no event is raised.
+    // failed, whichever came first. Once it is set, no event is raised.
     private ExceptionDispatchInfo? _fault;
 
     // What the deadline of the next wait depends on: the times the last look found, a retry's due time since, and the
@@ -45,17 +45,17 @@ public sealed class WorkWorker
     // takes items that no signal brought, which idle_claims counts.
     private bool _lookAtIdleBound;
 
-    // Whether the last claim reported more claimable work, so that a lane that an attempt freed claims (W16).
+    // Whether the last claim reported more claimable work, so that a lane that an attempt freed claims.
     private bool _moreClaimable;
 
     // Whether a completion, a retry or a give-up of this worker ended an attempt since its last claim. What such a write
     // made claimable, such as the next item of a scope whose hold it ended, is taken by the claim that the freed lane
-    // brings, at once or after a look; a stopping worker sends none, so it hands that on at its stop (W16). A look leaves
+    // brings, at once or after a look; a stopping worker sends none, so it hands that on at its stop. A look leaves
     // the flag, so that a stop during the look after a write still hands on; a hand-on for nothing costs another member
     // a claim and a look.
     private bool _endedSincePass;
 
-    // No claim and no look before this time, after a claim, a look or a write failed (W12).
+    // No claim and no look before this time, after a claim, a look or a write failed.
     private DateTimeOffset? _passNotBefore;
 
     /// <summary>
@@ -350,7 +350,7 @@ public sealed class WorkWorker
 
             await EndAttemptsAsync(lanes).ConfigureAwait(false);
 
-            // A stopping worker claims nothing, so it hands on, once, what its last writes made claimable (W16).
+            // A stopping worker claims nothing, so it hands on, once, what its last writes made claimable.
             if (_endedSincePass)
             {
                 await HandOnAsync(CancellationToken.None).ConfigureAwait(false);
@@ -360,7 +360,7 @@ public sealed class WorkWorker
         _fault?.Throw();
     }
 
-    // The check of the database before anything else (W12). Its InvalidOperationException ends the run; any other
+    // The check of the database before anything else. Its InvalidOperationException ends the run; any other
     // failure is reported and tried again after FailureDelay. False when the stop or a fault came first.
     private async Task<bool> CheckDatabaseAsync(CancellationToken stopToken)
     {
@@ -392,7 +392,7 @@ public sealed class WorkWorker
         }
     }
 
-    // The passes until the stop (W6, W7, W16, rule 11): a claim for the free lanes, which a look follows when it took
+    // The passes until the stop (rule 11): a claim for the free lanes, which a look follows when it took
     // fewer than it asked for, a delete of expired items, which a look always follows, or a look; between them one wait,
     // whose end decides the next pass, and the ends of attempts and the heartbeats that come meanwhile. A claim goes
     // before a delete, and a delete before a look, which the delete's own look replaces.
@@ -403,10 +403,10 @@ public sealed class WorkWorker
         bool look = false;
 
         // Whether the claim to come is the one at once after a look that returned zero, at the Claimable deadline that
-        // look gave, with nothing claimed since (W7).
+        // look gave, with nothing claimed since.
         bool claimAfterZeroLook = false;
 
-        // Whether the look to come follows such a claim that took nothing (W7).
+        // Whether the look to come follows such a claim that took nothing.
         bool lookAfterEmptyClaim = false;
 
         // Whether the look to come is the one at the IdleBound deadline, until a claim or a delete takes its place.
@@ -466,7 +466,7 @@ public sealed class WorkWorker
             bool laneFree = lanes.Free > 0;
             WaitDeadline? deadline = claim || delete || look ? null : _wait.GetDeadline(IdleBound, laneFree);
 
-            // The worker waits for its signal, until the deadline, exactly while a lane is free (W16); while none is, a
+            // The worker waits for its signal, until the deadline, exactly while a lane is free; while none is, a
             // timer waits for the deadline, whatever its kind.
             using var round = CancellationTokenSource.CreateLinkedTokenSource(stopToken);
             Task<SignalWaitResultEnum>? signal = deadline is { } signalUntil && laneFree
@@ -488,7 +488,7 @@ public sealed class WorkWorker
                     _passNotBefore = Client.TimeProvider.GetUtcNow() + FailureDelay;
                 }
 
-                // The freed lane takes what the write made claimable (W16).
+                // The freed lane takes what the write made claimable.
                 if (_moreClaimable)
                 {
                     claim = true;
@@ -563,11 +563,11 @@ public sealed class WorkWorker
         }
     }
 
-    // Claims for the free lanes, measures the items it took, and starts an attempt of each claim. Returns whether a look
-    // follows: after a claim that took fewer than it asked for, and after one that filled them once the last look is an
-    // idle bound old, so that a worker whose claims keep finding more still deletes expired items and reports its gauges
-    // (Q10). A claim that filled them and found more claimable work hands the signal on (W16). Returns too whether that
-    // look follows a claim that took nothing at once after a look that returned zero (W7).
+    // Claims for the free lanes, measures the items it took, and starts an attempt of each claim. Returns whether a
+    // look follows: after a claim that took fewer than it asked for, and after one that filled them once the last look
+    // is an idle bound old, so that a worker whose claims keep finding more still deletes expired items and reports its
+    // gauges. A claim that filled them and found more claimable work hands the signal on. Returns too whether that look
+    // follows a claim that took nothing at once after a look that returned zero.
     private async Task<(bool Look, bool AfterEmptyClaim)> ClaimAsync(
         WorkLanes lanes,
         bool afterZeroLook,
@@ -619,7 +619,7 @@ public sealed class WorkWorker
 
     // Deletes up to RetentionBatchSize of the queue's expired items (rule 11), then looks. After a full batch the next one
     // comes at that look's Expired deadline, after a claim that is due at the same time; after a delete that took fewer,
-    // the next comes no sooner than an idle bound after that look (W7).
+    // the next comes no sooner than an idle bound after that look.
     private async Task DeleteAsync(CancellationToken stopToken)
     {
         int deleted = await Client.Store.DeleteExpiredAsync(Queue, RetentionBatchSize, stopToken).ConfigureAwait(false);
@@ -630,13 +630,13 @@ public sealed class WorkWorker
 
     // Asks the database when the queue next has an item to claim and an item to delete, and records the gauges of what
     // waits. afterEmptyClaim says whether the look follows a claim that took nothing at once after a look that returned
-    // zero (W7), and atIdleBound whether it comes at the IdleBound deadline.
+    // zero, and atIdleBound whether it comes at the IdleBound deadline.
     private async Task LookAsync(bool afterEmptyClaim, bool atIdleBound, CancellationToken stopToken)
     {
         WorkNextDue next = await Client.Store.GetNextDueAsync(Queue, stopToken).ConfigureAwait(false);
 
         // The now after the look: the database computed the durations from its own now before it, so a deadline is not
-        // earlier than the database's time (W6).
+        // earlier than the database's time.
         DateTimeOffset now = Client.TimeProvider.GetUtcNow();
 
         _wait = _wait.Looked(now, next.UntilClaimable, next.UntilExpired, afterEmptyClaim);
@@ -647,7 +647,7 @@ public sealed class WorkWorker
         WorkMetrics.OldestDueAge.Record(next.OldestDueAge?.TotalSeconds ?? 0, tag);
     }
 
-    // Sets the queue's key, so that another member of the group takes claimable work this worker does not (W16). A
+    // Sets the queue's key, so that another member of the group takes claimable work this worker does not. A
     // failure is reported, and nothing more: a lost hand-on is covered by the idle bound.
     private async Task HandOnAsync(CancellationToken cancellationToken)
     {
@@ -665,7 +665,7 @@ public sealed class WorkWorker
     }
 
     // Renews the leases of the running attempts. A heartbeat that failed is reported, and the lanes try it again as their
-    // NextHeartbeatAt says (W12). The stop does not cancel it: the leases are kept until every attempt has ended (W9).
+    // NextHeartbeatAt says. The stop does not cancel it: the leases are kept until every attempt has ended.
     private async Task HeartbeatAsync(WorkLanes lanes)
     {
         try
@@ -679,7 +679,7 @@ public sealed class WorkWorker
     }
 
     // The stop: the handlers' tokens are cancelled with it, and the worker waits for every attempt to end, renewing the
-    // leases meanwhile, and reports each outcome, unless the raises have ended (W9). Its waits are not linked to the
+    // leases meanwhile, and reports each outcome, unless the raises have ended. Its waits are not linked to the
     // stop, which has come.
     private async Task EndAttemptsAsync(WorkLanes lanes)
     {
@@ -706,7 +706,7 @@ public sealed class WorkWorker
     // Takes the attempt that ended out of the lanes and reports how it ended: AttemptEnded after its write, Failed when
     // the write failed, which leaves the item to its lease, and nothing when the run was cancelled. After a retry the
     // claimable time it knows is at most the retry's delay away, also when the freed lane claims without a look; after a
-    // release it hands the signal on with no token, because the stop has cancelled its own (W16); a completion, a retry
+    // release it hands the signal on with no token, because the stop has cancelled its own; a completion, a retry
     // or a give-up is remembered until the next claim, for the hand-on of the stop. False when the write failed.
     private async Task<bool> EndAttemptAsync(WorkLanes lanes)
     {
@@ -751,7 +751,7 @@ public sealed class WorkWorker
 
         Raise(AttemptEnded, attempt);
 
-        // After the raise, a release hands on the item that the stopping worker no longer claims (W16).
+        // After the raise, a release hands on the item that the stopping worker no longer claims.
         if (attempt.Outcome == WorkAttemptOutcomeEnum.Released)
         {
             await HandOnAsync(CancellationToken.None).ConfigureAwait(false);
@@ -760,7 +760,7 @@ public sealed class WorkWorker
         return true;
     }
 
-    // A failed claim or look: reported, and no claim or look is sent before FailureDelay has passed (W12).
+    // A failed claim or look: reported, and no claim or look is sent before FailureDelay has passed.
     private void DelayPasses(Exception exception)
     {
         RaiseFailed(exception);
@@ -801,7 +801,7 @@ public sealed class WorkWorker
         }
     }
 
-    // Ends the raises and stops the worker with the first exception that ends its run (Q5).
+    // Ends the raises and stops the worker with the first exception that ends its run.
     private void Fault(Exception exception)
     {
         if (_fault is not null)

@@ -6,18 +6,19 @@ using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.TestSupport.Conformance;
 
-// Scopes (rule 10 of concept section 3, D9, W3, W7, W16, Q2): in a scoped queue no item is claimed while another item of
-// its scope is held, also under concurrent claimers, which never fail with a deadlock, and a claim that races another
-// transaction for a free scope leaves its item out only if that transaction committed, keeping no item beyond its count
-// and one more locked while it waits for that transaction; a due item that a transaction locks holds back its scope at no
-// statement of a worker until that transaction ends; a claim takes at most one item per
-// scope, leaves out the waiting items of a held scope and the repeated items of a free one before it counts, and reports
-// more claimable work only of a free scope; items without a scope are not serialized; an item keeps the scope of the
-// enqueue that added it; a scope row exists exactly while an item of its scope is held and names that item; and the next
-// claimable time leaves out a waiting item whose scope is held, so that a worker starts an item of another scope at its
-// due time, sends no statement for an item behind a held scope, and starts the next item of a scope once its hold ended.
+// Scopes (rule 10 of concept section 3, D9, WorkShapeEnum.Coalescing and the remarks of WorkWorker.RunAsync): in a
+// scoped queue no item is claimed while another item of its scope is held, also under concurrent claimers, which never
+// fail with a deadlock, and a claim that races another transaction for a free scope leaves its item out only if that
+// transaction committed, keeping no item beyond its count and one more locked while it waits for that transaction; a
+// due item that a transaction locks holds back its scope at no statement of a worker until that transaction ends; a
+// claim takes at most one item per scope, leaves out the waiting items of a held scope and the repeated items of a free
+// one before it counts, and reports more claimable work only of a free scope; items without a scope are not serialized;
+// an item keeps the scope of the enqueue that added it; a scope row exists exactly while an item of its scope is held
+// and names that item; and the next claimable time leaves out a waiting item whose scope is held, so that a worker
+// starts an item of another scope at its due time, sends no statement for an item behind a held scope, and starts the
+// next item of a scope once its hold ended.
 //
-// The scope rows are read with the same SQL in every provider, as an application reads the tables (PQ4); the race
+// The scope rows are read with the same SQL in every provider, as an application reads the tables; the race
 // inserts its row with the same SQL as well.
 public abstract class ScopesConformance
 {
@@ -441,7 +442,7 @@ public abstract class ScopesConformance
         Assert.Equal([("customer-7", next.Item.Id)], await ReadScopeRowsAsync(queue, cancellationToken));
     }
 
-    // W3: an enqueue while the item is held marks it to run again; the completion makes it waiting again and ends the
+    // An enqueue while the item is held marks it to run again; the completion makes it waiting again and ends the
     // hold, and the next claim takes it again as a new count of attempts.
     [Fact]
     public async Task A_completion_that_applies_a_mark_deletes_its_scope_row()
@@ -463,7 +464,7 @@ public abstract class ScopesConformance
         Assert.Equal([("customer-7", first.Item.Id)], await ReadScopeRowsAsync(queue, cancellationToken));
     }
 
-    // PQ1: a give-up that finds a mark revives the item at once instead of leaving it dead, and ends the hold.
+    // A give-up that finds a mark revives the item at once instead of leaving it dead, and ends the hold.
     [Fact]
     public async Task A_give_up_that_revives_its_item_deletes_its_scope_row()
     {
@@ -508,7 +509,7 @@ public abstract class ScopesConformance
         Assert.True(await store.CompleteAsync(current, cancellationToken));
     }
 
-    // Q2: the waiting item of the held scope is due at once, the item of the other scope in 30 seconds. The next claimable
+    // The waiting item of the held scope is due at once, the item of the other scope in 30 seconds. The next claimable
     // time leaves the first out: none while only it waits, then the other's due time, and zero once the hold ended.
     [Fact]
     public async Task The_next_claimable_time_leaves_out_a_waiting_item_whose_scope_is_held()
@@ -568,7 +569,7 @@ public abstract class ScopesConformance
         Assert.Equal("customer-7", claim.Item.Scope);
     }
 
-    // W3: a later enqueue of the key, with another scope, coalesces into the waiting item and revives the dead one, and
+    // A later enqueue of the key, with another scope, coalesces into the waiting item and revives the dead one, and
     // changes the scope of neither.
     [Fact]
     public async Task A_coalescing_item_keeps_the_scope_of_the_enqueue_that_added_it()
@@ -592,7 +593,7 @@ public abstract class ScopesConformance
         Assert.Equal("customer-7", again.Item.Scope);
     }
 
-    // Q2: another store holds the scope's first item, with a lease that the case's move of the database's clock does not
+    // Another store holds the scope's first item, with a lease that the case's move of the database's clock does not
     // end, and the scope's second item is due behind it. The worker's look leaves the second out and waits for the item of
     // the other scope, due in 30 seconds, which starts once both clocks reached its due time.
     [Fact]
@@ -631,7 +632,7 @@ public abstract class ScopesConformance
         Assert.Equal("invoice-other", (await started.Task.WaitAsync(cancellationToken)).Key);
     }
 
-    // W16: the worker's one lane takes the scope's first item, and its claim reports no more claimable work, because the
+    // The worker's one lane takes the scope's first item, and its claim reports no more claimable work, because the
     // second item is of the scope it took, so it hands nothing on. The completion ends the hold, and the worker's own look
     // after it finds the second item claimable: it starts without a signal and without moving a clock.
     [Fact]
@@ -662,7 +663,7 @@ public abstract class ScopesConformance
         Assert.Equal(start, clock.GetUtcNow());
     }
 
-    // W7, Q2: another store holds the scope's first item, and its second is due behind it. The worker's look leaves the
+    // Another store holds the scope's first item, and its second is due behind it. The worker's look leaves the
     // second out, so the worker waits for its signal or its idle bound with no timer that would wake it sooner and sends
     // no statement until then; at the idle bound it looks once and waits again.
     [Fact]
@@ -695,7 +696,7 @@ public abstract class ScopesConformance
         Assert.Equal(idle + 1, statements.Value);
     }
 
-    // W7, the scoped form of the worker's case of a locked due item: an open transaction enqueues the key of the scope's
+    // The scoped form of the worker's case of a locked due item: an open transaction enqueues the key of the scope's
     // first due item and keeps its row locked, and the scope's second item is due behind it. That first item is the one
     // of its scope that every claim chooses, so no claim takes the second, neither the worker's, which skip the first,
     // nor one of another store. After a second look that returns zero the worker waits for its signal or its idle bound,
@@ -753,7 +754,7 @@ public abstract class ScopesConformance
         }
     }
 
-    // W16: the stopping worker holds the scope's first item with its one lane, and the other worker has looked, found
+    // The stopping worker holds the scope's first item with its one lane, and the other worker has looked, found
     // the scope's second item behind the hold, and waits for its idle bound. The stop's leave hands on the signal that the
     // stopping worker held since it joined; the other worker claims and looks for nothing, because the hold has not
     // ended, and waits again. Only then does the handler complete, after its token was cancelled, and the stopping worker,

@@ -12,6 +12,6 @@ internal enum AttemptWriteEnum
     // The item is dead with its reason.
     GiveUp = 3,
 
-    // The item is waiting again at once, with the attempt given back, because the stop ended it (W9).
+    // The item is waiting again at once, with the attempt given back, because the stop ended it.
     Release = 4,
 }

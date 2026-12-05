@@ -38,7 +38,8 @@ jobs:
           --health-timeout 5s
           --health-retries 12
       # ACCEPT_EULA accepts the licence of the SQL Server image, as the owner did with
-      # PQ5 of the Epic 1 plan. sqlcmd -C trusts the certificate the container made.
+      # the approval that exception X1 of docs/work/exceptions.md records. sqlcmd -C trusts
+      # the certificate the container made.
       sqlserver:
         image: mcr.microsoft.com/mssql/server:2019-latest
         env:

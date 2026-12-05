@@ -1,8 +1,8 @@
 namespace Moltaro.Work.Policy;
 
-// What becomes of an attempt (rules 6 and 7 of concept section 3, W9, W13): whether a claim is given up before its
-// handler, what the worker writes after the handler, and the backoff of a retry. It decides from what it is given and
-// depends on nothing of the library.
+// What becomes of an attempt (rules 6 and 7 of concept section 3, the remarks of WorkWorker.RunAsync and of
+// IWorkHandler): whether a claim is given up before its handler, what the worker writes after the handler, and the
+// backoff of a retry. It decides from what it is given and depends on nothing of the library.
 internal static class AttemptPolicy
 {
     // After a claim: an attempt beyond the limit is given up without its handler, because the lease of the attempt
@@ -13,7 +13,7 @@ internal static class AttemptPolicy
     }
 
     // After the handler: Complete for Completed, also after the timeout or the stop; Release for anything else once the
-    // stop began (W9); GiveUp for GiveUp, and for Retry at the limit; Retry otherwise.
+    // stop began; GiveUp for GiveUp, and for Retry at the limit; Retry otherwise.
     public static AttemptWriteEnum GetWrite(AttemptEndEnum end, int attempt, int attemptLimit, bool stopping)
     {
         if (end == AttemptEndEnum.Completed)

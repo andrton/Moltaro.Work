@@ -4,12 +4,13 @@ using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.TestSupport.Conformance;
 
-// The shapes with a payload (concept section 3, W2, PQ2, PQ4): a log or run item carries its payload to its handler; an
-// enqueue without a key adds an item each time; a key keeps a second item out while the first is active, waiting for
-// an enqueue of it that is not committed yet and keeping the active item locked until the caller's transaction ends, and
-// is free again once the first finished or died; a log item is deleted after success and a run is kept finished with
-// its history, which an application reads with its own SQL; and a requeue of a dead run never takes the key of an
-// active item, also one enqueued at the same moment.
+// The shapes with a payload (concept section 3, "Shapes", and the table of operations and "Reading the tables" of
+// docs/storage.md): a log or run item carries its payload to its handler; an enqueue without a key adds an item each
+// time; a key keeps a second item out while the first is active, waiting for an enqueue of it that is not committed yet
+// and keeping the active item locked until the caller's transaction ends, and is free again once the first finished or
+// died; a log item is deleted after success and a run is kept finished with its history, which an application reads
+// with its own SQL; and a requeue of a dead run never takes the key of an active item, also one enqueued at the same
+// moment.
 public abstract class ShapesConformance
 {
     private readonly ConformanceDatabase _database;
@@ -167,7 +168,7 @@ public abstract class ShapesConformance
         Assert.Same(claim, Assert.Single((await store.HeartbeatAsync([claim], ConformanceDatabase.Lease, cancellationToken)).Renewed));
     }
 
-    // PQ2: a log item keeps no history.
+    // A log item keeps no history.
     [Fact]
     public async Task A_log_item_is_deleted_after_success()
     {
@@ -182,7 +183,7 @@ public abstract class ShapesConformance
         Assert.Null(await ReadItemAsync(enqueued.ItemId, cancellationToken));
     }
 
-    // PQ4: the run's row, as an application reads its history: finished, with both attempts, its times in order and the
+    // The run's row, as an application reads its history: finished, with both attempts, its times in order and the
     // reason of its failed attempt. The case moves the database's clock between the attempts, which moves every time of
     // the queue's rows alike.
     [Fact]
@@ -228,7 +229,7 @@ public abstract class ShapesConformance
         Assert.NotEqual(dead.ItemId, next.ItemId);
     }
 
-    // W8: the dead run stays dead while another run of its key is active, and is requeued once that run finished.
+    // The dead run stays dead while another run of its key is active, and is requeued once that run finished.
     [Fact]
     public async Task A_requeue_of_a_dead_run_reports_KeyActive_while_an_active_item_has_its_key()
     {
@@ -246,7 +247,7 @@ public abstract class ShapesConformance
         Assert.Equal(WorkRequeueStatusEnum.Requeued, await store.RequeueAsync(queue, dead.ItemId, cancellationToken));
     }
 
-    // W8: the enqueue of the key, in a transaction still open, has added an active run. The requeue waits for that
+    // The enqueue of the key, in a transaction still open, has added an active run. The requeue waits for that
     // transaction and reports KeyActive once it committed, never the database's unique violation; once it rolled back,
     // the key is free and the dead run is requeued.
     [Theory]
@@ -305,7 +306,7 @@ public abstract class ShapesConformance
         return result;
     }
 
-    // The row of an item, as an application reads the history of its runs with its own SQL (PQ4), the same SQL in every
+    // The row of an item, as an application reads the history of its runs with its own SQL, the same SQL in every
     // provider; null once the item is deleted.
     private async Task<(int State, int Attempts, DateTime EnqueuedAt, DateTime? ClaimedAt, DateTime? FinishedAt, string? Reason)?> ReadItemAsync(
         long itemId,

@@ -3,10 +3,10 @@ using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Tests.Workers;
 
-// The reason that the worker writes with a retry or a give-up (W13): the handler's own, the text of the exception of a
-// failure, or a fixed sentence for a retry without a reason; U+0000 and each unpaired surrogate replaced with U+FFFD, so
-// that every provider stores it, and at most 4000 characters, never cut inside a surrogate pair. AttemptEnded reports
-// the reason as it was written.
+// The reason that the worker writes with a retry or a give-up (the remarks of IWorkHandler): the handler's own, the
+// text of the exception of a failure, or a fixed sentence for a retry without a reason; U+0000 and each unpaired
+// surrogate replaced with U+FFFD, so that every provider stores it, and at most 4000 characters, never cut inside a
+// surrogate pair. AttemptEnded reports the reason as it was written.
 public sealed class AttemptReasonTests
 {
     private static readonly WorkQueue Balances = new("balances", WorkShapeEnum.Coalescing);
