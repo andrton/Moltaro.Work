@@ -635,15 +635,15 @@ public sealed class MySqlWorkStore : IWorkStore
     //
     // The checks are consistent reads, which lock nothing, and judge each item on the statement's snapshot, so a due
     // item that another transaction locks is skipped and keeps the later items of its scope out of this claim until
-    // that transaction ends (W7). Each is a dependent subquery, NO_SEMIJOIN, run for one row at a time as a lookup of
-    // the scope's primary key or of the scope's entries in the scoped index, so that no plan joins the scope rows or
-    // the scoped index of the whole queue. The locking EXISTS comes after them, and MySQL evaluates the conditions of a
-    // row in their order, so it locks a row only once the row passed them: the claim locks the items it takes and one
-    // more, never an item that it leaves out. The check of an earlier item is a NOT EXISTS of an item before it in the
-    // order of due_at and id, which stops at the first earlier entry of the scope; a comparison with the first item of
-    // the scope, read by a subquery with LIMIT, is planned as a sort per item. The walk reads each due item it passes
-    // over, of a held scope or behind an earlier item of its scope: where many items of one scope fall due before those
-    // of other scopes, a claim reads each of them.
+    // that transaction ends (W7). Each is a dependent subquery, run for one row at a time as a lookup of the scope's
+    // primary key, NO_SEMIJOIN, or of the scope's first entry in the scoped index, so that no plan joins the scope rows
+    // or the scoped index of the whole queue. The locking EXISTS comes after them, and MySQL evaluates the conditions of
+    // a row in their order, so it locks a row only once the row passed them: the claim locks the items it takes and one
+    // more, never an item that it leaves out. The check of an earlier item compares the item with the first waiting item
+    // of its scope, and reads one entry, the scope's first, because its order is the whole prefix of the forced index;
+    // ordered by due_at and id alone, MySQL sorts per row. The walk reads each due item it passes over, of a held scope
+    // or behind an earlier item of its scope: where many items of one scope fall due before those of other scopes, a
+    // claim reads each of them.
     private const string LockScopedClaimableSql =
         """
         INSERT INTO moltaro_work_step (id, source, scope, flag)
@@ -670,12 +670,12 @@ public sealed class MySqlWorkStore : IWorkStore
                         SELECT /*+ NO_SEMIJOIN() */ 1
                         FROM moltaro_work_scope AS hold
                         WHERE hold.queue = @queue AND hold.scope = due.scope)
-                    AND NOT EXISTS (
-                        SELECT /*+ NO_SEMIJOIN() */ 1
-                        FROM moltaro_work_item AS earlier FORCE INDEX (moltaro_work_item_scoped)
-                        WHERE earlier.queue = @queue AND earlier.state = 1 AND earlier.scope = due.scope
-                            AND earlier.due_at <= due.due_at
-                            AND (earlier.due_at < due.due_at OR earlier.id < due.id)))
+                    AND due.id = (
+                        SELECT first.id
+                        FROM moltaro_work_item AS first FORCE INDEX (moltaro_work_item_scoped)
+                        WHERE first.queue = @queue AND first.state = 1 AND first.scope = due.scope
+                        ORDER BY first.queue, first.state, first.scope, first.due_at, first.id
+                        LIMIT 1))
                 AND EXISTS (
                     SELECT /*+ NO_SEMIJOIN() */ 1
                     FROM moltaro_work_item AS item
