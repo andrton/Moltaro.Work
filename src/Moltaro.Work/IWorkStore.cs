@@ -243,10 +243,17 @@ public interface IWorkStore
     /// claim's fence, and nothing was written.
     /// </returns>
     /// <remarks>
+    /// <para>
     /// A dead item is kept for the queue's <see cref="WorkQueue.DeadRetention"/>; a dead log or run item no longer holds
     /// its key. A coalescing item that an enqueue marked to run again while it was held is revived at once, as an
     /// enqueue of a dead item does: it is waiting at the mark's due time, with its attempts at zero and the reason
     /// kept.
+    /// </para>
+    /// <para>
+    /// When the item becomes dead, the same statement adds its pending report, or replaces the stale one of an earlier
+    /// death, due at the database's now, with the claim's fence; <see cref="TakeReportsAsync"/> takes it. A revived
+    /// coalescing item gets none. It is one statement, with its report or without one.
+    /// </para>
     /// </remarks>
     Task<bool> GiveUpAsync(WorkClaim claim, string reason, CancellationToken cancellationToken);
 
@@ -289,8 +296,8 @@ public interface IWorkStore
     Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Says, as durations from the database's now, when the queue has an item to claim next and an item to delete
-    /// next, and how many items wait and since when the oldest due one is due.
+    /// Says, as durations from the database's now, when the queue has an item to claim next, an item to delete next and
+    /// a report of a dead item to take next, and how many items wait and since when the oldest due one is due.
     /// </summary>
     /// <param name="queue">The queue.</param>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
@@ -304,6 +311,9 @@ public interface IWorkStore
     /// <para>
     /// The next item to delete is the finished run whose <see cref="WorkQueue.FinishedRetention"/>, or the dead item
     /// whose <see cref="WorkQueue.DeadRetention"/>, ends first.
+    /// </para>
+    /// <para>
+    /// The next report to take is the queue's pending report due first, a stale one included: zero once one is due.
     /// </para>
     /// <para>
     /// The same statement counts the queue's waiting items, due or not, and finds the due time of the earliest of them
@@ -333,4 +343,56 @@ public interface IWorkStore
     /// </para>
     /// </remarks>
     Task<int> DeleteExpiredAsync(WorkQueue queue, int count, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Takes at most <paramref name="count"/> of the queue's due reports of dead items, due first, and leases each one
+    /// to the caller for <paramref name="lease"/>.
+    /// </summary>
+    /// <param name="queue">The queue whose reports are taken.</param>
+    /// <param name="count">The most reports to take; at least 1 and at most 1,000, as a claim's.</param>
+    /// <param name="lease">The lease of each report taken, counted from the database's now.</param>
+    /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
+    /// <returns>
+    /// The reports taken, at most <paramref name="count"/>, each with its item as the item's last attempt was claimed;
+    /// empty when none was taken.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// A pending report is due from the give-up that added it, and again once the lease of its last take has ended. The
+    /// take skips a report that another transaction locks, and moves the due time of each one it takes to the
+    /// database's now plus <paramref name="lease"/>, so that no other take returns it before then.
+    /// </para>
+    /// <para>
+    /// A report whose item is not dead with the report's fence, because the item was requeued, revived, or deleted by
+    /// retention, is stale: it is deleted in the same round trip and not returned, so the list may be shorter than
+    /// <paramref name="count"/> while more are due.
+    /// </para>
+    /// <para>
+    /// It is one round trip, by one lock order. A give-up locks the item, then its report. A take locks its due reports
+    /// and no item row, and reads their items in a later statement of the same round trip; each statement reads anew,
+    /// so a take never judges a report by an item older than the report it locked. A give-up that replaces a report
+    /// that a take has locked waits for that take.
+    /// </para>
+    /// </remarks>
+    Task<IReadOnlyList<WorkDeadReport>> TakeReportsAsync(
+        WorkQueue queue,
+        int count,
+        TimeSpan lease,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Completes a report after <see cref="IWorkHandler.HandleDeadAsync"/> succeeded: deletes the item's pending report
+    /// when it still has the report's fence.
+    /// </summary>
+    /// <param name="report">The report, as <see cref="TakeReportsAsync"/> took it.</param>
+    /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
+    /// <returns>
+    /// <see langword="true"/> when the pending report was deleted; <see langword="false"/> when the item has no pending
+    /// report with the report's fence, because another taker completed it or the report of a later death of the item
+    /// replaced it, and nothing was written.
+    /// </returns>
+    /// <remarks>
+    /// One statement.
+    /// </remarks>
+    Task<bool> CompleteReportAsync(WorkDeadReport report, CancellationToken cancellationToken);
 }

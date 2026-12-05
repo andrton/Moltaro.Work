@@ -27,9 +27,18 @@ internal static class ApplicationTables
         }
 
         // Whether an apply of an application runs, which 12 writes.
-        await using NpgsqlCommand applies = dataSource.CreateCommand(
-            "CREATE TABLE IF NOT EXISTS sample_apply (application varchar(100) PRIMARY KEY, running boolean NOT NULL)");
+        await using (NpgsqlCommand applies = dataSource.CreateCommand(
+            "CREATE TABLE IF NOT EXISTS sample_apply (application varchar(100) PRIMARY KEY, running boolean NOT NULL)"))
+        {
+            await applies.ExecuteNonQueryAsync(cancellationToken);
+        }
 
-        await applies.ExecuteNonQueryAsync(cancellationToken);
+        // The run record of each export to a partner, which 13 writes: running, done or failed, with the reason of a
+        // failed one.
+        await using NpgsqlCommand runs = dataSource.CreateCommand(
+            "CREATE TABLE IF NOT EXISTS sample_run (item_id bigint PRIMARY KEY, partner varchar(100) NOT NULL, "
+            + "state varchar(20) NOT NULL, reason text NULL)");
+
+        await runs.ExecuteNonQueryAsync(cancellationToken);
     }
 }

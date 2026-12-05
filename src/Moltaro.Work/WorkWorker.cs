@@ -646,7 +646,13 @@ public sealed class WorkWorker
         // earlier than the database's time.
         DateTimeOffset now = Client.TimeProvider.GetUtcNow();
 
-        _wait = _wait.Looked(now, next.UntilClaimable, next.UntilExpired, afterEmptyClaim);
+        _wait = _wait.Looked(
+            now,
+            next.UntilClaimable,
+            next.UntilExpired,
+            next.UntilReport,
+            afterEmptyClaim,
+            afterEmptyTake: false);
         _lookAtIdleBound = atIdleBound;
 
         KeyValuePair<string, object?> tag = WorkMetrics.Tag(Queue);

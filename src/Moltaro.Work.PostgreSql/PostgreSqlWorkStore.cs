@@ -366,6 +366,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 return new WorkNextDue(
                     UntilClaimable: DurationOf(reader, 0),
                     UntilExpired: DurationOf(reader, 1),
+                    UntilReport: null,
                     Depth: reader.GetInt64(2),
                     OldestDueAge: DurationOf(reader, 3));
             },
@@ -389,6 +390,22 @@ public sealed class PostgreSqlWorkStore : IWorkStore
             },
             commitWithoutToken: false,
             cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyList<WorkDeadReport>> TakeReportsAsync(
+        WorkQueue queue,
+        int count,
+        TimeSpan lease,
+        CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("The report of dead items is not implemented yet.");
+    }
+
+    /// <inheritdoc/>
+    public Task<bool> CompleteReportAsync(WorkDeadReport report, CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("The report of dead items is not implemented yet.");
     }
 
     // Adds a waiting item of the key, or coalesces into the item of the key while it waits or is held: one row per key

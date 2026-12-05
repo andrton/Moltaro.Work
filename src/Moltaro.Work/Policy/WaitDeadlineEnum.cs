@@ -16,4 +16,8 @@ internal enum WaitDeadlineEnum
     // The time at which the last look said an item expires: the worker deletes a batch of expired items, with a free
     // lane or without one (rule 11).
     Expired = 4,
+
+    // The time at which a report of a dead item may be taken, by the last look or by a report due since: the worker
+    // takes reports for its free lanes, before it claims.
+    Report = 5,
 }

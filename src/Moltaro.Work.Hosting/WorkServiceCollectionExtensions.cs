@@ -56,7 +56,18 @@ namespace Moltaro.Work.Hosting;
 /// </item>
 /// <item>
 /// <term><c>Moltaro.Work.WorkWorker</c>, Error</term>
-/// <description>The worker raised <see cref="WorkWorker.Failed"/>; <c>Queue</c>, and the exception.</description>
+/// <description>
+/// A statement of the worker failed: it raised <see cref="WorkWorker.Failed"/> without an item; <c>Queue</c>, and the
+/// exception.
+/// </description>
+/// </item>
+/// <item>
+/// <term><c>Moltaro.Work.WorkWorker</c>, Warning</term>
+/// <description>
+/// The report of a dead item failed: the worker raised <see cref="WorkWorker.Failed"/> with the item, because
+/// <see cref="IWorkHandler.HandleDeadAsync"/> threw or returned no task, and the report is taken again after its lease;
+/// <c>Queue</c>, <c>ItemId</c>, and the exception.
+/// </description>
 /// </item>
 /// </list>
 /// </remarks>
@@ -114,7 +125,8 @@ public static class WorkServiceCollectionExtensions
     /// its items.
     /// </summary>
     /// <typeparam name="THandler">
-    /// The handler of the queue's items, resolved from the container for every item.
+    /// The handler of the queue's items, resolved from the container for every item and for every report of a dead
+    /// item.
     /// </typeparam>
     /// <param name="services">The container to register in.</param>
     /// <param name="queue">The queue whose items the worker handles.</param>
@@ -132,8 +144,9 @@ public static class WorkServiceCollectionExtensions
     /// options that the constructor of <see cref="WorkWorker"/> refuses, fail the start of the application.
     /// </para>
     /// <para>
-    /// For every item the worker creates a scope of its own and resolves <typeparamref name="THandler"/> in it, so that
-    /// the handler and its scoped services serve that one item.
+    /// For every item, and for every report of a dead item, the worker creates a scope of its own and resolves
+    /// <typeparamref name="THandler"/> in it, so that the handler and its scoped services serve that one attempt or
+    /// report.
     /// </para>
     /// <para>
     /// The worker runs from the start of the application until the application stops. When it stops, the worker stops

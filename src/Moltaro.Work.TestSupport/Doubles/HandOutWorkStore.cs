@@ -4,7 +4,8 @@ namespace Moltaro.Work.TestSupport.Doubles;
 
 // The provider of the tests that need no database: the tests of the worker in the core and of the hosting package. It
 // records the transactions of its enqueues and the reasons of its retries and give-ups, and hands out the claims a test
-// gave it, each once; every fenced write succeeds, every heartbeat renews, and nothing falls due later. A test changes
+// gave it, each once; every fenced write succeeds, every heartbeat renews, nothing falls due later, and no report of a
+// dead item is pending. A test changes
 // that with the properties below, each standing for what a real database does: ClaimException, CompleteException and
 // HeartbeatException make that operation fail, as on an unreachable database; RefusesWrites refuses every fenced write,
 // as for a holder whose lease was reclaimed; Lock has every heartbeat neither renew nor refuse the claims of one item,
@@ -231,13 +232,32 @@ public sealed class HandOutWorkStore : IWorkStore
         {
             TimeSpan? untilClaimable = _claims.Count > 0 ? TimeSpan.Zero : null;
 
-            return Task.FromResult(new WorkNextDue(untilClaimable, UntilExpired: null, Depth: _claims.Count, OldestDueAge: untilClaimable));
+            return Task.FromResult(new WorkNextDue(
+                untilClaimable,
+                UntilExpired: null,
+                UntilReport: null,
+                Depth: _claims.Count,
+                OldestDueAge: untilClaimable));
         }
     }
 
     public Task<int> DeleteExpiredAsync(WorkQueue queue, int count, CancellationToken cancellationToken)
     {
         return Task.FromResult(0);
+    }
+
+    public Task<IReadOnlyList<WorkDeadReport>> TakeReportsAsync(
+        WorkQueue queue,
+        int count,
+        TimeSpan lease,
+        CancellationToken cancellationToken)
+    {
+        return Task.FromResult<IReadOnlyList<WorkDeadReport>>([]);
+    }
+
+    public Task<bool> CompleteReportAsync(WorkDeadReport report, CancellationToken cancellationToken)
+    {
+        return Task.FromResult(true);
     }
 
     private void AddReason(string reason)

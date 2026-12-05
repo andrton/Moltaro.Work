@@ -52,7 +52,12 @@ public sealed class WaitStateTests
     {
         WaitState deleted = LookAt(Now, untilClaimable: null, TimeSpan.Zero).Deleted(tookFewer: true, IdleBound);
         WaitState lookedAgain = deleted.Looked(
-            Now + TimeSpan.FromSeconds(20), untilClaimable: null, TimeSpan.Zero, afterEmptyClaim: false);
+            Now + TimeSpan.FromSeconds(20),
+            untilClaimable: null,
+            TimeSpan.Zero,
+            untilReport: null,
+            afterEmptyClaim: false,
+            afterEmptyTake: false);
 
         var notBefore = new WaitDeadline(Now + IdleBound, WaitDeadlineEnum.Expired);
         Assert.Equal(notBefore, deleted.GetDeadline(IdleBound, laneFree: false));
@@ -139,6 +144,12 @@ public sealed class WaitStateTests
         TimeSpan? untilExpired = null,
         bool afterEmptyClaim = false)
     {
-        return new WaitState(Now).Looked(lookedAt, untilClaimable, untilExpired, afterEmptyClaim);
+        return new WaitState(Now).Looked(
+            lookedAt,
+            untilClaimable,
+            untilExpired,
+            untilReport: null,
+            afterEmptyClaim,
+            afterEmptyTake: false);
     }
 }

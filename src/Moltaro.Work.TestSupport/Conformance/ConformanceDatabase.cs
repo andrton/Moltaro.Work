@@ -83,7 +83,8 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     }
 
     // Moves the database's clock forward for one queue, so that a test never waits for a due time, a lease end or a
-    // retention: one statement shifts every time of the queue's items back by "by".
+    // retention: every time of the queue's items, and the due time of each of its pending reports, is shifted back by
+    // "by".
     public abstract Task MoveClockAsync(WorkQueue queue, TimeSpan by, CancellationToken cancellationToken);
 
     // A queue of a name of its own, so that a test sees only its own items.

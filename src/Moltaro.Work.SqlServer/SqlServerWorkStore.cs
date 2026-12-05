@@ -368,6 +368,7 @@ public sealed class SqlServerWorkStore : IWorkStore
                 return new WorkNextDue(
                     UntilClaimable: DurationOf(reader, 0),
                     UntilExpired: DurationOf(reader, 1),
+                    UntilReport: null,
                     Depth: reader.GetInt64(2),
                     OldestDueAge: DurationOf(reader, 3));
             },
@@ -391,6 +392,22 @@ public sealed class SqlServerWorkStore : IWorkStore
             },
             commitWithoutToken: false,
             cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyList<WorkDeadReport>> TakeReportsAsync(
+        WorkQueue queue,
+        int count,
+        TimeSpan lease,
+        CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("The report of dead items is not implemented yet.");
+    }
+
+    /// <inheritdoc/>
+    public Task<bool> CompleteReportAsync(WorkDeadReport report, CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("The report of dead items is not implemented yet.");
     }
 
     // The error that the insert of a key raises where a unique index holds that key: of the index of the active keys,

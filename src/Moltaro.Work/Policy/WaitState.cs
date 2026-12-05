@@ -8,33 +8,62 @@ namespace Moltaro.Work.Policy;
 // - ClaimableAt is LookedAt plus the look's UntilClaimable, or the due time of a retry or a defer written since, when
 //   that is earlier. A claim sent at or after it, or the hand-on for it, spends it.
 // - ExpiredAt is LookedAt plus the look's UntilExpired.
+// - ReportAt is LookedAt plus the look's UntilReport, or the earlier instant that ReportDue gave: the time at which a
+//   report of a dead item may be taken. A take sent at or after it spends it.
 // - DeleteNotBefore is the instant an idle bound after the look that followed a delete that took fewer than its batch,
 //   before which no delete comes; null after a full batch, which the next batch follows at its look's expiry.
 // - LookReturnedZero says whether the last look returned zero, so that a claim at the Claimable deadline it gave comes
 //   at once after it; false once the due time of a retry or a defer is the claimable time.
 // - AfterEmptyClaim says whether the last look followed a claim that took nothing at once after a look that returned
 //   zero: a reached claimable time then counts as none.
+// - AfterEmptyTake says whether the last look followed a take that returned nothing at once after a look that said
+//   zero: a reached ReportAt then counts as none until the idle bound, as AfterEmptyClaim does for a claim.
 internal readonly record struct WaitState(
     DateTimeOffset LookedAt,
     DateTimeOffset? ClaimableAt = null,
     DateTimeOffset? ExpiredAt = null,
+    DateTimeOffset? ReportAt = null,
     DateTimeOffset? DeleteNotBefore = null,
     bool LookReturnedZero = false,
-    bool AfterEmptyClaim = false)
+    bool AfterEmptyClaim = false,
+    bool AfterEmptyTake = false)
 {
-    // A look at now found the durations until its next claimable time and its next expiry. afterEmptyClaim says whether
-    // it follows a claim that took nothing at once after a look that returned zero. It leaves DeleteNotBefore, which
-    // a later look does not move.
-    public WaitState Looked(DateTimeOffset now, TimeSpan? untilClaimable, TimeSpan? untilExpired, bool afterEmptyClaim)
+    // A look at now found the durations until its next claimable time, its next expiry and its next report.
+    // afterEmptyClaim says whether it follows a claim that took nothing at once after a look that returned zero, and
+    // afterEmptyTake whether it follows a take that returned nothing at once after a look that said zero for a report.
+    // It leaves DeleteNotBefore, which a later look does not move.
+    public WaitState Looked(
+        DateTimeOffset now,
+        TimeSpan? untilClaimable,
+        TimeSpan? untilExpired,
+        TimeSpan? untilReport,
+        bool afterEmptyClaim,
+        bool afterEmptyTake)
     {
         return this with
         {
             LookedAt = now,
             ClaimableAt = untilClaimable is { } claimable ? now + claimable : null,
             ExpiredAt = untilExpired is { } expired ? now + expired : null,
+            ReportAt = untilReport is { } report ? now + report : null,
             LookReturnedZero = untilClaimable == TimeSpan.Zero,
             AfterEmptyClaim = afterEmptyClaim,
+            AfterEmptyTake = afterEmptyTake,
         };
+    }
+
+    // A report is due at `at`: after a give-up of this worker, at its now; after a report that failed, at the client's
+    // now after the take plus LeaseDuration. ReportAt becomes the earlier, and AfterEmptyTake is cleared, so that the
+    // report counts before the idle bound.
+    public WaitState ReportDue(DateTimeOffset at)
+    {
+        throw new NotSupportedException("The report of dead items is not implemented yet.");
+    }
+
+    // A take sent at sentAt took what was due then, so it spends a ReportAt it reached and no later one.
+    public WaitState ReportsTaken(DateTimeOffset sentAt)
+    {
+        throw new NotSupportedException("The report of dead items is not implemented yet.");
     }
 
     // A delete, once the look that follows it was taken: after one that took fewer than its batch, none included, no

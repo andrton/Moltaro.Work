@@ -392,6 +392,7 @@ public sealed class MySqlWorkStore : IWorkStore
                 return new WorkNextDue(
                     UntilClaimable: untilClaimable,
                     UntilExpired: Earlier(DurationOf(reader, 2), DurationOf(reader, 3)),
+                    UntilReport: null,
                     Depth: reader.GetInt64(4),
                     OldestDueAge: DurationOf(reader, 5));
             },
@@ -416,6 +417,22 @@ public sealed class MySqlWorkStore : IWorkStore
             },
             commitWithoutToken: false,
             cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyList<WorkDeadReport>> TakeReportsAsync(
+        WorkQueue queue,
+        int count,
+        TimeSpan lease,
+        CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("The report of dead items is not implemented yet.");
+    }
+
+    /// <inheritdoc/>
+    public Task<bool> CompleteReportAsync(WorkDeadReport report, CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("The report of dead items is not implemented yet.");
     }
 
     // The error of an insert of a primary key that another row holds: of the row of version 1 that another call of

@@ -15,6 +15,11 @@ namespace Moltaro.Work;
 /// dead item its <see cref="WorkQueue.DeadRetention"/>, whichever comes first: zero when one already has;
 /// <see langword="null"/> when there is none.
 /// </param>
+/// <param name="UntilReport">
+/// The time until the queue's next pending report of a dead item may be taken: zero when one is due;
+/// <see langword="null"/> when none is pending. A report is due from the give-up that added it, and again once the
+/// lease of its last take has ended.
+/// </param>
 /// <param name="Depth">
 /// The number of the queue's waiting items, due or not. Held, finished and dead items do not count.
 /// </param>
@@ -29,4 +34,9 @@ namespace Moltaro.Work;
 /// client's clock to find the deadline of its wait. <paramref name="Depth"/> and <paramref name="OldestDueAge"/> are
 /// what the gauges of <see cref="WorkMetrics"/> report.
 /// </remarks>
-public readonly record struct WorkNextDue(TimeSpan? UntilClaimable, TimeSpan? UntilExpired, long Depth, TimeSpan? OldestDueAge);
+public readonly record struct WorkNextDue(
+    TimeSpan? UntilClaimable,
+    TimeSpan? UntilExpired,
+    TimeSpan? UntilReport,
+    long Depth,
+    TimeSpan? OldestDueAge);
