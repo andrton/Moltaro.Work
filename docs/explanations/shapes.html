@@ -34,7 +34,7 @@
   th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
   th { background: var(--panel); }
   .lead { color: var(--muted); }
-  .status { border-left: 3px solid var(--accent); background: var(--panel); padding: 10px 14px; margin: 18px 0; font-size: .93rem; }
+  .tests { border-left: 3px solid var(--accent); background: var(--panel); padding: 10px 14px; margin: 18px 0; font-size: .93rem; }
   blockquote { margin: 16px 0; padding: 10px 16px; border-left: 3px solid var(--ok); background: var(--panel); font-size: 1.05rem; }
   figure { margin: 20px 0 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
   figure svg { display: block; width: 100%; height: auto; background: var(--panel); }
@@ -92,9 +92,9 @@
 <main>
   <h1>The three shapes</h1>
 
-  <p class="lead">An explanation for a developer who uses the library, not a specification. The rules are <a href="../concept.md#shapes">concept §3, "Shapes"</a>, and what an enqueue and a completion do to an item of each shape is <a href="../storage.md#the-provider-contract">the provider contract</a>. The same text without the animation is in <a href="shapes.md">shapes.md</a>.</p>
+  <p class="lead">An explanation for a developer who uses the library, not a specification. The rules are <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#shapes">concept §3, "Shapes"</a>, and what an enqueue and a completion do to an item of each shape is <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md#the-provider-contract">the provider contract</a>. The same text without the animation is in <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/explanations/shapes.md">shapes.md</a>.</p>
 
-  <p class="status"><b>Status.</b> Built, on PostgreSQL, SQL Server and MySQL. The three diagrams of <code>README.md</code> move through the steps below, and every step is held by a case of the conformance suite.</p>
+  <p class="tests">The three diagrams of <code>README.md</code> move through the steps below, and every step is held by a case of the conformance suite, which each provider passes on its real database.</p>
 
   <h2>The idea</h2>
 
@@ -277,12 +277,47 @@
 
   <p>The cases are in <code>src/Moltaro.Work.TestSupport/Conformance</code> and run on each database.</p>
 
+  <h2>Each shape in detail</h2>
+
+  <h3>Coalescing</h3>
+
+  <ul>
+    <li><b>An enqueue while the item waits</b> adds nothing, and the item's due time becomes the earlier of the two. The exception is an item that waits for a retry: it keeps its due time, so that its backoff holds.</li>
+    <li><b>An enqueue while the handler runs</b> marks the item to run once more after the current run, because the handler may have read the state before that change. Any number of changes during a run add one mark: one more run, not one per change, and none is lost.</li>
+    <li><b>After success</b> the item is deleted, unless it is marked to run once more. So the last run reads the latest state.</li>
+    <li><b>A dead item</b> is revived by the next enqueue, with its attempts counted from zero. After a fix, the next change of the object processes it again.</li>
+  </ul>
+
+  <p>An enqueue without a delay is due at once, and a worker starts on it right away. To collect a burst, the application names a delay, for example a second:</p>
+
+  <ul>
+    <li>every enqueue within that second finds the item waiting;</li>
+    <li>the run starts once, a second after the first enqueue, on the latest state;</li>
+    <li>the delay is counted from the database's now, on the database's clock.</li>
+  </ul>
+
+  <h3>Log</h3>
+
+  <p>Each item carries a payload that the application serializes. An enqueue always gives one: <code>""</code> for an item without data.</p>
+
+  <ul>
+    <li><b>After success</b> the item is deleted.</li>
+    <li><b>An optional key</b> keeps a second item out while the first is active. While an item with that key waits or runs, an enqueue with the same key adds nothing and reports <code>KeyActive</code>. Afterwards the key is free, and the same key adds a new item. So a business transaction that is retried while its first mail still waits adds no second mail.</li>
+  </ul>
+
+  <h3>Run</h3>
+
+  <ul>
+    <li><b>After success</b> a run is kept, with its status, attempts, times and last reason, for the queue's finished retention.</li>
+    <li><b>An optional key</b> keeps two runs with that key from being active at once. With the key <code>nightly-import</code>, an enqueue of a second import adds nothing and reports <code>KeyActive</code> while one waits or runs. Once that run ends, the key is free again.</li>
+  </ul>
+
   <h2>What an application can rely on</h2>
 
   <ul>
     <li><b>A coalescing item runs on the latest state.</b> Any number of enqueues while it waits are one item, and any number during a run are one more run; none is lost.</li>
     <li><b>A log item is handled once per enqueue,</b> at least once, and deleted after success.</li>
-    <li><b>A run is kept</b> with its status, attempts, times and last reason for the queue's finished retention, and an application reads that history from the table, as <a href="../storage.md#reading-the-tables">Reading the tables</a> shows.</li>
+    <li><b>A run is kept</b> with its status, attempts, times and last reason for the queue's finished retention, and an application reads that history from the table, as <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md#reading-the-tables">Reading the tables</a> shows.</li>
     <li><b>A key of a log item or a run is free again</b> once its item finished or died. An item that must be handled at most once, ever, needs the application's own unique row, written in the same transaction.</li>
   </ul>
 </main>
