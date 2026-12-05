@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>Durable background work for .NET in the application's own relational database: the database-neutral core. Items are enqueued in the caller's transaction, come in three shapes (coalescing per key, log, run), are claimed under a lease with a fence, retried with a backoff, given up as dead items and deleted by retention; workers wake through Moltaro.Signals, never on a polling interval. A provider package holds the SQL of each database.</Description>
+    <Description>Durable background work for .NET in the application's own PostgreSQL, SQL Server or MySQL database: the core. Items are enqueued in the caller's transaction and run by workers with leases, fencing, retries, dead items and retention, woken through Moltaro.Signals without a polling loop.</Description>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
 

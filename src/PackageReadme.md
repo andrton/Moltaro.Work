@@ -1,0 +1,135 @@
+# Moltaro.Work
+
+Durable background work for .NET, kept in the application's own PostgreSQL, SQL Server or
+MySQL database: an item is enqueued in the transaction of the business write that creates it,
+and workers in the application's processes run its handler. The library owns the machinery
+that every feature would otherwise build again: claims under a lease with a fence, retries
+with a backoff, dead items, retention, and waking without a polling loop.
+
+Versions stay 0.x until a first production adopter runs on the library, so the API may still
+change. It runs on .NET 10.
+
+## Which packages
+
+A provider brings the core, and the core brings Moltaro.Signals, which wakes the workers.
+
+| Process | Packages |
+| --- | --- |
+| In a .NET generic host | The provider of its database, `Moltaro.Work.Hosting` and `Moltaro.Signals.Hosting` |
+| Without a generic host | The provider of its database |
+
+```bash
+dotnet add package Moltaro.Work.PostgreSql
+dotnet add package Moltaro.Work.Hosting
+dotnet add package Moltaro.Signals.Hosting
+```
+
+On SQL Server or MySQL, `Moltaro.Work.SqlServer` or `Moltaro.Work.MySql` takes the place of the
+first.
+
+## Databases
+
+- **PostgreSQL** 15 or later, in a database encoded in UTF8.
+- **SQL Server** 2019 or later, or Azure SQL Database, with READ_COMMITTED_SNAPSHOT ON.
+- **MySQL** 8.4 or later, with InnoDB tables and, where binary logging is on, row-based logging.
+
+A worker checks its database before its first claim and refuses one that does not fit. The
+guide's [checklists](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#before-you-start)
+say what else each database needs.
+
+## Use
+
+A queue is declared once, and a handler runs its items. A handler may run more than once for an
+item, so it is idempotent; this one, from a sample, stops the application once its item ran:
+
+```csharp
+internal static class Queues
+{
+    public static readonly WorkQueue PriceLists = new("price-lists", WorkShapeEnum.Coalescing);
+}
+```
+
+```csharp
+internal sealed class PriceListHandler(IHostApplicationLifetime lifetime) : IWorkHandler
+{
+    public Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken)
+    {
+        Console.WriteLine($"Recomputing {item.Key}, attempt {item.Attempt}; then the application stops.");
+
+        lifetime.StopApplication();
+
+        return Task.FromResult(WorkHandlerResult.Completed);
+    }
+}
+```
+
+In a generic host, the process registers the signal host, the store over the application's data
+source, and a worker of the queue, and applies the schema before the host runs:
+
+```csharp
+builder.Services.AddSignalHost(options =>
+{
+    options.ListenEndPoint = new IPEndPoint(IPAddress.Loopback, 0);
+    options.Token = RandomNumberGenerator.GetHexString(32);
+});
+
+builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
+builder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
+
+builder.Services.AddWorkWorker<PriceListHandler>(Queues.PriceLists, options => options.Lanes = 2);
+
+using IHost app = builder.Build();
+
+await app.Services.GetRequiredService<IWorkStore>().ApplySchemaAsync(cancellationToken);
+```
+
+The application enqueues in the transaction of its business write, commits it, then wakes the
+workers. The item exists if and only if the transaction commits:
+
+```csharp
+WorkClient client = app.Services.GetRequiredService<WorkClient>();
+NpgsqlDataSource dataSource = app.Services.GetRequiredService<NpgsqlDataSource>();
+
+await using (NpgsqlConnection connection = await dataSource.OpenConnectionAsync(cancellationToken))
+await using (NpgsqlTransaction transaction = await connection.BeginTransactionAsync(cancellationToken))
+{
+    WorkTransaction work = client.Join(transaction);
+    WorkEnqueueResult enqueued = await work.EnqueueAsync(
+        Queues.PriceLists,
+        key: "price-list-3",
+        cancellationToken: cancellationToken);
+    await transaction.CommitAsync(cancellationToken);
+    await work.WakeAsync(cancellationToken);
+}
+```
+
+One process runs the signal host of Moltaro.Signals, and every other process that enqueues or
+runs workers registers a signal client of it.
+
+## Documentation
+
+The links below go to the repository on GitHub and show its latest `main`, which may be ahead
+of this version.
+
+- [README](https://github.com/andrton/Moltaro.Work/blob/main/README.md): the
+  [quick start](https://github.com/andrton/Moltaro.Work/blob/main/README.md#quick-start),
+  [the three shapes](https://github.com/andrton/Moltaro.Work/blob/main/README.md#the-three-shapes),
+  [the samples](https://github.com/andrton/Moltaro.Work/blob/main/README.md#samples),
+  [performance](https://github.com/andrton/Moltaro.Work/blob/main/README.md#performance) and
+  [limitations](https://github.com/andrton/Moltaro.Work/blob/main/README.md#limitations).
+- [Guide](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md): what each database
+  needs, the options and their defaults, the handler's rules, deployment, the log lines and the
+  metrics.
+- [Storage](https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md): the provider
+  contract and what the schema of each database means.
+- [Samples](https://github.com/andrton/Moltaro.Work/tree/main/src/Moltaro.Work.Samples): each
+  folder one sample, read in order.
+- Explanations, as pages, the first three animated:
+  [the three shapes](https://andrton.github.io/Moltaro.Work/explanations/shapes.html),
+  [how an item is claimed, leased and fenced](https://andrton.github.io/Moltaro.Work/explanations/claim-lease-fence.html),
+  [how a worker wakes without polling](https://andrton.github.io/Moltaro.Work/explanations/waking.html)
+  and [how the library is built](https://andrton.github.io/Moltaro.Work/explanations/architecture.html).
+
+## License
+
+[Apache License 2.0](https://github.com/andrton/Moltaro.Work/blob/main/LICENSE)

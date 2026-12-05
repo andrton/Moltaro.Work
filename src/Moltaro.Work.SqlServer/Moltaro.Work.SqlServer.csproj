@@ -1,7 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <Description>The SQL Server provider of Moltaro.Work, durable background work for .NET in the application's own database: the store of the items on SQL Server 2019 or later and Azure SQL Database, with the versioned schema script of its tables, which the store applies where it is missing, or the application with its own migration tool.</Description>
+    <Description>The SQL Server provider of Moltaro.Work, durable background work for .NET in the application's own database. It holds the store on SQL Server 2019 or later and Azure SQL Database and the versioned script of its schema.</Description>
+    <PackageTags>$(PackageTags);sqlserver</PackageTags>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
   </PropertyGroup>
 

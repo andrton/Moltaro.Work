@@ -28,7 +28,7 @@ of its modules, tables or customers, in code, tests, samples or documents.
 
 | Path | Contents |
 | --- | --- |
-| `src` | The solution, every project and the build settings. Run `dotnet` from here. The solution holds the projects created so far |
+| `src` | The solution, every project and the build settings, and `PackageReadme.md`, the README that every package carries to nuget.org. Run `dotnet` from here. The solution holds the projects created so far |
 | `docs/guide.md` | Configuration and operation, for a developer who uses the library: the options and their defaults, the handler's rules, deployment, the log lines, the metrics, a checklist per database and every limitation |
 | `docs/concept.md` | Where the library comes from, its semantics, decisions, non-goals and quality bar |
 | `docs/storage.md` | The provider contract and what the schema of each database means, written with the sprint that introduces them; the schema itself is the provider's script |
@@ -293,7 +293,8 @@ Writing code:
   tests of its own against its guarantees. A committed test changes its assertion only with the
   coordinator's agreement, and the commit says why.
 - **Samples and README code.** Every sample runs to the end with `dotnet run`. Code shown in
-  `README.md` and in `docs/guide.md` must compile against the current contract.
+  `README.md`, `docs/guide.md` and `src/PackageReadme.md` must compile against the current
+  contract.
 - **Samples are read in order.** Each sample of `Moltaro.Work.Samples` has a folder of its own,
   numbered from `01` so that the folders sort in the order they are read, such as `01-Start`. Its
   namespace is the folder's name without the number, `Moltaro.Work.Samples.Start`, because a C#
