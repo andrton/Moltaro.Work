@@ -162,21 +162,22 @@ public abstract class RetriesConformance
         };
 
         await using var worker = ConformanceWorker.Start(store, queue, handler, options);
-        await timedOut.Task.WaitAsync(cancellationToken);
-
-        // No heartbeat renews the lease after the timeout: once it ended by the database's clock, the next claim takes
-        // the item, and that is an attempt.
-        await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
-        IWorkStore other = _database.CreateStore();
         WorkClaim next;
 
         try
         {
+            await timedOut.Task.WaitAsync(cancellationToken);
+
+            // No heartbeat renews the lease after the timeout: once it ended by the database's clock, the next claim
+            // takes the item, and that is an attempt.
+            await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
+            IWorkStore other = _database.CreateStore();
             next = Assert.Single((await other.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
         }
         finally
         {
-            // The handler ends also when the claim's assertion failed, so that the stop does not wait for it for ever.
+            // The handler ends also when a wait, a statement or the claim's assertion failed, so that the stop does not
+            // wait for it for ever.
             release.TrySetResult(WorkHandlerResult.Completed);
         }
 
@@ -469,7 +470,9 @@ public abstract class RetriesConformance
         }
     }
 
-    // Rule 7: the backoff doubles after each failed attempt, by the database's clock, and the last attempt gives up.
+    // Rule 7: the backoff doubles after each failed attempt, by the database's clock, and the last attempt gives up. The
+    // database's clock runs on while the case's clock stands, so each deadline is checked to lie within the last 5
+    // seconds of its backoff: a delay that did not double fails, and AttemptPolicyTests holds the exact doubling.
     [Fact]
     public async Task An_item_that_keeps_failing_is_retried_after_a_doubling_backoff_and_is_dead_after_its_attempt_limit_with_its_text()
     {
@@ -498,7 +501,7 @@ public abstract class RetriesConformance
 
         // 10 seconds after the first attempt.
         await clock.WaitForTimerAsync(start + TimeSpan.FromSeconds(10), cancellationToken);
-        Assert.False(clock.IsTimerDueBy(start + TimeSpan.FromSeconds(9)));
+        Assert.False(clock.IsTimerDueBy(start + TimeSpan.FromSeconds(5)));
         await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(10), cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(10));
 
@@ -508,7 +511,7 @@ public abstract class RetriesConformance
 
         // 20 seconds after the second attempt, which ran at 10.
         await clock.WaitForTimerAsync(start + TimeSpan.FromSeconds(30), cancellationToken);
-        Assert.False(clock.IsTimerDueBy(start + TimeSpan.FromSeconds(29)));
+        Assert.False(clock.IsTimerDueBy(start + TimeSpan.FromSeconds(25)));
         await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(20), cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(20));
 
