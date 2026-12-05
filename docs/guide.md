@@ -27,7 +27,7 @@ the version below or later; its tests run on that version:
 | Database | Driver |
 | --- | --- |
 | PostgreSQL | Npgsql 10.0.0 |
-| SQL Server | Microsoft.Data.SqlClient 6.1.1 |
+| SQL Server | Microsoft.Data.SqlClient 6.1.1, with System.Security.Cryptography.Pkcs 10.0.13 |
 | MySQL | MySqlConnector 2.6.1 |
 
 ### PostgreSQL

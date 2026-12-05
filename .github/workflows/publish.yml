@@ -80,9 +80,11 @@ jobs:
       - name: Take the version from the tag
         run: echo "PACKAGE_VERSION=${GITHUB_REF_NAME#v}" >> "$GITHUB_ENV"
       # Before anything is built or pushed, so that no package reaches nuget.org without the
-      # notes of its Release.
+      # notes of its Release: the awk of the release job must find a line of text.
       - name: Refuse a version that has no section in CHANGELOG.md
-        run: grep -qxF "## $PACKAGE_VERSION" ../CHANGELOG.md
+        run: |
+          version="$PACKAGE_VERSION"
+          awk -v heading="## $version" '$0 == heading { found = 1; next } found && /^## / { exit } found' ../CHANGELOG.md | grep -q '[^[:space:]]'
       - run: dotnet build --configuration Release -p:Version=$PACKAGE_VERSION
       - run: dotnet test --configuration Release --no-build
       - run: dotnet pack --configuration Release --no-build -p:Version=$PACKAGE_VERSION --output ../artifacts
@@ -106,7 +108,10 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The job may write to the repository, and needs no token in .git/config.
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       # The notes start with the section of the version in CHANGELOG.md: the lines between its
       # heading and the next one.
       - name: Write the notes of the release
