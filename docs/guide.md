@@ -248,8 +248,8 @@ items of one queue that must never run at once share a scope instead.
   for a retry. A mark to run again, from an enqueue while the item was held, stays through the
   defer: the item still waits for its delay, and runs once more after the run that completes it.
 - **A log or run item** keeps its key active while it waits after a defer.
-- **Each deferral costs** a claim, a run of the handler and one write, so a short delay is the
-  application polling its own condition.
+- **Each deferral costs** a claim, a run of the handler, one write and the look that follows
+  it, so a short delay is the application polling its own condition.
 - **A zero delay** makes the item due at once, so a handler that keeps deferring by zero has its
   item claimed again and again. A delay is zero to 3650 days; any other gives
   `ArgumentOutOfRangeException`.
@@ -380,10 +380,12 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **A lost wake costs up to an idle bound:** without a reachable signal host, or without
   `WakeAsync` after a commit, new items start at the workers' idle bound.
   [Deployment](#deployment).
-- **A retry's or a defer's due time can wait for an idle bound:** only the worker that wrote it
-  knows it, and when a due item that only that worker's look found, one committed without a
-  wake or left by a dead holder, fills its lanes, no worker is woken at that due time; the item
-  then starts at the latest at another worker's idle bound.
+- **A due time can wait for an idle bound:** a worker remembers one claimable time, the
+  earliest it knows. When a look finds an earlier due item that no other worker knows of, such
+  as one committed without a wake, one left by a holder that died, or a later one known to this
+  worker alone, and the claim of it fills the worker's lanes, no other worker is told of a later
+  due time, such as that of the worker's own retry or defer. That item starts when a lane of the
+  worker frees, or at the latest at another worker's idle bound.
   [How a worker wakes](explanations/waking.md).
 - **No limit to deferring:** an item whose handler keeps deferring waits forever, is never dead
   and writes no log line; the counter `moltaro.work.deferrals` shows it, and a handler that

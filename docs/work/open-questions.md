@@ -40,7 +40,14 @@ An entry is numbered `Q1`, `Q2`, … and keeps its number for good:
 
 ## Open
 
-No question is open.
+### Q12. A due time that a busy worker alone knows
+
+| | |
+| --- | --- |
+| **Found** | 5 December 2026, Epic 2 S1, the breaker and the independent review, round 2 |
+| **Question** | A worker remembers one claimable time, the earliest it knows. When a claim at that time fills its lanes, a later due time that it alone knows is handed on to no one: a retry's or a defer's that it wrote, or an item's whose wake reached only it. The item then starts when a lane of that worker frees, or at the latest at another worker's idle bound. Should the claim also say how long until the queue's next claimable item, so that a busy worker always knows its next due time and hands it on, with no added statement? Or is the limitation kept? |
+| **Until answered** | The guide states the limitation; the waking explanation and the remarks of `WorkWorker.RunAsync` promise no more; concept rule 3's bound holds |
+| **Decides** | The owner |
 
 ## Answered
 

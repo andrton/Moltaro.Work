@@ -89,11 +89,12 @@ second worker of the same queue. Times are by worker 1's clock.
    for a retry, and worker 1 writes it with the queue's backoff of 10 seconds. The retry's due
    time, 10:06:20, becomes the claimable time when it is earlier than the one known
    (`DueAgain`), also when the freed lane claims at once, without a look. A handler's defer
-   brings the due time of its delay the same way. Only worker 1 knows that time: when a look of
-   the freed lane finds an earlier due item, one committed without a wake or left by a holder
-   that died, and the claim of it fills the lanes, the look's time replaces it, and the item
-   starts at the latest at another worker's idle bound, a
-   [limitation](../guide.md#limitations). Held by
+   brings the due time of its delay the same way. Worker 1 remembers one claimable time, the
+   earliest it knows: when a look finds an earlier due item that no other worker knows of, such
+   as one committed without a wake, one left by a holder that died, or a later one known to
+   worker 1 alone, and the claim of it fills the lanes, no other worker is told of the retry's
+   due time, and the item starts when a lane of worker 1 frees, or at the latest at another
+   worker's idle bound, a [limitation](../guide.md#limitations). Held by
    `WaitStateTests.After_a_retry_or_a_defer_the_claimable_time_is_the_earlier_of_its_due_time_and_the_one_the_look_found`,
    `RetriesConformance.A_failed_item_starts_again_after_its_backoff_by_the_database_clock_without_a_signal`,
    `RetriesConformance.A_retried_item_whose_workers_one_lane_another_item_keeps_busy_wakes_another_member_at_its_due_time_once`,
@@ -137,8 +138,9 @@ in `src/Moltaro.Work.TestSupport/Conformance` and run on each database.
 - **New work starts within a wake-up.** A commit followed by `WakeAsync` starts a free lane at
   once. Without the wake, the item starts at the latest after an idle bound.
 - **A due item starts at its due time.** A worker with a free lane claims it then; a worker
-  without one hands it on to a worker that waits. The due time of a retry or a defer can wait
-  for an idle bound in one rare case, a [limitation](../guide.md#limitations).
+  without one hands it on to a worker that waits. A later due time that no other worker knows
+  of, such as that of a worker's own retry or defer, can wait for an idle bound once the claim
+  of an earlier item fills that worker's lanes, a [limitation](../guide.md#limitations).
 - **A dead holder costs at most an idle bound after its lease.** A look finds the ended lease
   at once, and the next look comes at the latest an idle bound after the last.
 - **Expired items are deleted in bounded batches,** at their expiry or at most an idle bound
