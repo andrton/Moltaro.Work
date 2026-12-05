@@ -4,8 +4,8 @@ namespace Moltaro.Work.TestSupport.Conformance;
 
 // The real database of a provider's conformance suite, derived once by each provider's test project: the suite of
 // PostgreSQL and of SQL Server has one database per run, which every test shares, and MySQL's one database per test
-// class, whose cases run one after another. The database is created, given the provider's schema script and dropped at
-// the end. Its tests share it, each with queues of its own name, so that no test sees the items of another. It also
+// class, whose cases run one after another. The database is created, given the provider's schema scripts and dropped
+// at the end. Its tests share it, each with queues of its own name, so that no test sees the items of another. It also
 // holds the steps that the cases of several areas share.
 public abstract class ConformanceDatabase : IAsyncDisposable
 {
@@ -36,8 +36,36 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     // Drops the database.
     public abstract ValueTask DisposeAsync();
 
+    // The provider's schema script of one version, as GetSchemaScript of its store returns it.
+    public abstract string GetSchemaScript(int version);
+
+    // Applies the provider's schema script of one version to the database, as a migration tool does: in one
+    // transaction where the database's DDL is transactional.
+    public abstract Task ApplySchemaScriptAsync(int version, CancellationToken cancellationToken);
+
     // An open connection to the database, for a transaction of the caller. The caller disposes it.
     public abstract Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken);
+
+    // Every row of the schema's version table, in order: one row, the schema's version, once a call or a script
+    // completed.
+    public async Task<List<int>> ReadSchemaVersionsAsync(CancellationToken cancellationToken)
+    {
+        await using DbConnection connection = await OpenConnectionAsync(cancellationToken);
+        await using DbCommand read = connection.CreateCommand();
+        read.CommandText = "SELECT version FROM moltaro_work_schema ORDER BY version";
+
+        var versions = new List<int>();
+
+        await using (DbDataReader reader = await read.ExecuteReaderAsync(cancellationToken))
+        {
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                versions.Add(reader.GetInt32(0));
+            }
+        }
+
+        return versions;
+    }
 
     // Completes once a session waits for a lock that the transaction of blocker holds, as the overload below.
     public Task WaitUntilBlockedAsync(DbConnection blocker, CancellationToken cancellationToken)

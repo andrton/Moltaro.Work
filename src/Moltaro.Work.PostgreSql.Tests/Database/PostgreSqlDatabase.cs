@@ -9,7 +9,7 @@ using Npgsql;
 namespace Moltaro.Work.PostgreSql.Tests.Database;
 
 // The database of one test run: created empty on the server that MOLTARO_WORK_POSTGRESQL names, given the schema
-// script, shared by every test of the run and dropped at its end. Without the variable every test fails, because a
+// scripts, shared by every test of the run and dropped at its end. Without the variable every test fails, because a
 // provider is never tested without its database. A case of the area Schema gets an empty database of its own.
 public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
 {
@@ -49,13 +49,7 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         await CreateAsync("UTF8", cancellationToken);
-
-        // The script runs in one transaction, so that a failure leaves no half of the schema behind.
-        await using NpgsqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
-        await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
-        await using var apply = new NpgsqlCommand(PostgreSqlWorkStore.GetSchemaScript(1), connection, transaction);
-        await apply.ExecuteNonQueryAsync(cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
+        await ApplySchemaScriptAsync(1, cancellationToken);
     }
 
     public override async ValueTask DisposeAsync()
@@ -97,6 +91,21 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
         await empty.CreateAsync(encoding, cancellationToken);
 
         return empty;
+    }
+
+    public override string GetSchemaScript(int version)
+    {
+        return PostgreSqlWorkStore.GetSchemaScript(version);
+    }
+
+    // The script runs in one transaction, so that a failure leaves no half of it behind.
+    public override async Task ApplySchemaScriptAsync(int version, CancellationToken cancellationToken)
+    {
+        await using NpgsqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
+        await using NpgsqlTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await using var apply = new NpgsqlCommand(GetSchemaScript(version), connection, transaction);
+        await apply.ExecuteNonQueryAsync(cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
     }
 
     public override IWorkStore CreateStore()

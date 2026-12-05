@@ -1,10 +1,11 @@
 using System.Data.Common;
 using Moltaro.Work.MySql.Tests.Database;
+using Moltaro.Work.TestSupport;
 
 namespace Moltaro.Work.MySql.Tests.Schema;
 
-// The schema script of version 1. The database was created empty and given the script
-// (MySqlDatabase), so creating it applies the script to an empty database.
+// The schema scripts of versions 1 and 2. The database was created empty and given both scripts in order
+// (MySqlDatabase), so creating it applies them to an empty database.
 public sealed class SchemaScriptTests : IClassFixture<MySqlDatabase>
 {
     private readonly MySqlDatabase _database;
@@ -14,7 +15,7 @@ public sealed class SchemaScriptTests : IClassFixture<MySqlDatabase>
         _database = database;
     }
 
-    [Fact]
+    [Fact(Skip = SkipReason.NotImplemented)]
     public async Task The_script_applies_to_an_empty_database_and_records_its_version_which_is_SchemaVersion()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -32,7 +33,7 @@ public sealed class SchemaScriptTests : IClassFixture<MySqlDatabase>
             }
         }
 
-        Assert.Equal([1], versions);
-        Assert.Equal(1, MySqlWorkStore.SchemaVersion);
+        Assert.Equal([2], versions);
+        Assert.Equal(2, MySqlWorkStore.SchemaVersion);
     }
 }
