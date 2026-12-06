@@ -260,7 +260,11 @@ public sealed class HandOutWorkStore : IWorkStore
                 claims.Add(claim);
             }
 
-            return Task.FromResult(new WorkClaimResult(claims, MoreClaimable: _claims.Count > 0));
+            return Task.FromResult(new WorkClaimResult(
+                claims,
+                MoreClaimable: _claims.Count > 0,
+                UntilDue: null,
+                ReportDue: false));
         }
     }
 

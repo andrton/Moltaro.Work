@@ -220,7 +220,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                     moreClaimable = reader.GetBoolean(6);
                 }
 
-                return new WorkClaimResult(claims, moreClaimable);
+                return new WorkClaimResult(claims, moreClaimable, UntilDue: null, ReportDue: false);
             },
             commitWithoutToken: false,
             cancellationToken);

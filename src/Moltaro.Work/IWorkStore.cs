@@ -164,8 +164,9 @@ public interface IWorkStore
     /// <param name="lease">The lease of each claim, counted from the database's now.</param>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
     /// <returns>
-    /// The claims, at most <paramref name="count"/> and empty when nothing was claimable, and whether the claim found a
-    /// claimable item beyond those it took, as <see cref="WorkClaimResult"/> describes.
+    /// The claims, at most <paramref name="count"/> and empty when nothing was claimable; whether the claim found a
+    /// claimable item beyond those it took; the time until the queue's next waiting item falls due; and whether a report
+    /// of a dead item was due; as <see cref="WorkClaimResult"/> describes.
     /// </returns>
     /// <remarks>
     /// <para>
@@ -180,6 +181,14 @@ public interface IWorkStore
     /// claimable item more than <paramref name="count"/>, skipping locked items, and takes <paramref name="count"/>.
     /// The item it read and did not take stays locked until the claim's transaction ends, so that a concurrent claim
     /// skips it; the caller that learns of it hands the queue's signal on.
+    /// </para>
+    /// <para>
+    /// In the same round trip the claim also reads, without a lock, how long until the queue's next waiting item falls
+    /// due and whether one of its reports is due, as <see cref="WorkClaimResult.UntilDue"/> and
+    /// <see cref="WorkClaimResult.ReportDue"/> say, so that a worker whose claim filled its lanes knows its next due
+    /// time and a due report with no round trip more. It reads both from the now at which it chose its items, so that
+    /// no item falls due between what it took and what it says comes next; a claim that found nothing to claim may read
+    /// them at a later now of the same round trip. Neither read waits for a transaction.
     /// </para>
     /// </remarks>
     Task<WorkClaimResult> ClaimAsync(WorkQueue queue, int count, TimeSpan lease, CancellationToken cancellationToken);

@@ -106,6 +106,17 @@ internal readonly record struct WaitState(
         return ClaimableAt <= sentAt ? this with { ClaimableAt = null } : this;
     }
 
+    // A claim whose answer came at now, by the client's clock after the answer, found the time until the queue's next
+    // waiting item falls due, or none, and whether a report was due. The claimable time becomes now plus untilDue, or
+    // none, in place of the one known: the claim took that one, found it beyond its count, or found it gone. It comes
+    // from no look, so LookReturnedZero is cleared. When reportDue, ReportAt becomes now unless it is reached already,
+    // and AfterEmptyTake is cleared with it: a report time that is reached stays as it is, so a locked report that an
+    // empty take made count as none still counts as none.
+    public WaitState Claimed(DateTimeOffset now, TimeSpan? untilDue, bool reportDue)
+    {
+        throw new NotSupportedException("A claim's next due times are not implemented yet.");
+    }
+
     // Whether the last look is an idle bound old at now, so that a claim that filled its free lanes is followed by a
     // look, and a worker whose claims keep finding more still deletes expired items and reports its gauges.
     public bool IsLookIdleBoundOld(DateTimeOffset now, TimeSpan idleBound)

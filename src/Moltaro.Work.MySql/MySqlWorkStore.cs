@@ -244,7 +244,7 @@ public sealed class MySqlWorkStore : IWorkStore
 
                 // More is claimable when the claim locked an item beyond its count and took its count, so a scoped claim
                 // that lost a race for a scope reports none.
-                return new WorkClaimResult(claims, found > count && claims.Count == count);
+                return new WorkClaimResult(claims, found > count && claims.Count == count, UntilDue: null, ReportDue: false);
             },
             commitWithoutToken: false,
             cancellationToken);
