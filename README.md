@@ -338,6 +338,28 @@ MySQL 8.4.13 in Docker on the same machine, through Npgsql 10.0.0, Microsoft.Dat
   79.5 and 91.2 on PostgreSQL, 163.9 and 190.1 on SQL Server, 220.6 and 242.8 on MySQL. A
   drain by more than one worker is not measured.
 
+What finishing a short item costs, with `HandleInTransaction` off and on: a coalescing queue
+whose handler updates one row of an application table, 5,000 items drained by one worker of 20
+lanes. Off, the handler opens a connection and a transaction of its own; on, it writes in the
+worker's. Counted on the client, per item:
+
+| | Connections | Round trips | Statements | Commits | Items per second |
+| --- | --- | --- | --- | --- | --- |
+| PostgreSQL, off | 3.00 | 6.00 | 3.00 | 3.00 | 214 |
+| PostgreSQL, on | 2.00 | 5.00 | 3.00 | 2.00 | 240 |
+| SQL Server, off | 3.00 | 9.00 | 3.00 | 3.00 | 86 |
+| SQL Server, on | 2.00 | 7.01 | 3.00 | 2.00 | 69 |
+| MySQL, off | 3.00 | 9.01 | 3.00 | 3.00 | 72 |
+| MySQL, on | 2.00 | 7.01 | 3.00 | 2.00 | 83 |
+
+- **Statements** are the commands sent, as the tests count them, BEGIN and COMMIT counting as
+  none: the claim, the handler's update and the completion. The worker claims for each lane
+  that an attempt frees, so each item here has a claim of its own.
+- **Round trips** follow from the counts by each driver's rule: a command is one round trip,
+  however many statements it holds, and so is a commit. Npgsql sends a BEGIN with the next
+  command; Microsoft.Data.SqlClient and MySqlConnector send a begin as a request of its own.
+  Opening a connection from the pool counts as a connection, not as a round trip.
+
 To measure on another machine, run `dotnet run --project Moltaro.Work.Measurements -c Release`
 from `src`, with the variables of [Building](#building).
 
