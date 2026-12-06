@@ -82,7 +82,7 @@ public abstract class ShapesConformance
         Assert.Equal(WorkEnqueueStatusEnum.KeyActive, whileHeld.Status);
         Assert.Equal(first.ItemId, whileHeld.ItemId);
 
-        Assert.True(await store.CompleteAsync(claim, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, claim, cancellationToken));
         WorkEnqueueResult next = await EnqueueCommittedAsync(store, queue, "mail-7", "{}", cancellationToken);
 
         Assert.Equal(WorkEnqueueStatusEnum.Added, next.Status);
@@ -178,7 +178,7 @@ public abstract class ShapesConformance
         WorkEnqueueResult enqueued = await EnqueueCommittedAsync(store, queue, key: null, "{}", cancellationToken);
         WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
-        Assert.True(await store.CompleteAsync(claim, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, claim, cancellationToken));
 
         Assert.Null(await ReadItemAsync(enqueued.ItemId, cancellationToken));
     }
@@ -194,11 +194,11 @@ public abstract class ShapesConformance
         IWorkStore store = _database.CreateStore();
         WorkEnqueueResult enqueued = await EnqueueCommittedAsync(store, queue, key: null, "{}", cancellationToken);
         WorkClaim first = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
-        Assert.True(await store.RetryAsync(first, TimeSpan.FromSeconds(10), "The file was locked.", cancellationToken));
+        Assert.True(await store.RetryAsync(null, first, TimeSpan.FromSeconds(10), "The file was locked.", cancellationToken));
         await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(10), cancellationToken);
         WorkClaim second = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
-        Assert.True(await store.CompleteAsync(second, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, second, cancellationToken));
 
         (int State, int Attempts, DateTime EnqueuedAt, DateTime? ClaimedAt, DateTime? FinishedAt, string? Reason)? row =
             await ReadItemAsync(enqueued.ItemId, cancellationToken);
@@ -243,7 +243,7 @@ public abstract class ShapesConformance
 
         WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.Equal(active.ItemId, claim.Item.Id);
-        Assert.True(await store.CompleteAsync(claim, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, claim, cancellationToken));
         Assert.Equal(WorkRequeueStatusEnum.Requeued, await store.RequeueAsync(queue, dead.ItemId, cancellationToken));
     }
 

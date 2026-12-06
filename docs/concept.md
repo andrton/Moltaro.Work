@@ -69,6 +69,7 @@ dashboard.
 | Lease | The time a claimed item belongs to one worker |
 | Fence | A token issued with each claim; every later write of that holder must present it |
 | Attempt | One claim of an item |
+| Handler's transaction | Under the queue's option `HandleInTransaction`, the transaction that the worker begins for an attempt: the handler writes and enqueues in it, and the worker writes the attempt's outcome in it, as its last statement, and commits it or rolls it back |
 | Dead item | An item given up after its last attempt, kept with its reason |
 | Report | The call of the queue's handler for a dead item, with the item and its reason: pending from the give-up that made the item dead until a call succeeds |
 | Retention | How long finished and dead items are kept before they are deleted |
@@ -101,7 +102,7 @@ dashboard.
 2. **New work wakes a worker.** After the application commits the enqueuing transaction, it
    wakes the workers of the queues it enqueued into in one call, which sets each queue's
    signal through Moltaro.Signals, or the integration of its data access layer does. The
-   library never commits or rolls back the application's transaction.
+   library never commits or rolls back a transaction that the application began.
 3. **Waiting is bounded without polling.** A worker waits for its queue's signal or until
    the earliest due time it knows, whichever comes first. When nothing is due it waits at
    most an idle bound, an option. That bound alone limits how long an item waits when the
@@ -123,7 +124,10 @@ dashboard.
 8. **Retry state lives in the item**, never in memory, so a restart loses nothing.
 9. **At least once.** A handler may run more than once for an item, for example when its
    lease is lost after its effect. Handlers are written to be idempotent. The library never
-   lets two holders complete the same item.
+   lets two holders complete the same item. Under the queue's option `HandleInTransaction`,
+   the handler's writes in the transaction that the worker opens for its attempt commit only
+   together with that attempt's outcome, which the fence refuses to a holder whose lease was
+   reclaimed.
 10. **Scope serializes.** In a queue that declares scopes, an item is not claimed while
     another item of its scope is held. A scope serializes; it does not order: an item waiting
     for a retry, or deferred, lets the next item of its scope run first.
@@ -147,6 +151,9 @@ A provider implements the store operations of the core for one database:
 - heartbeat;
 - complete, retry, give up and release with a delay, all fenced; a give-up that makes an
   item dead writes its pending report;
+- begin a transaction for a handler, under the queue's option `HandleInTransaction`, and run
+  the fenced writes in it, or in a transaction of its own; a write in a transaction that the
+  session has left fails;
 - requeue;
 - take the due reports of dead items, and complete a report;
 - the earliest due time;
@@ -190,7 +197,7 @@ the host stops.
 | --- | --- | --- |
 | D1 | Work is stored in the application's own database and enqueued in its transaction, through ADO.NET | The item commits or rolls back with the write that created it; no outbox in front of the queue |
 | D2 | Three shapes: coalescing, log and run, on one mechanism | They cover the work a platform has; the machinery is the same |
-| D3 | At least once, with fencing; no exactly-once | Exactly-once needs the handler's effects in the same transaction, which a general library cannot own |
+| D3 | At least once, with fencing; no exactly-once execution. Under the queue's option `HandleInTransaction`, a handler's writes in the transaction that the worker opens for its attempt commit only together with that attempt's outcome, and only while the attempt's claim holds the item | A handler may run again after a lost lease, and a general library cannot own a handler's effects outside its database. The writes in that database it can fence: the outcome is the last statement of the handler's transaction, so a holder whose lease was reclaimed rolls its writes back, and an item's completion commits with the writes of one attempt alone |
 | D4 | The database's clock decides due times and leases | Workers on different machines agree without synchronized clocks |
 | D5 | Retry state, attempt limit and dead items live in the item; requeue is explicit | A restart loses nothing, and a poison item stops retrying |
 | D6 | Every queue has a retention, deleted in bounded batches | Nothing grows forever |
@@ -211,7 +218,9 @@ the host stops.
 **Not provided:**
 - a message broker or delivery of one item to many consumers;
 - an enqueue outside the application's transaction: the application opens one and joins it;
-- exactly-once execution;
+- exactly-once execution: a handler may run more than once for an item. Under
+  `HandleInTransaction` its writes in the worker's transaction commit only with its attempt's
+  outcome, but its other effects, such as a mail it sends, may happen more than once;
 - priorities and ordering across scopes;
 - cron expressions;
 - workflows and sagas;
@@ -254,11 +263,11 @@ which each provider's test project runs on its real database.
 | 2. New work wakes a worker | Conformance, `WorkerConformance`: a commit and its wake start the handler without moving a clock; `EnqueueConformance`: the wake signals each queue enqueued into once |
 | 3. Waiting is bounded without polling | Policy, `WaitDeadlineTests` and `WaitStateTests`: the wait is the shorter of the next due time and the idle bound; conformance, `WorkerConformance`: no statement while idle, none for a locked due item, two workers share a burst |
 | 4. A claim is exclusive | Conformance, `ClaimsConformance`: many claimers at once never return one item twice |
-| 5. Every write of a holder is fenced | Conformance, `ClaimsConformance` and `RetriesConformance`: every write with a reclaimed fence is refused |
+| 5. Every write of a holder is fenced | Conformance, `ClaimsConformance` and `RetriesConformance`: every write with a reclaimed fence is refused; `HandlerTransactionConformance`: so is every result written in the handler's transaction, also after the session left it |
 | 6. A lease is kept alive while the handler runs | Conformance, `ClaimsConformance`: a heartbeat moves the lease, and an ended lease makes the item claimable and counts the attempt; `WorkerConformance`: heartbeats keep the item of a long handler until its attempt timeout; policy, `LeasePolicyTests`: the lease's end |
 | 7. Failure is retried, then given up | Policy, `AttemptPolicyTests`: the delay of each attempt, giving up after the limit, a defer at any attempt; conformance, `RetriesConformance`: retry, dead with its reason, requeue; `DeferConformance`: a defer gives its attempt back and never makes an item dead |
 | 8. Retry state lives in the item | Conformance, `RetriesConformance`: a new store and a new worker continue the attempts |
-| 9. At least once | Conformance, `ClaimsConformance`: of two holders of one item, only the current one completes it |
+| 9. At least once | Conformance, `ClaimsConformance`: of two holders of one item, only the current one completes it; `HandlerTransactionConformance`: the handler's writes in its transaction commit with each outcome of its attempt, and are rolled back with a refused one, a failure and a throw; policy, `AttemptPolicyTests`: the outcome is written in the handler's transaction only after a result |
 | 10. Scope serializes | Conformance, `ScopesConformance`: no claim while an item of the scope is held, also under concurrent claimers |
 | 11. Nothing grows forever | Conformance, `RetentionConformance`: bounded batches, never an item that is not finished or dead; policy, `WaitDeadlineTests`: the wait includes the next expiry |
 | 12. The database's clock decides | The review of the SQL: every comparison of a due time or a lease end uses the database's time function, and no provider sends a time of the worker |

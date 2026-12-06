@@ -12,15 +12,16 @@ internal sealed class WorkLanes
 
     private readonly CancellationToken _stoppingToken;
 
-    // The run of each attempt on a lane, with its attempt. Start adds a run, and TakeEnded takes an ended one out.
-    private readonly Dictionary<Task<WorkAttemptEndedEventArgs>, WorkAttempt> _running = [];
+    // The task of each attempt on a lane, with its attempt. StartAttempt adds a task, and TakeEndedAttempt takes an
+    // ended one out.
+    private readonly Dictionary<Task<WorkAttemptEndedEventArgs>, WorkAttempt> _attempts = [];
 
-    // The run of each report on a lane, with its report. StartReport adds a run, and TakeEndedReport takes an ended one
-    // out.
+    // The task of each report on a lane, with its report. StartReport adds a task, and TakeEndedReport takes an ended
+    // one out.
     private readonly Dictionary<Task<Exception?>, WorkReport> _reports = [];
 
-    // The first end among the runs of _running and _reports, made again only when a run starts or an end is taken out,
-    // so that a wait registers no continuation on every run each time; null while no lane is busy.
+    // The first end among the tasks of _attempts and _reports, made again only when a task starts or an end is taken
+    // out, so that a wait registers no continuation on every task each time; null while no lane is busy.
     private Task<Task>? _firstEnd;
 
     // When the last heartbeat began, by the client's clock, whether it sent a statement or not; null before the first.
@@ -41,7 +42,7 @@ internal sealed class WorkLanes
     }
 
     // The lanes that run neither an attempt nor a report.
-    public int Free => _worker.Lanes - _running.Count - _reports.Count;
+    public int Free => _worker.Lanes - _attempts.Count - _reports.Count;
 
     // When the next heartbeat is due, by the client's clock; null while no attempt runs. It is HeartbeatInterval after
     // the earliest renewal of the running attempts, or after the last heartbeat when that began later, so that an
@@ -53,7 +54,7 @@ internal sealed class WorkLanes
     {
         get
         {
-            if (_running.Count == 0)
+            if (_attempts.Count == 0)
             {
                 return null;
             }
@@ -63,7 +64,7 @@ internal sealed class WorkLanes
                 return retryAt;
             }
 
-            DateTimeOffset from = _running.Values.Min(attempt => attempt.RenewalSentAt);
+            DateTimeOffset from = _attempts.Values.Min(attempt => attempt.RenewalSentAt);
 
             if (_lastHeartbeatAt > from)
             {
@@ -76,11 +77,11 @@ internal sealed class WorkLanes
 
     // Starts an attempt of the claim on a free lane; claimSentAt is when the claim was sent, by the client's clock. The
     // attempt runs on the thread pool, so that no handler runs on the worker's loop.
-    public void Start(WorkClaim claim, DateTimeOffset claimSentAt)
+    public void StartAttempt(WorkClaim claim, DateTimeOffset claimSentAt)
     {
         var attempt = new WorkAttempt(_worker, claim, claimSentAt, _stoppingToken);
 
-        _running.Add(Task.Run(attempt.RunAsync), attempt);
+        _attempts.Add(Task.Run(attempt.RunAsync), attempt);
         _firstEnd = FirstEnd();
     }
 
@@ -95,25 +96,25 @@ internal sealed class WorkLanes
         _firstEnd = FirstEnd();
     }
 
-    // Completes when an attempt or a report has ended, as its RunAsync completed; TakeEnded or TakeEndedReport then
-    // takes it out, as ReportEnded tells. Null while no lane is busy. It changes nothing of the lanes.
+    // Completes when an attempt or a report has ended, as its RunAsync completed; TakeEndedAttempt or TakeEndedReport
+    // then takes it out, as ReportEnded tells. Null while no lane is busy. It changes nothing of the lanes.
     public Task? Ended => _firstEnd;
 
-    // Once Ended completed, whether the run that ended is a report's.
+    // Once Ended completed, whether the task that ended is a report's.
     public bool ReportEnded => _firstEnd!.Result is Task<Exception?>;
 
-    // Once Ended completed with an attempt's run, takes that attempt out of the lanes, its lane free again, disposes it,
-    // and returns its run for the loop to report. A run that ended cancelled, as when the store's write threw
+    // Once Ended completed with an attempt's task, takes that attempt out of the lanes, its lane free again, disposes
+    // it, and returns its task for the loop to report. A task that ended cancelled, as when the store's write threw
     // OperationCanceledException without a cancellation of its own, has nothing written to report.
-    public Task<WorkAttemptEndedEventArgs> TakeEnded()
+    public Task<WorkAttemptEndedEventArgs> TakeEndedAttempt()
     {
         var ended = (Task<WorkAttemptEndedEventArgs>)_firstEnd!.Result;
 
-        _running.Remove(ended, out WorkAttempt? attempt);
+        _attempts.Remove(ended, out WorkAttempt? attempt);
         attempt!.Dispose();
         _firstEnd = FirstEnd();
 
-        if (_running.Count == 0)
+        if (_attempts.Count == 0)
         {
             _heartbeatRetryAt = null;
             _heartbeatCutAt = null;
@@ -122,8 +123,8 @@ internal sealed class WorkLanes
         return ended;
     }
 
-    // Once Ended completed with a report's run, takes that report out of the lanes, its lane free again, disposes it,
-    // and returns it with its run for the loop to report.
+    // Once Ended completed with a report's task, takes that report out of the lanes, its lane free again, disposes it,
+    // and returns it with its task for the loop to report.
     public (WorkReport Report, Task<Exception?> Run) TakeEndedReport()
     {
         var ended = (Task<Exception?>)_firstEnd!.Result;
@@ -152,7 +153,7 @@ internal sealed class WorkLanes
         // claims it was given, which a claim's own equality, by reference, finds.
         DateTimeOffset endedBy = _heartbeatCutAt > sentAt ? _heartbeatCutAt.Value : sentAt;
         _heartbeatCutAt = null;
-        Dictionary<WorkClaim, WorkAttempt> renewing = _running.Values
+        Dictionary<WorkClaim, WorkAttempt> renewing = _attempts.Values
             .Where(attempt => attempt.Renewing && LeasePolicy.GetLeaseEnd(attempt.RenewalSentAt, _worker.LeaseDuration) > endedBy)
             .ToDictionary(attempt => attempt.Claim);
 
@@ -195,14 +196,14 @@ internal sealed class WorkLanes
         }
     }
 
-    // The first end among the runs of the attempts and the reports; null while no lane is busy.
+    // The first end among the tasks of the attempts and the reports; null while no lane is busy.
     private Task<Task>? FirstEnd()
     {
-        if (_running.Count + _reports.Count == 0)
+        if (_attempts.Count + _reports.Count == 0)
         {
             return null;
         }
 
-        return Task.WhenAny(_running.Keys.Concat<Task>(_reports.Keys));
+        return Task.WhenAny(_attempts.Keys.Concat<Task>(_reports.Keys));
     }
 }

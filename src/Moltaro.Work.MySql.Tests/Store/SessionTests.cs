@@ -37,10 +37,10 @@ public sealed class SessionTests : IClassFixture<MySqlDatabase>
         await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
         WorkClaim current = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
-        Assert.False(await store.CompleteAsync(reclaimed, cancellationToken));
+        Assert.False(await store.CompleteAsync(null, reclaimed, cancellationToken));
         Assert.Same(reclaimed, Assert.Single((await store.HeartbeatAsync([reclaimed], ConformanceDatabase.Lease, cancellationToken)).Refused));
 
-        Assert.True(await store.CompleteAsync(current, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, current, cancellationToken));
     }
 
     // The store's one connection keeps its temporary table, emptied, from a claim of a batch of another queue, and with it
@@ -100,7 +100,7 @@ public sealed class SessionTests : IClassFixture<MySqlDatabase>
             Assert.NotNull(await lockScope.ExecuteScalarAsync(cancellationToken));
         }
 
-        bool completed = await store.CompleteAsync(first, cancellationToken).WaitAsync(ConformanceDatabase.Deadline, cancellationToken);
+        bool completed = await store.CompleteAsync(null, first, cancellationToken).WaitAsync(ConformanceDatabase.Deadline, cancellationToken);
 
         await holder.RollbackAsync(cancellationToken);
         Assert.True(completed);
@@ -157,7 +157,7 @@ public sealed class SessionTests : IClassFixture<MySqlDatabase>
         await enqueuing.EnqueueAsync(caller, queue, "invoice-2", null, null, null, cancellationToken);
 
         bool retried = await store
-            .RetryAsync(held, TimeSpan.FromSeconds(10), "The invoice was locked.", cancellationToken)
+            .RetryAsync(null, held, TimeSpan.FromSeconds(10), "The invoice was locked.", cancellationToken)
             .WaitAsync(ConformanceDatabase.Deadline, cancellationToken);
 
         await caller.CommitAsync(cancellationToken);

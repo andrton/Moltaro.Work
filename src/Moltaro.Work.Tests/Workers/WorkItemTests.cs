@@ -1,3 +1,7 @@
+using Moltaro.Signals;
+using Moltaro.Work.Tests.Doubles;
+using Moltaro.Work.TestSupport.Doubles;
+
 namespace Moltaro.Work.Tests.Workers;
 
 // The checks of WorkItem, which a provider creates from a row when it claims an item.
@@ -26,6 +30,27 @@ public sealed class WorkItemTests
         Assert.Null(item.Key);
         Assert.Null(item.Scope);
         Assert.Null(item.Payload);
+    }
+
+    // As an application creates an item to test its handler; the worker passes the attempt's transaction.
+    [Fact]
+    public async Task An_item_keeps_the_transaction_it_was_created_with()
+    {
+        await using SignalHost signals = LoopbackSignalHost.Create();
+        WorkTransaction transaction = new WorkClient(new RecordingWorkStore(), signals)
+            .Join(new FakeDbTransaction(new FakeDbConnection()));
+
+        var item = new WorkItem(Mail, id: 7, key: null, scope: null, payload: "{}", attempt: 1, transaction);
+
+        Assert.Same(transaction, item.Transaction);
+    }
+
+    [Fact]
+    public void An_item_created_without_a_transaction_has_none()
+    {
+        var item = new WorkItem(Mail, id: 7, key: null, scope: null, payload: "{}", attempt: 1);
+
+        Assert.Null(item.Transaction);
     }
 
     [Fact]

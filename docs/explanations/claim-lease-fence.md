@@ -71,8 +71,7 @@ two items belong to one scope, `customer-7`.
    The item is held with fence 2, so the completion is refused and writes nothing; so is A's
    heartbeat, and a retry, a give-up, a release or a defer would be too. Held by
    `The_heartbeat_and_the_completion_of_a_holder_whose_item_was_claimed_again_are_refused` and
-   the theory `A_retry_a_give_up_or_a_release_with_a_reclaimed_fence_is_refused_and_writes_nothing`,
-   whose case `defer` holds the defer.
+   the theory `A_retry_a_give_up_a_release_or_a_defer_with_a_reclaimed_fence_is_refused_and_writes_nothing`.
 7. **The current holder completes.** B's handler ends, and B completes with fence 2. The
    write applies, and the coalescing item is deleted. Held by
    `Of_two_holders_of_one_item_only_the_current_one_completes_it`.
@@ -103,7 +102,11 @@ The cases are in `src/Moltaro.Work.TestSupport/Conformance`, in `ClaimsConforman
   retry, give up, release or defer the item; the store reports the refusal, and the worker
   reports it as `Refused`.
 - **At least once.** A handler may run again for an item, after a lost lease or a stop, so a
-  handler is written to be idempotent.
+  handler is written to be idempotent. Under the queue's option `HandleInTransaction` the
+  handler writes in a transaction that the worker begins for its attempt, and its writes in
+  that transaction commit only together with the outcome of its attempt: the outcome's fenced
+  write is the transaction's last statement, so a holder whose lease was reclaimed has it
+  refused, and the worker rolls its writes in that transaction back with it.
 - **Every death is reported by its fence.** The report of a dead item carries the fence of the
   claim that died, so a report whose item was requeued, revived or claimed again since is
   dropped by the next take, though a call already running runs to its end, and a later death of the
@@ -113,5 +116,9 @@ The cases are in `src/Moltaro.Work.TestSupport/Conformance`, in `ClaimsConforman
 - **A dead holder costs at most a lease and an idle bound.** Its item is claimed by the next
   claim of any worker after its lease ended; [How a worker wakes without polling](waking.md)
   says when that claim comes.
-- **No lock is held across a handler.** A claim and each write are short transactions of the
-  store's own; between them the item is protected by its lease and its fence alone.
+- **No lock of the library is held across a handler.** A claim and each write are short
+  transactions of the store's own; between them the item is protected by its lease and its
+  fence alone. Under `HandleInTransaction` the handler's transaction is open while the handler
+  runs and holds the locks of the handler's own writes and enqueues; the outcome's write in
+  it, which locks the item's row unless an enqueue of the item's own key already did, comes
+  after the handler returned, as its last statement.

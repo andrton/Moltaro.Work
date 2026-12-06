@@ -64,6 +64,27 @@ public sealed class AddWorkWorkerTests
         Assert.NotSame(first.Services, second.Services);
     }
 
+    // In a queue whose HandleInTransaction is on, the handler resolved in its scope gets the attempt's transaction, the
+    // one that the store began.
+    [Fact]
+    public async Task A_handler_resolved_in_its_scope_gets_the_transaction_of_the_attempt()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        var queue = new WorkQueue("balances", WorkShapeEnum.Coalescing, new WorkQueueOptions { HandleInTransaction = true });
+        var store = new HandOutWorkStore();
+        store.HandOut(queue, itemId: 7);
+        var handled = new HandledItems();
+        HostApplicationBuilder builder = CreateBuilder(store, handled);
+        builder.Services.AddWorkWorker<CompletingHandler>(queue);
+        using IHost host = builder.Build();
+
+        await host.StartAsync(cancellationToken);
+        HandledItem item = await handled.NextStartedAsync(cancellationToken);
+        await host.StopAsync(cancellationToken);
+
+        Assert.Same(Assert.Single(store.Begun), item.Item.Transaction!.DbTransaction);
+    }
+
     // The handler gives the item up, and the report of the dead item reaches the same handler type, resolved in a scope
     // of its own.
     [Fact]

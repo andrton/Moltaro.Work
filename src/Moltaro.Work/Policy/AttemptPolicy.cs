@@ -40,6 +40,15 @@ internal static class AttemptPolicy
         return AttemptWriteEnum.Retry;
     }
 
+    // Whether the outcome of an attempt is written in the handler's transaction: in a queue with HandleInTransaction,
+    // after the handler returned a result, while no enqueue in that transaction failed. Otherwise the handler's
+    // transaction, if there is one, is rolled back first and the outcome is written in a transaction of the store's own.
+    // GetWrite is unchanged: for a result whose write succeeds, it decides which write, this decides where.
+    public static bool WritesInHandlerTransaction(bool handleInTransaction, bool returnedResult, bool enqueueFailed)
+    {
+        return handleInTransaction && returnedResult && !enqueueFailed;
+    }
+
     // The delay of a retry of attempt n: retryDelay doubled n - 1 times, at most maxRetryDelay, without overflow.
     public static TimeSpan GetRetryDelay(int attempt, TimeSpan retryDelay, TimeSpan maxRetryDelay)
     {

@@ -246,7 +246,7 @@ public sealed class ActiveKeyTests : IClassFixture<MySqlDatabase>
         WorkClaim claim = Assert.Single(
             (await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims,
             claim => claim.Item.Id == enqueued.ItemId);
-        Assert.True(await store.CompleteAsync(claim, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, claim, cancellationToken));
     }
 
     // A log or run item without a key, in a transaction of its own.
@@ -273,6 +273,6 @@ public sealed class ActiveKeyTests : IClassFixture<MySqlDatabase>
     {
         await EnqueueWithoutKeyAsync(database, store, queue, cancellationToken);
         WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
-        Assert.True(await store.GiveUpAsync(claim, "The file is gone.", cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, claim, "The file is gone.", cancellationToken));
     }
 }

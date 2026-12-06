@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 
 namespace Moltaro.Work.TestSupport.Conformance;
@@ -17,6 +18,9 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     // of holding the run: an operation that must not wait for a lock of another transaction, or one that must reach such
     // a lock.
     public static readonly TimeSpan Deadline = TimeSpan.FromSeconds(30);
+
+    // How far before the end of a long duration the database's clock is moved first, where the duration has not ended.
+    public static readonly TimeSpan BeforeTheEnd = TimeSpan.FromMinutes(1);
 
     // A new store of the provider over the database, as another process would create it.
     public abstract IWorkStore CreateStore();
@@ -82,10 +86,32 @@ public abstract class ConformanceDatabase : IAsyncDisposable
         await WaitUntilBlockedCoreAsync(count, blocker, deadline.Token);
     }
 
+    // Ends the session of connection from another session, as an administrator or a failover would, and completes once
+    // the server has ended it: the server rolls its open transaction back, and the connection's next command fails.
+    public abstract Task EndSessionAsync(DbConnection connection, CancellationToken cancellationToken);
+
+    // The isolation of transaction as its session reports it, read in the transaction.
+    public abstract Task<IsolationLevel> ReadIsolationAsync(DbTransaction transaction, CancellationToken cancellationToken);
+
     // Moves the database's clock forward for one queue, so that a test never waits for a due time, a lease end or a
     // retention: every time of the queue's items, and the due time of each of its pending reports, is shifted back by
     // "by".
     public abstract Task MoveClockAsync(WorkQueue queue, TimeSpan by, CancellationToken cancellationToken);
+
+    // Moves the database's clock of the queue to a minute before the end of duration, where ended is false, and then to
+    // the end, where it is true.
+    public async Task AssertEndsAtItsWholeDurationAsync(
+        WorkQueue queue,
+        TimeSpan duration,
+        Func<Task<bool>> ended,
+        CancellationToken cancellationToken)
+    {
+        await MoveClockAsync(queue, duration - BeforeTheEnd, cancellationToken);
+        Assert.False(await ended());
+
+        await MoveClockAsync(queue, BeforeTheEnd, cancellationToken);
+        Assert.True(await ended());
+    }
 
     // A queue of a name of its own, so that a test sees only its own items.
     public static WorkQueue CreateQueue(WorkShapeEnum shape, WorkQueueOptions? options = null)
@@ -157,7 +183,7 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     {
         WorkEnqueueResult enqueued = await EnqueueCommittedAsync(store, queue, key, null, cancellationToken);
         WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 1, Lease, cancellationToken)).Claims);
-        Assert.True(await store.GiveUpAsync(claim, "The item is gone.", cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, claim, "The item is gone.", cancellationToken));
 
         return enqueued;
     }
@@ -204,6 +230,12 @@ public abstract class ConformanceDatabase : IAsyncDisposable
         return enqueued;
     }
 
+    // Whether a claim of one item takes one.
+    public static async Task<bool> ClaimsAnyAsync(IWorkStore store, WorkQueue queue, CancellationToken cancellationToken)
+    {
+        return (await store.ClaimAsync(queue, 1, Lease, cancellationToken)).Claims.Count > 0;
+    }
+
     // Claims a batch, which takes the count it asks for.
     public static async Task<IReadOnlyList<WorkClaim>> ClaimBatchAsync(
         IWorkStore store,
@@ -239,11 +271,11 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     {
         return write switch
         {
-            "complete" => store.CompleteAsync(claim, cancellationToken),
-            "retry" => store.RetryAsync(claim, TimeSpan.FromSeconds(10), "The invoice was locked.", cancellationToken),
-            "give-up" => store.GiveUpAsync(claim, "The invoice is gone.", cancellationToken),
-            "defer" => store.ReleaseAsync(claim, TimeSpan.FromSeconds(10), cancellationToken),
-            _ => store.ReleaseAsync(claim, TimeSpan.Zero, cancellationToken),
+            "complete" => store.CompleteAsync(null, claim, cancellationToken),
+            "retry" => store.RetryAsync(null, claim, TimeSpan.FromSeconds(10), "The invoice was locked.", cancellationToken),
+            "give-up" => store.GiveUpAsync(null, claim, "The invoice is gone.", cancellationToken),
+            "defer" => store.ReleaseAsync(null, claim, TimeSpan.FromSeconds(10), cancellationToken),
+            _ => store.ReleaseAsync(null, claim, TimeSpan.Zero, cancellationToken),
         };
     }
 

@@ -167,6 +167,26 @@ public sealed class WorkQueueOptionsTests
         Assert.Equal(scoped, queue.Scoped);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void HandleInTransaction_is_kept(bool handleInTransaction)
+    {
+        var options = new WorkQueueOptions { HandleInTransaction = handleInTransaction };
+
+        var queue = new WorkQueue("mail", WorkShapeEnum.Log, options);
+
+        Assert.Equal(handleInTransaction, queue.HandleInTransaction);
+    }
+
+    [Fact]
+    public void HandleInTransaction_is_off_by_default()
+    {
+        var queue = new WorkQueue("mail", WorkShapeEnum.Log, options: null);
+
+        Assert.False(queue.HandleInTransaction);
+    }
+
     [Fact]
     public void Null_options_give_the_defaults()
     {

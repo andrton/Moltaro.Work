@@ -19,6 +19,13 @@ where they are missing or older, or by the application with the provider's scrip
 migration tool. The application owns the driver's data source that the store is created over, and
 disposes it.
 
+A worker of a queue whose `HandleInTransaction` is on, as
+[The handler's transaction](#the-handlers-transaction) says, holds a connection of that data
+source for each attempt that runs, besides the one its loop uses, so the driver's pool holds at
+least `Lanes` + 1 connections for each such worker of the process, besides the application's
+own. With fewer, a heartbeat that waits for a connection past the leases' end loses the worker's
+items.
+
 The packages need .NET 10 and the Microsoft.Extensions abstractions 10.0 or later, and fit
 beside EF Core 10 and its providers. In a generic host, Moltaro.Signals.Hosting 0.1.0 needs
 Microsoft.Extensions.Hosting.Abstractions 10.0.15 or later. Each provider needs its driver at
@@ -132,6 +139,7 @@ public static readonly WorkQueue MailOut = new(
 | `FinishedRetention` | 7 days | Above zero, at most 3650 days | How long a finished run is kept before it is deleted. Only a run is ever finished |
 | `DeadRetention` | 30 days | Above zero, at most 3650 days | How long a dead item is kept before it is deleted; until then the application can read it and requeue it |
 | `Scoped` | `false` | `true` or `false` | Whether the items may carry a scope, a second key of which at most one item is held at a time |
+| `HandleInTransaction` | `false` | `true` or `false` | Whether the worker runs the handler in a transaction that it begins for each attempt on the store's database, and writes the attempt's outcome in it before it commits it, as [The handler's transaction](#the-handlers-transaction) says |
 
 The constructor of `WorkQueue` validates the options and copies them. A value outside its range
 gives `ArgumentOutOfRangeException`, and `MaxRetryDelay` below `RetryDelay` gives
@@ -178,7 +186,9 @@ and the optional `HandleDeadAsync` is told of each item that becomes dead, as
 
 - **It may run more than once for an item,** for example when the lease of its attempt was lost
   after its effect, so it is written to be idempotent. The library never lets two holders
-  complete the same item, but it does not make the handler's effects exactly-once.
+  complete the same item, but it does not make the handler's effects exactly-once. In a queue
+  whose `HandleInTransaction` is on, its writes in the attempt's transaction commit only together
+  with the outcome of its attempt, as [The handler's transaction](#the-handlers-transaction) says.
 - **It returns the outcome of its attempt:** `WorkHandlerResult.Completed`;
   `WorkHandlerResult.Retry`, with a reason or without one, which counts the attempt as a failure
   does: the item is due again after the queue's backoff, or dead at the attempt limit;
@@ -327,6 +337,162 @@ items of one queue that must never run at once share a scope instead.
   item claimed again and again. A delay is zero to 3650 days; any other gives
   `ArgumentOutOfRangeException`.
 
+### The handler's transaction
+
+In a queue whose `HandleInTransaction` is on, the worker begins a transaction for each attempt on
+the store's database, at READ COMMITTED, and the handler gets it as `item.Transaction`. The handler
+writes in it through its `Connection` and `DbTransaction`; after the handler returned, the worker
+writes the attempt's outcome in it, as its last statement, and commits it. **Its writes in that
+transaction commit only together with the outcome of its attempt:** a completion, a retry, a
+give-up, a defer and the release after a stop each commit them, and a holder whose lease was
+reclaimed has its write refused by the fence, so the worker rolls its writes in that transaction
+back and the attempt ends as `Refused`. Both hold while the handler keeps its rule, below. The
+handler may still run more than once for an item, so it stays idempotent, and its effects outside
+the transaction may happen more than once.
+
+**When to use it:** for short, frequent items whose work is writes to the store's database, for
+which a transaction of the handler's own beside the one in which the worker writes the outcome
+costs more than the work. Finishing an item then costs one statement in the handler's
+transaction, and no second connection or transaction.
+
+**When not to use it:**
+
+- for long items: the transaction is open as long as the handler runs, holds the locks of its
+  writes, and holds back PostgreSQL's vacuum, MySQL's purge and SQL Server's version store; on
+  PostgreSQL a server whose `idle_in_transaction_session_timeout` is shorter than the longest pause
+  between the handler's statements ends the session, and the attempt fails;
+- for effects outside the database, such as a mail or a call of another service, which no
+  transaction holds back;
+- for writes to another database than the store's.
+
+A coalescing queue recomputes a customer's total, a row of the application's table
+`customer_total`, from the customer's orders, on PostgreSQL:
+
+```csharp
+public static readonly WorkQueue CustomerTotals = new(
+    "customer-totals",
+    WorkShapeEnum.Coalescing,
+    new WorkQueueOptions { HandleInTransaction = true });
+
+public sealed class CustomerTotalHandler : IWorkHandler
+{
+    private const string Sql = """
+        INSERT INTO customer_total (customer, total)
+        SELECT @customer, coalesce(sum(amount), 0) FROM customer_order WHERE customer = @customer
+        ON CONFLICT (customer) DO UPDATE SET total = excluded.total
+        """;
+
+    public async Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken)
+    {
+        WorkTransaction transaction = item.Transaction!;
+
+        await using DbCommand total = transaction.Connection.CreateCommand();
+        total.Transaction = transaction.DbTransaction;
+        total.CommandText = Sql;
+        DbParameter customer = total.CreateParameter();
+        customer.ParameterName = "@customer";
+        customer.Value = item.Key!;
+        total.Parameters.Add(customer);
+
+        await total.ExecuteNonQueryAsync(cancellationToken);
+
+        return WorkHandlerResult.Completed;
+    }
+}
+```
+
+On SQL Server and MySQL the handler is the same, with the statement of its database. SQL Server:
+
+```sql
+MERGE customer_total AS target
+USING (SELECT @customer AS customer, coalesce(sum(amount), 0) AS total FROM customer_order WHERE customer = @customer) AS source
+ON target.customer = source.customer
+WHEN MATCHED THEN UPDATE SET total = source.total
+WHEN NOT MATCHED THEN INSERT (customer, total) VALUES (source.customer, source.total);
+```
+
+MySQL:
+
+```sql
+INSERT INTO customer_total (customer, total)
+SELECT * FROM (SELECT @customer AS customer, coalesce(sum(amount), 0) AS total FROM customer_order WHERE customer = @customer) AS source
+ON DUPLICATE KEY UPDATE total = source.total
+```
+
+Sample 14 writes the total through EF Core instead. Its `DbContext` is built over the
+transaction's connection, which it does not own, and joins the transaction before its first use:
+
+```csharp
+DbContextOptions<TotalsContext> options = new DbContextOptionsBuilder<TotalsContext>()
+    .UseNpgsql(transaction.Connection)
+    .Options;
+
+await using var totals = new TotalsContext(options);
+await totals.Database.UseTransactionAsync(transaction.DbTransaction, cancellationToken);
+```
+
+A `DbContext` that the container creates joins the same way, after
+`Database.SetDbConnection(item.Transaction.Connection, contextOwnsConnection: false)`. Then
+`Database.CurrentTransaction` is the joined transaction, and `SaveChanges` writes in it instead of
+beginning a transaction of its own. It joins without a retrying execution strategy, such as
+`EnableRetryOnFailure`, which throws on a transaction that it did not begin: the worker retries
+the attempt.
+
+**The handler's rule.** The handler never ends its transaction: no commit, no rollback, no
+dispose, and on MySQL no statement that commits implicitly, such as DDL or `LOCK TABLES`. On SQL
+Server it begins no nested transaction either: a nested `BEGIN TRANSACTION` makes the outcome's
+write fail, as a counted failure. After a database error of its own statements, such as a
+deadlock, the handler throws; it does not go on writing, because once the transaction has ended,
+a later write commits on its own, outside the fence, as [Limitations](#limitations) says. On
+PostgreSQL and SQL Server it may instead recover through a savepoint of its own from an error
+that left the transaction open, while a deadlock on MySQL, and on SQL Server a deadlock, an error
+that aborts the batch and rolls the transaction back, such as a conversion error, or any error
+under `SET XACT_ABORT ON`, has already rolled the whole transaction back, so that no savepoint
+recovers from it. It does not change the transaction's isolation, use it after `HandleAsync` has
+returned, or call `WakeAsync`: the worker wakes the queues enqueued into after its commit.
+
+It enqueues through `item.Transaction.EnqueueAsync`, last, after its other writes. An enqueue
+through a `WorkTransaction` that it joins itself over the same transaction, as sample 09 joins a
+`DbContext`'s, commits with the outcome, but the worker does not wake its queues, so its items
+start at the latest at the idle bound.
+
+A `Retry`, a `GiveUp` and a `Defer` commit the handler's writes with the outcome, as a
+`Completed` does. A handler whose writes must not stay throws instead of returning `Retry`: a
+retry commits them, a throw rolls them back, and both count the attempt.
+
+**Failures.** Whatever fails before the commit rolls the transaction back, and the worker writes
+the attempt as a failure in a transaction of the store's own: counted, retried after the backoff,
+or dead at the attempt limit. That is the begin of the transaction, a throw or a `null` result of
+the handler, an enqueue in the transaction that failed, also one that the handler caught, and the
+outcome's write, also when the session left the transaction because the handler or the server
+ended it. So an outcome's write that throws is a counted failure, where without the option it
+leaves the item to its lease. Writes that the handler committed itself, against its rule, stay
+committed. A commit that fails leaves the item to its lease: the worker does not know whether the
+commit happened, so it raises `Failed`, pauses for its `FailureDelay` and wakes no queue.
+
+**What else to know:**
+
+- The heartbeat runs on a connection of its own and never waits for the handler's transaction.
+- The attempt timeout and the stop cancel the handler's token: a command that it cancels fails,
+  the handler throws, and the transaction rolls back. A result that the handler returns after
+  the stop began is still committed. A short `AttemptTimeout` suits such a queue.
+- The hold of the item's scope ends with the outcome's write, at the commit, or after a rollback
+  with the failure's write.
+- `HandleDeadAsync` gets no transaction, also in such a queue.
+- An enqueue in the transaction locks rows of the library until the commit. One of the item's own
+  key makes the heartbeat skip the item, as an application's enqueue does. One of a key whose item
+  another lane or worker holds keeps that holder's lease from being renewed, so its end cancels
+  that handler, and makes its outcome's write wait for this commit. Two handlers that enqueue into
+  each other's keys deadlock, which fails one attempt. On MySQL an enqueue of a new key that raced
+  another keeps its gap lock until the commit.
+- In the handler's transaction the application's rows are locked before the library's. An
+  application transaction that enqueues the item's key and then writes rows that the handler
+  writes can deadlock with it, which fails the handler's attempt, so the application writes its
+  rows before its enqueue.
+
+[Storage](storage.md#a-fenced-write-in-a-given-transaction) says how each provider writes the
+outcome in the handler's transaction.
+
 ## Deployment
 
 The workers are woken through [Moltaro.Signals](https://github.com/andrton/Moltaro.Signals).
@@ -418,10 +584,10 @@ a deferred one and a retry that the handler asked for write nothing.
 
 | Event | Level | When | Values |
 | --- | --- | --- | --- |
-| 1 `RetriedAttempt` | Warning | An attempt failed, and its item is retried: the handler threw, returned no result, or ran longer than its attempt timeout | `Queue`, `ItemId`, `Attempt`, and the exception |
+| 1 `RetriedAttempt` | Warning | An attempt failed, and its item is retried: the handler threw, returned no result, or ran longer than its attempt timeout; or, under `HandleInTransaction`, the transaction could not begin, an enqueue in it failed or the outcome's write in it failed | `Queue`, `ItemId`, `Attempt`, and the exception |
 | 2 `DeadItem` | Error | An item is dead; also a coalescing item that its give-up revived, which is waiting again and gets no report | `Queue`, `ItemId`, `Attempt`, `Reason`, and the exception when it is set |
 | 3 `RefusedWrite` | Warning | The fence refused a write of the worker, because the lease of the attempt was lost and the item has a new holder | `Queue`, `ItemId`, `Attempt`, and the exception when it is set |
-| 4 `FailedWorker` | Error | A statement of the worker failed: it raised `Failed` without an item | `Queue`, and the exception |
+| 4 `FailedWorker` | Error | A statement of the worker failed, or under `HandleInTransaction` the commit of an attempt's transaction: it raised `Failed` without an item | `Queue`, and the exception |
 | 5 `FailedReport` | Warning | The report of a dead item failed: it raised `Failed` with the item, because `HandleDeadAsync` threw or returned no task, and the report is taken again after its lease | `Queue`, `ItemId`, and the exception |
 
 An application without the hosting package subscribes to the two events of its `WorkWorker`
@@ -494,7 +660,9 @@ What it is not at all — a message broker, a scheduler of cron expressions, a w
 a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-work).
 
 - **At least once, never exactly once:** a handler may run again for an item, so handlers are
-  idempotent. [Concept §3, rule 9](concept.md#rules).
+  idempotent. Under `HandleInTransaction` its writes in the attempt's transaction commit only
+  together with the outcome of its attempt, but its other effects may happen more than once.
+  [Concept §3, rule 9](concept.md#rules).
 - **No ambient transaction:** an application joins its ADO.NET `DbTransaction`; a
   `TransactionScope` is not supported, and nothing is enqueued outside the application's
   transaction. [Concept §7](concept.md#7-non-goals-and-possible-later-work).
@@ -567,9 +735,57 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   insert before the enqueue. [MySQL](storage.md#mysql).
 - **MySQL: gap locks:** in two cases, enqueues of other keys wait for the transaction of an
   enqueue. [MySQL](storage.md#mysql).
+- **The handler's transaction is open as long as the handler runs:** it holds the locks of the
+  handler's writes and enqueues, and holds back PostgreSQL's vacuum, MySQL's purge and SQL
+  Server's version store, so the option is for short items.
+  [The handler's transaction](#the-handlers-transaction).
+- **A commit of the handler's transaction that fails costs a lease and a pause:** the worker
+  leaves the item to its lease and pauses for its `FailureDelay`; if the commit happened, the
+  queues that the handler enqueued into are not woken, and their items wait up to an idle bound.
+  [The handler's transaction](#the-handlers-transaction).
+- **Lock order with the handler's transaction:** an application transaction that enqueues an
+  item's key and then writes rows that its handler writes can deadlock with that handler's
+  transaction, which fails the attempt. [The handler's transaction](#the-handlers-transaction).
+- **An enqueue in the handler's transaction locks until the commit:** one into a key that
+  another worker holds keeps that holder's lease from being renewed, and two handlers that
+  enqueue into each other's keys deadlock. [The handler's transaction](#the-handlers-transaction).
+- **`HandleDeadAsync` has no transaction,** also in a queue whose `HandleInTransaction` is on.
+  [Reporting a dead item](#reporting-a-dead-item).
+- **A database error that a handler swallows:** on SQL Server many errors, such as a constraint
+  violation or a lock timeout, and on MySQL a lock wait timeout, undo only their statement, so a
+  handler that swallows one commits the rest of its writes in its transaction with the outcome,
+  which the library cannot see. On PostgreSQL the error aborts the transaction, and the outcome's
+  write fails, unless the handler recovered through a savepoint of its own, as EF Core's
+  `SaveChanges` does in a transaction that is already open.
+  [The handler's transaction](#the-handlers-transaction).
+- **Writes after the handler's transaction ended commit on their own:** against the handler's
+  rule, once the transaction has ended under the handler, its later writes on the attempt's
+  connection run in autocommit and commit at once, without the outcome and outside the fence,
+  also for a holder whose lease was reclaimed. The transaction ends so on SQL Server and MySQL by
+  the handler's own `COMMIT`; on SQL Server also by a caught error that rolls the whole
+  transaction back: a deadlock (1205), an error that aborts the batch and rolls the transaction
+  back, such as a conversion error, or any error under `SET XACT_ABORT ON`; on MySQL by a
+  deadlock (1213) that it caught or a statement that commits implicitly; on PostgreSQL by the
+  handler's own commit, followed by a command that names no transaction. On SQL Server, writes
+  after a `BEGIN TRANSACTION` of the handler's own never commit, as the next limitation says. The
+  outcome's write still fails, so the attempt is counted or refused, and no item is lost.
+  [A fenced write in a given transaction](storage.md#a-fenced-write-in-a-given-transaction).
+- **A handler that commits and begins again:** against its rule, on PostgreSQL through Npgsql's
+  API or in SQL, and on MySQL in SQL, no check sees it: the outcome is written in the new
+  transaction, and the handler's writes before that commit committed without the fence. On SQL
+  Server, and on MySQL through the API, the outcome's write fails and the attempt is counted, or
+  refused after a reclaim, its writes before that commit committed all the same. On SQL Server,
+  its writes after its `BEGIN TRANSACTION` never commit: their transaction is rolled back only
+  when the connection pool hands the connection out again or closes it, and until then those
+  writes keep their locks, so an idempotent retry that writes the same rows may wait for them up
+  to its attempt timeout.
+  [A fenced write in a given transaction](storage.md#a-fenced-write-in-a-given-transaction).
 - **No integration with a data access layer** such as Entity Framework Core: the application
   joins the transaction of its `DbContext` itself, as
-  [sample 09](../src/Moltaro.Work.Samples/09-EfCore) shows.
+  [sample 09](../src/Moltaro.Work.Samples/09-EfCore) shows. A handler under `HandleInTransaction`
+  enqueues through `item.Transaction` instead: the worker does not wake the queues of a
+  `WorkTransaction` that the handler joined itself.
+  [The handler's transaction](#the-handlers-transaction).
 - **No binding of options from `IConfiguration`, no health checks and no logging inside the
   core:** the options are set in code, and the hosting package writes the log lines.
   [Log lines](#log-lines).

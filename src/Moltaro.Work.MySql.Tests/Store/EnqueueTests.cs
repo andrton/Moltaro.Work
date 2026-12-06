@@ -98,7 +98,7 @@ public sealed class EnqueueTests : IClassFixture<MySqlDatabase>
         await ReadSchemaVersionAsync(caller, cancellationToken);
 
         WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
-        Assert.True(await store.CompleteAsync(claim, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, claim, cancellationToken));
         WorkEnqueueResult? meanwhile = addedMeanwhile
             ? await database.EnqueueCommittedAsync(store, queue, Key, null, cancellationToken)
             : null;

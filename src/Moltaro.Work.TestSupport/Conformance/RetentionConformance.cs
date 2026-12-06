@@ -42,7 +42,7 @@ public abstract class RetentionConformance
 
         foreach (WorkClaim claim in (await store.ClaimAsync(queue, 3, ConformanceDatabase.Lease, cancellationToken)).Claims)
         {
-            Assert.True(await store.GiveUpAsync(claim, "The invoice is gone.", cancellationToken));
+            Assert.True(await store.GiveUpAsync(null, claim, "The invoice is gone.", cancellationToken));
         }
 
         Assert.Equal(0, await store.DeleteExpiredAsync(queue, 2, cancellationToken));
@@ -71,9 +71,9 @@ public abstract class RetentionConformance
 
         IReadOnlyList<WorkClaim> claims = (await store.ClaimAsync(queue, 3, ConformanceDatabase.Lease, cancellationToken)).Claims;
         Assert.Equal(3, claims.Count);
-        Assert.True(await store.CompleteAsync(claims[0], cancellationToken));
-        Assert.True(await store.CompleteAsync(claims[1], cancellationToken));
-        Assert.True(await store.GiveUpAsync(claims[2], "The file is gone.", cancellationToken));
+        Assert.True(await store.CompleteAsync(null, claims[0], cancellationToken));
+        Assert.True(await store.CompleteAsync(null, claims[1], cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, claims[2], "The file is gone.", cancellationToken));
 
         await _database.MoveClockAsync(queue, Retention + TimeSpan.FromSeconds(1), cancellationToken);
         Assert.Equal(2, await store.DeleteExpiredAsync(queue, 10, cancellationToken));
@@ -97,8 +97,8 @@ public abstract class RetentionConformance
         IReadOnlyList<WorkClaim> claims = (await store.ClaimAsync(queue, 2, ConformanceDatabase.Lease, cancellationToken)).Claims;
         WorkClaim finished = claims.Single(claim => claim.Item.Key == "import-finished");
         WorkClaim dead = claims.Single(claim => claim.Item.Key == "import-dead");
-        Assert.True(await store.CompleteAsync(finished, cancellationToken));
-        Assert.True(await store.GiveUpAsync(dead, "The file is gone.", cancellationToken));
+        Assert.True(await store.CompleteAsync(null, finished, cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, dead, "The file is gone.", cancellationToken));
 
         await _database.MoveClockAsync(queue, Retention - TimeSpan.FromMinutes(1), cancellationToken);
         Assert.Equal(0, await store.DeleteExpiredAsync(queue, 10, cancellationToken));
@@ -135,8 +135,8 @@ public abstract class RetentionConformance
             ids[key] = claim.Item.Id;
 
             Assert.True(key.Contains("dead", StringComparison.Ordinal)
-                ? await store.GiveUpAsync(claim, "The file is gone.", cancellationToken)
-                : await store.CompleteAsync(claim, cancellationToken));
+                ? await store.GiveUpAsync(null, claim, "The file is gone.", cancellationToken)
+                : await store.CompleteAsync(null, claim, cancellationToken));
 
             await _database.MoveClockAsync(queue, TimeSpan.FromMinutes(10), cancellationToken);
         }
@@ -166,9 +166,9 @@ public abstract class RetentionConformance
         Assert.Equal(2, claims.Count);
         Assert.Null((await store.GetNextDueAsync(queue, cancellationToken)).UntilExpired);
 
-        Assert.True(await store.GiveUpAsync(claims[0], "The file is gone.", cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, claims[0], "The file is gone.", cancellationToken));
         await _database.MoveClockAsync(queue, Retention / 2, cancellationToken);
-        Assert.True(await store.CompleteAsync(claims[1], cancellationToken));
+        Assert.True(await store.CompleteAsync(null, claims[1], cancellationToken));
 
         TimeSpan? untilExpired = (await store.GetNextDueAsync(queue, cancellationToken)).UntilExpired;
         Assert.InRange(untilExpired!.Value, Retention - TimeSpan.FromMinutes(1), Retention);
@@ -676,7 +676,7 @@ public abstract class RetentionConformance
 
         foreach (string key in deadKeys)
         {
-            Assert.True(await store.GiveUpAsync(claims.Single(claim => claim.Item.Key == key), "Gone.", cancellationToken));
+            Assert.True(await store.GiveUpAsync(null, claims.Single(claim => claim.Item.Key == key), "Gone.", cancellationToken));
 
             if (key != deadKeys[^1])
             {
@@ -759,7 +759,7 @@ public abstract class RetentionConformance
 
         foreach (string key in deadKeys)
         {
-            Assert.True(await store.GiveUpAsync(claims.Single(claim => claim.Item.Key == key), "Gone.", cancellationToken));
+            Assert.True(await store.GiveUpAsync(null, claims.Single(claim => claim.Item.Key == key), "Gone.", cancellationToken));
 
             if (key != deadKeys[^1])
             {
@@ -802,7 +802,7 @@ public abstract class RetentionConformance
             Assert.Equal(SignalWaitResultEnum.Signaled, await first.WaitAsync(cancellationToken));
             WorkClaim handedOn = Assert.Single((await member.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
             Assert.Equal("invoice-handed-on", handedOn.Item.Key);
-            Assert.True(await member.CompleteAsync(handedOn, cancellationToken));
+            Assert.True(await member.CompleteAsync(null, handedOn, cancellationToken));
 
             // The batch at 40: its look finds nothing claimable, and the worker waits for the batch at 50.
             Task<SignalWaitResultEnum> second = idle.WaitAsync(null, cancellationToken).AsTask();
@@ -911,12 +911,12 @@ public abstract class RetentionConformance
         IReadOnlyList<WorkClaim> claims = (await store.ClaimAsync(queue, deadKeys.Length, ConformanceDatabase.Lease, cancellationToken)).Claims;
         Assert.Equal(deadKeys.Length, claims.Count);
         long[] deadIds = [.. deadKeys.Select(key => claims.Single(claim => claim.Item.Key == key).Item.Id)];
-        Assert.True(await store.GiveUpAsync(claims.Single(claim => claim.Item.Key == "invoice-dead-1"), "Gone.", cancellationToken));
-        Assert.True(await store.GiveUpAsync(claims.Single(claim => claim.Item.Key == "invoice-dead-2"), "Gone.", cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, claims.Single(claim => claim.Item.Key == "invoice-dead-1"), "Gone.", cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, claims.Single(claim => claim.Item.Key == "invoice-dead-2"), "Gone.", cancellationToken));
         await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(10), cancellationToken);
-        Assert.True(await store.GiveUpAsync(claims.Single(claim => claim.Item.Key == "invoice-dead-3"), "Gone.", cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, claims.Single(claim => claim.Item.Key == "invoice-dead-3"), "Gone.", cancellationToken));
         await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(10), cancellationToken);
-        Assert.True(await store.GiveUpAsync(claims.Single(claim => claim.Item.Key == "invoice-dead-4"), "Gone.", cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, claims.Single(claim => claim.Item.Key == "invoice-dead-4"), "Gone.", cancellationToken));
 
         await _database.EnqueueCommittedAsync(store, queue, "invoice-long", null, cancellationToken);
         await _database.EnqueueCommittedAsync(store, queue, "invoice-due", null, TimeSpan.FromSeconds(45), cancellationToken);

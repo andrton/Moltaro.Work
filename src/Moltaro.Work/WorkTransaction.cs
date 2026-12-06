@@ -3,8 +3,8 @@ using System.Data.Common;
 namespace Moltaro.Work;
 
 /// <summary>
-/// A transaction of the application joined by <see cref="WorkClient.Join"/>: items are enqueued in it, and once the
-/// application has committed it, <see cref="WakeAsync"/> wakes the workers of its queues.
+/// A transaction joined by <see cref="WorkClient.Join"/>: items are enqueued in it, and once it has committed,
+/// <see cref="WakeAsync"/> wakes the workers of its queues.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -12,21 +12,29 @@ namespace Moltaro.Work;
 /// the transaction commits. The library opens no transaction of its own around it.
 /// </para>
 /// <para>
-/// The <see cref="DbTransaction"/> is the application's, from its begin to its commit or rollback: the application
-/// commits it or rolls it back, wakes the workers through <see cref="WakeAsync"/> after a commit, and disposes it. The
-/// library never commits or rolls it back. ADO.NET reports no commit, so the library cannot wake the workers by
-/// itself. The application joins an ADO.NET <see cref="DbTransaction"/>; an ambient
-/// <see cref="System.Transactions.TransactionScope"/> is not supported.
+/// A transaction that the application joined is the application's, from its begin to its commit or rollback: the
+/// application commits it or rolls it back, wakes the workers through <see cref="WakeAsync"/> after a commit, and
+/// disposes it. The library never commits or rolls back a transaction that the application began. ADO.NET reports no
+/// commit, so the library cannot wake the workers by itself. The application joins an ADO.NET
+/// <see cref="System.Data.Common.DbTransaction"/>; an ambient <see cref="System.Transactions.TransactionScope"/> is not
+/// supported.
+/// </para>
+/// <para>
+/// The transaction of an attempt is the library's: <see cref="WorkItem.Transaction"/> gives it to the handler in a
+/// queue whose <see cref="WorkQueue.HandleInTransaction"/> is on. The worker begins and joins it, commits it with the
+/// outcome of the attempt or rolls it back, and after its commit wakes the workers of the queues that the handler
+/// enqueued into. The handler writes and enqueues in it, and does nothing more with it, as
+/// <see cref="WorkItem.Transaction"/> says.
 /// </para>
 /// <para>
 /// A <see cref="WorkTransaction"/> belongs to one unit of work of the application: the application joins its
-/// transaction once, where it begins it, passes the <see cref="WorkTransaction"/> along with the
-/// <see cref="DbTransaction"/> to the code that writes and enqueues in it, and calls <see cref="WakeAsync"/> where it
-/// commits it.
+/// transaction once, where it begins it, passes the <see cref="WorkTransaction"/> to the code that writes and enqueues
+/// in it, which reaches the transaction through <see cref="DbTransaction"/> and <see cref="Connection"/>, and calls
+/// <see cref="WakeAsync"/> where it commits it.
 /// </para>
 /// <para>
-/// A <see cref="WorkTransaction"/> is used by one caller at a time, as its <see cref="DbTransaction"/> is: the caller
-/// awaits each call before the next.
+/// A <see cref="WorkTransaction"/> is used by one caller at a time, as its transaction is: the caller awaits each call
+/// before the next.
 /// </para>
 /// <para>
 /// An argument error and <see cref="InvalidOperationException"/> for a misuse are thrown by the call, before anything
@@ -39,27 +47,31 @@ public sealed class WorkTransaction
     // The client that joined the transaction: its store enqueues, its signals wake the workers.
     private readonly WorkClient _client;
 
-    private readonly DbTransaction _transaction;
-
-    // The connection of the transaction when it was joined. Another object there means that the transaction has ended:
-    // Microsoft.Data.SqlClient and MySqlConnector set it to null, and Npgsql may hand a recycled transaction object to a
-    // transaction of another connection.
-    private readonly DbConnection _connection;
-
     // The signal keys of the queues that a successful enqueue of this transaction reached, which WakeAsync sets once
     // each.
     private readonly HashSet<string> _signalKeys = new(StringComparer.Ordinal);
 
-    // Set once the task of an enqueue faulted or was cancelled: the database may have undone that statement alone, so a
-    // commit of the application would keep its write without its item.
-    private bool _enqueueFailed;
-
     internal WorkTransaction(WorkClient client, DbTransaction transaction, DbConnection connection)
     {
         _client = client;
-        _transaction = transaction;
-        _connection = connection;
+        DbTransaction = transaction;
+        Connection = connection;
     }
+
+    /// <summary>
+    /// The joined transaction, so that code that gets this object writes in the same transaction.
+    /// </summary>
+    public DbTransaction DbTransaction { get; }
+
+    /// <summary>
+    /// The transaction's connection, as <see cref="WorkClient.Join"/> read it; unlike
+    /// <see cref="System.Data.Common.DbTransaction.Connection"/>, never <see langword="null"/>.
+    /// </summary>
+    public DbConnection Connection { get; }
+
+    // The exception of the first enqueue whose task faulted or was cancelled; null while none did. The database may have
+    // undone that statement alone, so a commit would keep the transaction's other writes without its item.
+    internal Exception? EnqueueFailure { get; private set; }
 
     /// <summary>
     /// Enqueues an item in the transaction: it exists only if the transaction commits.
@@ -103,12 +115,13 @@ public sealed class WorkTransaction
     /// <see cref="WakeAsync"/> sets its signal after the commit.
     /// </para>
     /// <para>
-    /// The call refuses a transaction that has ended: one whose <see cref="DbTransaction.Connection"/> is no longer
-    /// the connection that <see cref="WorkClient.Join"/> remembered. Microsoft.Data.SqlClient and MySqlConnector set
-    /// it to <see langword="null"/> when the transaction ends; Npgsql keeps it, so that Npgsql itself refuses the
-    /// enqueue, through the task, and it may hand a recycled transaction object to a transaction of another
-    /// connection, which the call refuses. The call cannot tell a new transaction begun on the same
-    /// <c>NpgsqlConnection</c> object, which Npgsql may give the same transaction object.
+    /// The call refuses a transaction that has ended: one whose
+    /// <see cref="System.Data.Common.DbTransaction.Connection"/> is no longer the connection that
+    /// <see cref="WorkClient.Join"/> remembered. Microsoft.Data.SqlClient and MySqlConnector set it to
+    /// <see langword="null"/> when the transaction ends; Npgsql keeps it, so that Npgsql itself refuses the enqueue,
+    /// through the task, and it may hand a recycled transaction object to a transaction of another connection, which
+    /// the call refuses. The call cannot tell a new transaction begun on the same <c>NpgsqlConnection</c> object, which
+    /// Npgsql may give the same transaction object.
     /// </para>
     /// <para>
     /// A database error that ends the enqueue reaches the caller through the task, as the driver's
@@ -163,15 +176,17 @@ public sealed class WorkTransaction
     {
         ArgumentNullException.ThrowIfNull(queue);
 
-        if (_enqueueFailed)
+        if (EnqueueFailure is not null)
         {
             throw new InvalidOperationException(
                 "An earlier enqueue of this transaction failed: roll the transaction back and retry it.");
         }
 
-        // Reading the connection of a disposed transaction may throw ObjectDisposedException, as Npgsql does: that is
-        // the call's own exception.
-        if (!ReferenceEquals(_transaction.Connection, _connection))
+        // Another connection than the joined one means that the transaction has ended: Microsoft.Data.SqlClient and
+        // MySqlConnector set it to null, and Npgsql may hand a recycled transaction object to a transaction of another
+        // connection. Reading the connection of a disposed transaction may throw ObjectDisposedException, as Npgsql
+        // does: that is the call's own exception.
+        if (!ReferenceEquals(DbTransaction.Connection, Connection))
         {
             throw new InvalidOperationException("The transaction has ended: its connection is not the one it was joined with.");
         }
@@ -230,7 +245,7 @@ public sealed class WorkTransaction
         // Like the core's own argument errors it leaves the transaction open; only a task that faulted or was cancelled
         // closes it.
         Task<WorkEnqueueResult> enqueue = _client.Store.EnqueueAsync(
-            _transaction,
+            DbTransaction,
             queue,
             key,
             scope,
@@ -291,9 +306,9 @@ public sealed class WorkTransaction
         {
             result = await enqueue.ConfigureAwait(false);
         }
-        catch
+        catch (Exception exception)
         {
-            _enqueueFailed = true;
+            EnqueueFailure = exception;
             throw;
         }
 

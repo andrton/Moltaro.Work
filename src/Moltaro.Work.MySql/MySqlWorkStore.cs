@@ -302,7 +302,26 @@ public sealed class MySqlWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
-    public Task<bool> CompleteAsync(WorkClaim claim, CancellationToken cancellationToken)
+    public async Task<DbTransaction> BeginTransactionAsync(CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var connection = (MySqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            // MySqlConnector sets the isolation for the session, and then starts the transaction.
+            return await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <inheritdoc/>
+    public Task<bool> CompleteAsync(DbTransaction? transaction, WorkClaim claim, CancellationToken cancellationToken)
     {
         string write = claim.Item.Queue.Shape switch
         {
@@ -311,11 +330,16 @@ public sealed class MySqlWorkStore : IWorkStore
             _ => FinishRun,
         };
 
-        return WriteHeldAsync(write, claim, [], cancellationToken);
+        return WriteHeldAsync(transaction, write, claim, [], cancellationToken);
     }
 
     /// <inheritdoc/>
-    public Task<bool> RetryAsync(WorkClaim claim, TimeSpan delay, string reason, CancellationToken cancellationToken)
+    public Task<bool> RetryAsync(
+        DbTransaction? transaction,
+        WorkClaim claim,
+        TimeSpan delay,
+        string reason,
+        CancellationToken cancellationToken)
     {
         MySqlParameter[] parameters =
         [
@@ -323,11 +347,11 @@ public sealed class MySqlWorkStore : IWorkStore
             new MySqlParameter("@reason", MySqlDbType.Text) { Value = reason },
         ];
 
-        return WriteHeldAsync(Retry, claim, parameters, cancellationToken);
+        return WriteHeldAsync(transaction, Retry, claim, parameters, cancellationToken);
     }
 
     /// <inheritdoc/>
-    public Task<bool> GiveUpAsync(WorkClaim claim, string reason, CancellationToken cancellationToken)
+    public Task<bool> GiveUpAsync(DbTransaction? transaction, WorkClaim claim, string reason, CancellationToken cancellationToken)
     {
         MySqlParameter[] parameters =
         [
@@ -335,15 +359,15 @@ public sealed class MySqlWorkStore : IWorkStore
             new MySqlParameter("@coalescing", MySqlDbType.Bool) { Value = claim.Item.Queue.Shape == WorkShapeEnum.Coalescing },
         ];
 
-        return WriteHeldAsync(GiveUp, claim, parameters, cancellationToken);
+        return WriteHeldAsync(transaction, GiveUp, claim, parameters, cancellationToken);
     }
 
     /// <inheritdoc/>
-    public Task<bool> ReleaseAsync(WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
+    public Task<bool> ReleaseAsync(DbTransaction? transaction, WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
     {
         MySqlParameter[] parameters = [new MySqlParameter("@delay", MySqlDbType.Int64) { Value = ToMicroseconds(delay) }];
 
-        return WriteHeldAsync(Release, claim, parameters, cancellationToken);
+        return WriteHeldAsync(transaction, Release, claim, parameters, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -1332,15 +1356,44 @@ public sealed class MySqlWorkStore : IWorkStore
     // committed version: the fence and the mark are those that a waiting enqueue left, and an item that is not held with
     // the claim's fence is left unrecorded, so the write and the deletes of the key's rows and the scope row change
     // nothing.
+    //
+    // The write runs in the given transaction, which it leaves uncommitted, or in a transaction of the store's own. A
+    // given transaction is checked by the call, outside an async body, as EnqueueAsync checks its own. MySqlConnector
+    // does not see a transaction end by a statement of the session, by an implicit commit or by a deadlock, and would run
+    // the command in autocommit, where each of its statements commits alone and a holder whose lease is reclaimed between
+    // them writes through what the lock recorded. So the command in a given transaction starts with a savepoint and its
+    // release: in autocommit the savepoint ends with its statement, the release fails with error 1305, and MySQL stops
+    // the command before its lock.
     private Task<bool> WriteHeldAsync(
+        DbTransaction? transaction,
         string write,
         WorkClaim claim,
         MySqlParameter[] parameters,
         CancellationToken cancellationToken)
     {
+        MySqlTransaction? given = null;
+
+        if (transaction is not null)
+        {
+            if (transaction is not MySqlTransaction mySqlTransaction || transaction.Connection is not MySqlConnection)
+            {
+                throw new ArgumentException(
+                    "The transaction's connection is not one of MySqlConnector: the MySQL store writes only on MySQL.",
+                    nameof(transaction));
+            }
+
+            given = mySqlTransaction;
+        }
+
         string sql = EndingHold(claim.Item.Key is null ? LockHeldSql : LockHeldThroughKeySql, write);
 
-        return InOwnTransactionAsync(
+        if (given is not null)
+        {
+            sql = InTransactionGuardSql + sql;
+        }
+
+        return InTransactionAsync(
+            given,
             async (connection, transaction) =>
             {
                 await using var command = new MySqlCommand(sql, connection, transaction);
@@ -1355,6 +1408,14 @@ public sealed class MySqlWorkStore : IWorkStore
             commitWithoutToken: false,
             cancellationToken);
     }
+
+    // Fails, and so stops the command that it heads, when the session is in no transaction, as WriteHeldAsync says.
+    private const string InTransactionGuardSql =
+        """
+        SAVEPOINT moltaro_work_in_transaction;
+        RELEASE SAVEPOINT moltaro_work_in_transaction;
+
+        """;
 
     // Locks the row of the held item's key, the row that names the item and the item's row, each through its primary key,
     // in that order, which STRAIGHT_JOIN keeps, where the item is held with the claim's fence, and records the item with
@@ -1401,15 +1462,26 @@ public sealed class MySqlWorkStore : IWorkStore
             """;
     }
 
-    // Runs operation on a connection and in a transaction of the store's own, then commits that transaction, without the
-    // token when commitWithoutToken, so that an operation whose statement ran completes with its result. Each such
-    // transaction runs at READ COMMITTED, which SKIP LOCKED, the consistent reads of the claims and the reads of the
-    // latest committed rows rely on; MySqlConnector sets it for the session. A failure of operation propagates, and the
-    // dispose of the transaction rolls it back. A token that is already cancelled ends it cancelled before it opens a
-    // connection, as IWorkStore promises for every operation. Once the token is cancelled, a MySqlException is the
-    // caller's cancellation, as the remarks of the class say, and ends it cancelled; a requeue that committed has
-    // its status already.
-    private async Task<T> InOwnTransactionAsync<T>(
+    // Runs operation in a transaction of the store's own, as InTransactionAsync says.
+    private Task<T> InOwnTransactionAsync<T>(
+        Func<MySqlConnection, MySqlTransaction, Task<T>> operation,
+        bool commitWithoutToken,
+        CancellationToken cancellationToken)
+    {
+        return InTransactionAsync(given: null, operation, commitWithoutToken, cancellationToken);
+    }
+
+    // Runs operation in given, a transaction of the caller that BeginTransactionAsync began, and leaves it uncommitted;
+    // or, where given is null, on a connection and in a transaction of the store's own, then commits that transaction,
+    // without the token when commitWithoutToken, so that an operation whose statement ran completes with its result.
+    // Each transaction of the store's own runs at READ COMMITTED, which SKIP LOCKED, the consistent reads of the claims
+    // and the reads of the latest committed rows rely on; MySqlConnector sets it for the session. A failure of operation
+    // propagates, and the dispose of the store's own transaction rolls it back. A token that is already cancelled ends
+    // it cancelled before it opens a connection or sends anything, as IWorkStore promises for every operation. Once the
+    // token is cancelled, a MySqlException is the caller's cancellation, as the remarks of the class say, and ends it
+    // cancelled; a requeue that committed has its status already.
+    private async Task<T> InTransactionAsync<T>(
+        MySqlTransaction? given,
         Func<MySqlConnection, MySqlTransaction, Task<T>> operation,
         bool commitWithoutToken,
         CancellationToken cancellationToken)
@@ -1418,6 +1490,12 @@ public sealed class MySqlWorkStore : IWorkStore
 
         try
         {
+            if (given is not null)
+            {
+                // The caller checked the transaction's connection, by the call, before this ran.
+                return await operation(given.Connection!, given).ConfigureAwait(false);
+            }
+
             await using var connection = (MySqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
             await using MySqlTransaction transaction = await connection
                 .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
