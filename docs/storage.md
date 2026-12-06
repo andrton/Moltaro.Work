@@ -567,7 +567,7 @@ and, once it committed, leaves its item out with a warning instead of failing wi
 - **The claim's now.** Each statement of a command has its own `UTC_TIMESTAMP(6)`, so the claim's
   lock statement writes its now into each candidate it records in the temporary table, and the
   command's last `SELECT` reads that now from there for the next due time and the due report: each
-  item is due at the lock statement's now, and so claimable by it, or counted by the last `SELECT`.
+  item is either due at the lock statement's now, and so claimable by it, or counted by the last `SELECT`.
   The command uses no user variable, which MySqlConnector refuses unless the connection string sets
   `AllowUserVariables`. A claim that locked nothing takes its last statement's own now, and a look
   follows it, because it took fewer than its count.
