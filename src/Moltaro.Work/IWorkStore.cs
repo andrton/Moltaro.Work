@@ -261,6 +261,10 @@ public interface IWorkStore
     /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database, or
     /// the transaction has ended and its object shows that, as the remarks of <see cref="IWorkStore"/> say.
     /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown by the call: the transaction was disposed, and its driver throws when its connection is read, as Npgsql
+    /// does.
+    /// </exception>
     Task<bool> CompleteAsync(DbTransaction? transaction, WorkClaim claim, CancellationToken cancellationToken);
 
     /// <summary>
@@ -286,6 +290,10 @@ public interface IWorkStore
     /// <exception cref="ArgumentException">
     /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database, or
     /// the transaction has ended and its object shows that, as the remarks of <see cref="IWorkStore"/> say.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown by the call: the transaction was disposed, and its driver throws when its connection is read, as Npgsql
+    /// does.
     /// </exception>
     Task<bool> RetryAsync(
         DbTransaction? transaction,
@@ -326,6 +334,10 @@ public interface IWorkStore
     /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database, or
     /// the transaction has ended and its object shows that, as the remarks of <see cref="IWorkStore"/> say.
     /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown by the call: the transaction was disposed, and its driver throws when its connection is read, as Npgsql
+    /// does.
+    /// </exception>
     Task<bool> GiveUpAsync(DbTransaction? transaction, WorkClaim claim, string reason, CancellationToken cancellationToken);
 
     /// <summary>
@@ -354,6 +366,10 @@ public interface IWorkStore
     /// <exception cref="ArgumentException">
     /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database, or
     /// the transaction has ended and its object shows that, as the remarks of <see cref="IWorkStore"/> say.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown by the call: the transaction was disposed, and its driver throws when its connection is read, as Npgsql
+    /// does.
     /// </exception>
     Task<bool> ReleaseAsync(DbTransaction? transaction, WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken);
 

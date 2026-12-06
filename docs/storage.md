@@ -440,10 +440,10 @@ or deleted, and the next take that reaches it deletes it.
 - **The handler's transaction.** `BeginTransactionAsync` opens a connection of the store's data
   source and begins at READ COMMITTED. A fenced write in it is bound to it, and Npgsql, which
   follows the session's transaction status, refuses the write once the transaction ended, with an
-  `InvalidOperationException`, while the store's read of the connection of a disposed transaction
-  throws `ObjectDisposedException` by the call, and sends nothing. After the handler's own commit, a
-  command of the handler that names no transaction runs in autocommit and commits at once. An error
-  of a statement aborts the transaction, so the outcome's write fails after an error that the
+  `InvalidOperationException`, and sends nothing, while the store's read of the connection of a
+  disposed transaction throws `ObjectDisposedException` by the call. After the handler's own commit,
+  a command of the handler that names no transaction runs in autocommit and commits at once. An
+  error of a statement aborts the transaction, so the outcome's write fails after an error that the
   handler swallowed, unless it recovered through a savepoint of its own, as EF Core's `SaveChanges`
   does in a transaction that is already open. An enqueue in the handler's transaction keeps the row
   of its key's item, or of the item it adds, locked until the commit, as an application's enqueue

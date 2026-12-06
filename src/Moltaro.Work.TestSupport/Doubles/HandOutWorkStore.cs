@@ -4,23 +4,23 @@ namespace Moltaro.Work.TestSupport.Doubles;
 
 // The provider of the tests that need no database: the tests of the worker in the core and of the hosting package. It
 // records the transactions of its enqueues and each fenced write, and hands out the claims a test gave it, each once;
-// every fenced write succeeds, every heartbeat renews, and nothing falls due
-// later. A give-up makes its item dead and adds the item's pending report, due at the now of Clock, as a real give-up
-// does; AddReport adds one as a give-up of another process would. A claim says a report is due when one is due by the
-// now of Clock, as a look's UntilReport of zero does. A take returns the due reports, the earliest first, and moves
-// each one's due time to the now of Clock plus its lease; a completion deletes the report while it has the report's
-// fence. A begin returns a FakeDbTransaction over a FakeDbConnection of its own, and Steps lists, in order, each begin,
-// each fenced write, and each commit and dispose of a begun transaction and of its connection, beside the steps that a
-// test adds. A test changes that with the properties below, each standing for what a real database does:
-// ClaimException, CompleteException, HeartbeatException and BeginException make that operation fail, as on an
-// unreachable database; EnqueueException makes an enqueue fail, as one that the database ended; GiveUpException has a
-// give-up commit and then fail, as one whose result was lost, and CommitException has each begun transaction do so at
-// its commit; TransactionWriteException makes a fenced write in a begun transaction fail and write nothing, as one whose
-// session left the transaction, and DisposeException has each begun transaction's dispose fail, as FakeDbTransaction
-// says; CompleteReportException has a completion of a report fail and write nothing; RefusesWrites refuses every fenced
-// write, as for a holder whose lease was reclaimed; Lock has every heartbeat neither renew nor refuse the claims of one
-// item, as when another transaction locks its row; HangNextHeartbeat has the next heartbeat wait until its token is
-// cancelled, as one that waits for a connection or a lock.
+// every fenced write succeeds, every heartbeat renews, and nothing falls due later. A give-up makes its item dead and
+// adds the item's pending report, due at the now of Clock, as a real give-up does; AddReport adds one as a give-up of
+// another process would. A claim says a report is due when one is due by the now of Clock, as a look's UntilReport of
+// zero does. A take returns the due reports, the earliest first, and moves each one's due time to the now of Clock plus
+// its lease; a completion deletes the report while it has the report's fence. A begin returns a FakeDbTransaction over
+// a FakeDbConnection of its own, and Steps lists, in order, each begin, each fenced write, and each commit and dispose
+// of a begun transaction and of its connection, beside the steps that a test adds. A test changes that with the
+// properties below, each standing for what a real database does: ClaimException, CompleteException, HeartbeatException
+// and BeginException make that operation fail, as on an unreachable database; EnqueueException makes an enqueue fail,
+// as one that the database ended; GiveUpException has a give-up commit and then fail, as one whose result was lost, and
+// CommitException has each begun transaction do so at its commit; TransactionWriteException makes a fenced write in a
+// begun transaction fail and write nothing, as one whose session left the transaction, and DisposeException has each
+// begun transaction's dispose fail, as FakeDbTransaction says; CompleteReportException has a completion of a report
+// fail and write nothing; RefusesWrites refuses every fenced write, as for a holder whose lease was reclaimed; Lock has
+// every heartbeat neither renew nor refuse the claims of one item, as when another transaction locks its row;
+// HangNextHeartbeat has the next heartbeat wait until its token is cancelled, as one that waits for a connection or a
+// lock.
 //
 // UntilDue is what each claim says of the next due time, none by default; DuringClaim runs inside each claim before
 // its answer, as time passes while the claim's round trip is in flight.
