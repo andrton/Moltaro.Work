@@ -441,14 +441,15 @@ the attempt.
 **The handler's rule.** The handler never ends its transaction: no commit, no rollback, no
 dispose, and on MySQL no statement that commits implicitly, such as DDL or `LOCK TABLES`. On SQL
 Server it begins no nested transaction either: a nested `BEGIN TRANSACTION` makes the outcome's
-write fail, as a counted failure. After a database error of its own statements, such
-as a deadlock, the handler throws; it does not go on writing, because once the transaction has
-ended, a later write commits on its own, outside the fence, as [Limitations](#limitations) says.
-On PostgreSQL and SQL Server it may instead recover through a savepoint of its own from an error
-that left the transaction open, while on SQL Server and MySQL a deadlock has already rolled the
-whole transaction back, so that no savepoint recovers from it. It does not change the
-transaction's isolation, use it after `HandleAsync` has returned, or call `WakeAsync`: the worker
-wakes the queues enqueued into after its commit.
+write fail, as a counted failure. After a database error of its own statements, such as a
+deadlock, the handler throws; it does not go on writing, because once the transaction has ended,
+a later write commits on its own, outside the fence, as [Limitations](#limitations) says. On
+PostgreSQL and SQL Server it may instead recover through a savepoint of its own from an error
+that left the transaction open, while a deadlock on MySQL, and on SQL Server a deadlock, an error
+that aborts the batch, such as a conversion error, or any error under `SET XACT_ABORT ON`, has
+already rolled the whole transaction back, so that no savepoint recovers from it. It does not
+change the transaction's isolation, use it after `HandleAsync` has returned, or call `WakeAsync`:
+the worker wakes the queues enqueued into after its commit.
 
 It enqueues through `item.Transaction.EnqueueAsync`, last, after its other writes. An enqueue
 through a `WorkTransaction` that it joins itself over the same transaction, as sample 09 joins a
@@ -760,17 +761,24 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **Writes after the handler's transaction ended commit on their own:** against the handler's
   rule, once the transaction has ended under the handler, its later writes on the attempt's
   connection run in autocommit and commit at once, without the outcome and outside the fence,
-  also for a holder whose lease was reclaimed. The transaction ends so by the handler's own
-  `COMMIT`; on SQL Server by a deadlock (1205) that the handler caught; on MySQL by a deadlock
-  (1213) that it caught or a statement that commits implicitly; on PostgreSQL by the handler's
-  own commit, followed by a command that names no transaction. The outcome's write still fails,
-  so the attempt is counted or refused, and no item is lost.
+  also for a holder whose lease was reclaimed. The transaction ends so on SQL Server and MySQL by
+  the handler's own `COMMIT`; on SQL Server also by a caught error that rolls the whole
+  transaction back: a deadlock (1205), an error that aborts the batch, such as a conversion
+  error, or any error under `SET XACT_ABORT ON`; on MySQL by a deadlock (1213) that it caught or
+  a statement that commits implicitly; on PostgreSQL by the handler's own commit, followed by a
+  command that names no transaction. On SQL Server, writes after a `BEGIN TRANSACTION` of the
+  handler's own never commit, as the next limitation says. The outcome's write still fails, so
+  the attempt is counted or refused, and no item is lost.
   [A fenced write in a given transaction](storage.md#a-fenced-write-in-a-given-transaction).
 - **A handler that commits and begins again:** against its rule, on PostgreSQL through Npgsql's
   API or in SQL, and on MySQL in SQL, no check sees it: the outcome is written in the new
   transaction, and the handler's writes before that commit committed without the fence. On SQL
-  Server, and on MySQL through the API, the outcome's write fails and the attempt is counted, its
-  writes before that commit committed all the same.
+  Server, and on MySQL through the API, the outcome's write fails and the attempt is counted, or
+  refused after a reclaim, its writes before that commit committed all the same. On SQL Server,
+  its writes after its `BEGIN TRANSACTION` never commit: their transaction is rolled back only
+  when the connection pool hands the connection out again or closes it, and until then those
+  writes keep their locks, so an idempotent retry that writes the same rows may wait for them up
+  to its attempt timeout.
   [A fenced write in a given transaction](storage.md#a-fenced-write-in-a-given-transaction).
 - **No integration with a data access layer** such as Entity Framework Core: the application
   joins the transaction of its `DbContext` itself, as

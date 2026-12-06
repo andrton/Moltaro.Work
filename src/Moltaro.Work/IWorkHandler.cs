@@ -28,9 +28,9 @@ namespace Moltaro.Work;
 /// Without <see cref="WorkQueue.HandleInTransaction"/> the outcome is written in a transaction of the store's own, and
 /// the handler's writes are its own business. With it, the handler writes in the attempt's transaction,
 /// <see cref="WorkItem.Transaction"/>, and the worker writes the outcome of a result as that transaction's last
-/// statement and commits it, so that the handler's writes and the outcome commit together or not at all. A failure,
-/// and a write of the outcome that fails, roll the transaction back first, and the failure is written in a transaction
-/// of the store's own.
+/// statement and commits it, so that the handler's writes in it and the outcome commit together or not at all. A
+/// failure, and a write of the outcome that fails, roll the transaction back first, and the failure is written in a
+/// transaction of the store's own.
 /// </para>
 /// <para>
 /// The worker may run several handlers at once, one per lane, so one handler object may be called from several

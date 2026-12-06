@@ -471,11 +471,16 @@ bytes.
   the transaction's `Connection`, which SqlClient sets to null once the server reported the
   transaction's end, and gives `ArgumentException` without sending anything: SqlClient would run the
   command in autocommit. That check also sees a `COMMIT` of the handler followed by a
-  `BEGIN TRANSACTION`. The command of the write starts with `IF @@TRANCOUNT <> 1 THROW 50000, …`, in
-  the same round trip, which stops it before its first statement unless the session is in exactly
-  one transaction: so a nested `BEGIN TRANSACTION` of the handler, after which the worker's commit
-  would only lower the count and commit nothing, fails the write as a `SqlException`, a counted
-  failure of the attempt. After the handler's own `COMMIT`, or a deadlock (1205) that it caught, its
+  `BEGIN TRANSACTION`. The handler's writes after that `BEGIN TRANSACTION` never commit: their
+  transaction is rolled back only when the connection pool hands the connection out again or
+  closes it, and until then those writes keep their locks, so an idempotent retry that writes the
+  same rows may wait for them up to its attempt timeout. The command of the write starts with
+  `IF @@TRANCOUNT <> 1 THROW 50000, …`, in the same round trip, which stops it before its first
+  statement unless the session is in exactly one transaction: so a nested `BEGIN TRANSACTION` of
+  the handler, after which the worker's commit would only lower the count and commit nothing, fails
+  the write as a `SqlException`, a counted failure of the attempt. After the handler's own
+  `COMMIT`, or a caught error that rolls the whole transaction back, a deadlock (1205), an error
+  that aborts the batch, such as a conversion error, or any error under `SET XACT_ABORT ON`, its
   later statements run in autocommit and commit at once. Many errors, such as a constraint violation
   or a lock timeout, undo only their statement and leave the transaction open, so a handler that
   swallowed one commits the rest of its writes with the outcome. An enqueue in the handler's
