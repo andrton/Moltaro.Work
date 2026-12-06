@@ -15,9 +15,12 @@ Version 0.3.0 of every package, with two features that the first adopter asked f
 - **A wake without an enqueue.** `WorkClient.WakeAsync(queue)` wakes a queue's workers for work that a process which
   could not wake has written, and re-arms the queues after a lost signal.
 
+It also answers open question Q12 ([decision 11](#decisions-of-the-owner)): a claim says when the queue's next item
+falls due and whether a report is due, so that a busy worker hands its next due time on.
+
 ## Scope
 
-**Included:** R1–R10, samples `14-HandlerTransaction` and `15-WakeWithoutEnqueue`, the explanation
+**Included:** R1–R11, samples `14-HandlerTransaction` and `15-WakeWithoutEnqueue`, the explanation
 `handler-transaction` in both forms, and the release of 0.3.0.
 
 **Left out:** a transaction for `HandleDeadAsync`; a choice of the isolation level; any handling of a handler's own
@@ -38,6 +41,7 @@ queue at once, or one that says whether work waits; any change of the schema, wh
 | R8 | `WorkClient.WakeAsync(queue)` sets the queue's signal as a wake after an enqueue does: idempotent, with no transaction, no enqueue and no statement, never waiting for a connection, and returning the set's `SignalSetResult` | Must | No: only `WorkTransaction.WakeAsync`, after an enqueue; the queue's key is internal |
 | R9 | The measurement program counts on the client, per provider, the connections opened (a wrapping data source), the commands (as the conformance suite counts them), the transactions begun and the commits (a decorator of `IWorkStore` times the counts per operation of `docs/storage.md`, and the handler's own) per item, and the items per second, of a short item with the option off and on; README shows connections, round trips, statements and commits per item and the rate, with each driver's rule for a round trip (principle 13) | Must | No |
 | R10 | The guide: when to use the option and when not, with the request's example and the join of EF Core, and the wake with the request's two cases; an animated explanation; samples 14 and 15; the concept, `AGENTS.md`, `docs/storage.md`, README; `CHANGELOG.md` 0.3.0; 0.3.0 on nuget.org | Release | No |
+| R11 | Every claim also says, in its round trip and from the database's now, how long until the queue's earliest waiting item that was not due then falls due, and whether a report of a dead item was due. A worker whose claim filled its lanes hands that time on at that time, so that it waits for no lane of that worker and no idle bound, and takes such a report on the next lane of that worker that an attempt frees, not at its next look. A stopping worker hands on a due time that it knows. No command, round trip or option more | Must | No: a busy worker learns them only from a look, at the latest at its idle bound, and a stopping one hands on only after an attempt ended (Q12) |
 
 ## Acceptance
 
@@ -50,6 +54,7 @@ The adopter's acceptance is the floor. Here it is in the library's terms, with w
 | Finishing an item costs one statement inside the handler's transaction, with no connection and no transaction of the store's own | Conformance asserts the statement (S1); the measurement program counts connections, begins, commands and commits per item on the client, and the rate (S3) |
 | An item written through a client that does not wake is started by an idle worker within a wake-up after another client's `WakeAsync`, not at its idle bound | Conformance on all three (S2) |
 | The guide documents the option with the request's example and when not to use it, and the wake with its two cases | S1 and S2, read again in S3 and S4 |
+| A due time that only a busy or stopping worker knows waits neither for a lane of that worker nor for an idle bound, and a report that only a busy worker's claim found takes its turn on that worker's next freed lane, with no command more per claim | Policy, `WaitStateTests`; conformance on all three, S2A's cases, the claim's statement counts unchanged (S2A) |
 | The coordinator tags `v0.3.0` on the owner's word for that version, and the packages are on nuget.org | S4 |
 
 ## The architect's review of Epic 2
@@ -100,6 +105,16 @@ Taken on 5 December 2026:
 10. While the owner is away, the coordinator decides a new owner-level question — a contract change outside this plan,
     an exception to the rules, a finding that touches a guarantee — by its recommendation when every guarantee is kept,
     and reports it; one that weakens a guarantee or drops a requirement waits for the owner, its version untagged.
+
+Taken on 6 December 2026:
+
+11. Open question Q12 is answered: do it, before 0.3.0. A claim also says how long until the queue's next item falls
+    due and until its next report, so that a busy worker always knows its next due time and hands it on, with no added
+    round trip. It covers a retry's or a defer's due time that a busy worker wrote, an item whose wake reached only it,
+    and a report that it learned of from no look. It is sprint S2A, after S2 and before S3, so that S3's measurement
+    measures the release. The owner's choices of S2A's contract, the same day: the name `UntilDue`; the next report as a
+    flag `ReportDue`, the only report time that a busy worker misses; and a stopping worker hands on a due time that it
+    knows.
 
 ## Decisions and principles that change
 
@@ -155,7 +170,8 @@ becomes:
 
 - **The process.** The [development process](process.md); on the full track the contract, tests and implementation
   commits, and a reviewer, a breaker and a technical writer beside the implementer, all at `xhigh`.
-- **Branches.** `epic-3/sprint-<nn>-<name>`, and `chore/release-0.3.0` for S4.
+- **Branches.** `epic-3/sprint-<nn>-<name>`, `epic-3/sprint-02a-next-due-times` for the added S2A, and
+  `chore/release-0.3.0` for S4.
 - **Models and effort.** Every agent is Opus 5.5, at the effort of [Models and effort](process.md#models-and-effort).
 - **To read, for every sprint,** as on `main` when it starts: `AGENTS.md`, the concept, the
   [development process](process.md), [branches and releases](branches.md), `docs/storage.md`, `docs/guide.md`, and this
@@ -168,12 +184,13 @@ becomes:
 ### Order
 
 ```text
-(Epic 2 S3 merged) ── S1 the handler's transaction ── S2 the wake ── S3 measurement and explanation ── architect's review (S3R if taken) ── S4 release 0.3.0
+(Epic 2 S3 merged) ── S1 the handler's transaction ── S2 the wake ── S2A the next due times in the claim ── S3 measurement and explanation ── architect's review (S3R if taken) ── S4 release 0.3.0
 ```
 
 The handler's transaction goes first: it is the longer sprint, and it may start once Epic 2's S3 is merged, while Epic 2
 finishes. The wake touches none of its code and follows. Each sprint is one behavior, reviewed alone. The architect's
-review comes before the release, so that a refactoring lands in 0.3.0.
+review comes before the release, so that a refactoring lands in 0.3.0. S2A, added by decision 11, follows the wake and
+changes the claim and the worker's wait; it comes before S3, so that S3 measures the claim of the release.
 
 ### Status
 
@@ -181,6 +198,7 @@ review comes before the release, so that a refactoring lands in 0.3.0.
 | --- | --- | --- | --- |
 | S1 | The outcome written in the handler's transaction | Full | Done: three review rounds. On SQL Server the fenced write in a given transaction also refuses a session not in exactly one transaction, a guard in the same command, so a nested `BEGIN TRANSACTION` of the handler is a counted failure and never a false `Completed`. A handler that ends the transaction itself has its later writes outside the fence; this is stated per database, with the writes after its own `BEGIN TRANSACTION` on SQL Server, which keep their locks until the pool reuses the connection |
 | S2 | A wake without an enqueue | Full | Done: two review rounds, and the breaker's probes all passed. Sample 15 waits until its worker is idle before the tool commits, through the depth gauge, only to show that the wake alone starts the run; the guide says `Groups` is 1 or more while a worker listens |
+| S2A | The next due times in the claim | Full | Not started |
 | S3 | The measurement and the explanation | Light | Not started |
 | S3R | The architect's list after S3, only if an entry is taken | Refactoring | — |
 | S4 | The release of 0.3.0 | Light | Not started |
@@ -621,10 +639,440 @@ before `v0.2.0` is tagged, and is merged only after it.
   4. Its errors: disposed signals, a cancelled token, before and during the set.
 - **Out of scope.** A wake of every queue at once; a change of `WorkTransaction.WakeAsync`.
 
+### S2A · The next due times in the claim
+
+**Track:** full · **Branch:** `epic-3/sprint-02a-next-due-times` · **Implementer:** Opus 5.5, `xhigh` · **Needs:** S2
+merged, and so `v0.2.0` tagged. The owner approved the names on 6 December 2026 ([decision 11](#decisions-of-the-owner)).
+
+- **Goal.** R11 ([decision 11](#decisions-of-the-owner), open question Q12): every claim also says how long until the
+  queue's next waiting item falls due and whether a report of a dead item is due, from the same round trip and the
+  claim's now.
+  - A worker whose claim fills its lanes knows its next due time without a look, and hands it on at that time. No due
+    time waits any more for a lane of a busy worker, or for another worker's idle bound, because only that worker knew
+    of it: a retry's or a defer's due time that it wrote, or an item whose wake reached only it.
+  - A worker that stops hands on a due time that it knows, so that time does not wait for another worker's idle bound
+    either.
+  - A report that only a busy worker's claim found takes its turn on the next lane of that worker that an attempt
+    frees, not at its next look. Reports are not handed on, so until then it waits for that lane, or for another
+    worker's look.
+  - No command, round trip, option, log line or metric more; the schema stays at version 2.
+- **Contract, public.** The provider contract, with the names the owner approved; the documentation states each
+  promise below.
+
+  ```csharp
+  // The outcome of a claim: the claims it took, whether it found more to claim, when the queue's next waiting item
+  // falls due, and whether a report of a dead item was due.
+  //
+  // UntilDue: the time from the database's now of the claim until the earliest waiting item of the queue that was not
+  // due at that now falls due, by the database's clock; null when the queue has no such item. Longer than zero. It never
+  // counts an item that was due at that now: one that the claim took, one beyond its count, which MoreClaimable then
+  // says, or one that another transaction locks, whose end wakes a worker; nor the end of a lease. In a scoped queue it
+  // leaves out a waiting item whose scope is held once the claim ended, the scopes that this claim took included, as
+  // WorkNextDue.UntilClaimable does. An item that waits behind an earlier item of its scope is counted, so the time may
+  // come before that item can be claimed. It is read without a lock and waits for no transaction, and another claim or
+  // write may change the queue at once.
+  //
+  // ReportDue: whether a pending report of a dead item of the queue was due at the database's now of the claim, a stale
+  // one and one that another transaction locks included, as a WorkNextDue.UntilReport of zero says. A report due later,
+  // such as one whose take's lease has not ended, is not counted. Read without a lock.
+  //
+  // Remarks: a default value has no list, which no claim returns. (Claims and MoreClaimable keep their documentation.)
+  public readonly record struct WorkClaimResult(
+      IReadOnlyList<WorkClaim> Claims,
+      bool MoreClaimable,
+      TimeSpan? UntilDue,
+      bool ReportDue);
+
+  public interface IWorkStore
+  {
+      // Unchanged signature. <returns> names the two new values "as WorkClaimResult describes". The remarks gain a
+      // paragraph after the one on MoreClaimable:
+      //
+      // In the same round trip the claim also reads, without a lock, how long until the queue's next waiting item falls
+      // due and whether one of its reports is due, as UntilDue and ReportDue say, so that a worker whose claim filled its
+      // lanes knows its next due time and a due report with no round trip more. It reads both from the now at which it
+      // chose its items, so that no item falls due between what it took and what it says comes next; a claim that found
+      // nothing to claim may read them at a later now of the same round trip. Neither read waits for a transaction.
+      Task<WorkClaimResult> ClaimAsync(WorkQueue queue, int count, TimeSpan lease, CancellationToken cancellationToken);
+  }
+  ```
+
+  - No new type, outcome, option, log line or metric. `GetNextDueAsync` and `WorkNextDue` are unchanged.
+  - Documentation that changes with it: the remarks of `WorkWorker.RunAsync`, as "Documents" says.
+  - In the contract commit the three providers and `HandOutWorkStore` pass `UntilDue: null, ReportDue: false`. The
+    worker still calls `Claimed(sentAt)`, and the cases below that need the values are skipped with `SkipReason` in the
+    tests commit. The values are a result, not an entry point that can throw, and `null` and `false` leave the worker
+    exactly as it is today.
+- **Contract, internal,** in `Moltaro.Work.Policy`, tested in folder `Policy`. It replaces `Claimed(DateTimeOffset
+  sentAt)`, which the implementation commit removes; in the contract commit it throws `NotSupportedException`.
+
+  ```csharp
+  // A claim whose answer came at now, by the client's clock after the answer, found the time until the queue's next
+  // waiting item falls due, or none, and whether a report was due. The claimable time becomes now plus untilDue, or
+  // none, in place of the one known: the claim took that one, found it beyond its count, or found it gone. It comes
+  // from no look, so LookReturnedZero is cleared. When reportDue, ReportAt becomes now unless it is reached already,
+  // and AfterEmptyTake is cleared with it: a report time that is reached stays as it is, so a locked report that an
+  // empty take made count as none still counts as none.
+  public WaitState Claimed(DateTimeOffset now, TimeSpan? untilDue, bool reportDue);
+  ```
+
+  - The header comment of `WaitState` says it for `ClaimableAt` ("or the claim's now plus its next due time, after a
+    claim"; "the hand-on for it spends it"), `ReportAt` and `LookReturnedZero`.
+  - `WorkWorker.ClaimAsync` reads the client's now after the claim's answer and calls `Claimed(now, claimed.UntilDue,
+    claimed.ReportDue)` where it calls `Claimed(sentAt)` today. The now after the answer makes no deadline earlier than
+    the database's due time, as `LookAsync` does for a look.
+  - The stop hands on once when an attempt ended since the last claim, as today, or when the worker knows a claimable
+    time: `if (_endedSincePass || _wait.ClaimableAt is not null)`, with the comment of `_endedSincePass`.
+- **The design.**
+  - **What the claim counts, and why.** Only waiting items not due at the claim's now.
+    - A due item that the claim did not take is either beyond its count, which `MoreClaimable` hands on at once, or
+      locked by another transaction, whose commit wakes a worker; the rule is held by
+      `WorkerConformance.A_due_item_locked_by_an_open_transaction_costs_no_statement_until_that_transaction_ends`.
+      Counting it would hand on at once after every claim.
+    - A lease end is left out. Heartbeats move it, so a busy worker would hand on at every running lease's end. An
+      ended lease is claimed by the next claim of any worker and counted by every look.
+  - **The scope filter is the look's.** An unscoped queue counts every waiting item, one with a scope too, as its claim
+    does. A scoped queue leaves out an item whose scope has a row once the claim ended, the scopes that this claim took
+    included, and nothing else.
+    - An item that waits behind a due item of its scope that the claim did not take is counted. The claim may not
+      have taken it because a transaction locks that item, because another claim takes it at the same moment, or
+      because it lies beyond the claim's count, which `MoreClaimable` hands on. Its time is handed on once when
+      reached, and the woken worker's claim and look find nothing, besides what that due item costs already.
+    - The busy worker's next claim does not count that item again, because it is then due, so this cannot spin.
+    - The read stops at the first item that passes, so it is bounded like the look's. The claim's exact filter, no
+      earlier waiting item of the scope, would make it read every later item of every scope that has a due backlog,
+      the case of a busy scoped queue, so it is not used.
+  - **PostgreSQL,** in the claim's one statement, from its snapshot and `statement_timestamp()`.
+    - A CTE of one row reads `until_due`: microseconds, rounded up as the look's, from the waiting index past now,
+      `ORDER BY due_at LIMIT 1`, so that no statistics make it read every entry.
+    - The same CTE reads `report_due`: the earliest `due_at` of the queue's pending reports through
+      `moltaro_work_report_due` (one entry), at or before now.
+    - The final `SELECT` reads `FROM` that row `LEFT JOIN claimed ON true`, so a claim that takes nothing returns one
+      row with no claim, and every row carries both values.
+    - The scoped claim's read also leaves out the scopes of `taken`, a CTE of the same statement, because its snapshot
+      does not see this claim's scope rows. A held item claimed again has its scope row already.
+    - A scope row that a concurrent claim inserted after the snapshot is not seen, so its items may be counted, which
+      costs one hand-on for nothing, as "A due time learned before its scope became held" costs today.
+    - `SET LOCAL jit = off` covers the scoped claim's new read too.
+  - **SQL Server,** in the batch's last `SELECT`, from `@now`, after the scope rows and the update, so that the hold
+    check sees the scopes this claim took.
+    - That `SELECT` reads the claims `FROM` a one-row derived table of the two values `LEFT JOIN @claimed`, as
+      PostgreSQL's does, so a claim that takes nothing returns one row. No statement is added to the batch.
+    - The two subqueries are evaluated once, on the one-row side, not once per row of `@claimed`.
+    - Its reads take the hints of the look: the filtered waiting index, `TOP (1) … ORDER BY due_at`, and `FORCESEEK` on
+      the scope rows.
+    - They read row versions under `READ_COMMITTED_SNAPSHOT ON`, which `CheckDatabaseAsync` requires, so they wait for
+      no lock.
+    - Each statement of the batch reads its own snapshot: an item that commits between them comes with its own wake,
+      or with the `DueAgain` of the worker that wrote it, as today.
+  - **MySQL,** in the claim's command, with no user variable, which MySqlConnector refuses unless the application's
+    connection string sets `AllowUserVariables` (exception X4).
+    - Each statement of the command has its own `UTC_TIMESTAMP(6)`, evaluated once at the statement's start. So an item
+      that fell due between the lock statement and the last `SELECT` would be neither claimed nor counted, and
+      `Claimed` would then replace the time the worker knew.
+    - The lock statement therefore writes its own now into the `at` column of each candidate that it inserts into
+      `moltaro_work_step`, a column the claim leaves empty today: `UTC_TIMESTAMP(6)` in the select list of each part of
+      its `UNION ALL`, one instant for the whole statement. Its conditions, forced indexes and order of conditions do
+      not change, so it locks what it locked before.
+    - The command's last `SELECT`, which today counts the candidates, reads `COUNT(*)` and `COALESCE(MAX(at),
+      UTC_TIMESTAMP(6))` once, from a derived table over `moltaro_work_step`; error 1137 allows the temporary table
+      once per statement. It `LEFT JOIN`s the forced waiting index on `queue`, `state` 1 and `due_at` after that now,
+      with the hold check of a scoped queue in the join's condition, and orders by `due_at` with `LIMIT 1`. The hold
+      check takes the look's `NO_SEMIJOIN()`, so that no antijoin plan joins the scope rows of the whole queue.
+    - It reads the earliest pending report's `due_at` (one entry of `moltaro_work_report_due`) and compares it with
+      that now. Without a report, `report_due` is false.
+    - It reads after `HoldScopesSql` and the update, as consistent reads, which lock nothing at READ COMMITTED.
+    - A derived table of one aggregated row is materialized while the statement is optimized and read as a constant
+      table, so the join is a range of the waiting index from the claim's now and the order is the index's. The
+      implementer confirms this with `EXPLAIN` on MySQL 8.4, and `StaleStatisticsTests` holds it (Acceptance).
+    - If `EXPLAIN` shows that the derived table is not read as a constant table, the implementer stops and reports to
+      the coordinator, who decides. A correlated scalar subquery is no way out: an outer reference is no constant for
+      MySQL's range optimizer, so the subquery would read `(queue, state)` in `due_at` order from the start and walk
+      the whole due backlog.
+    - A claim that locked no candidate has no row with a now, and takes the last statement's own now. That claim took
+      fewer than its count, so a look follows and replaces both values.
+    - The command keeps its statements.
+  - **The worker.** The claim's values reach the wait through `Claimed`; nothing else in the loop changes but the stop.
+    - A claim that took fewer than its count is followed by a look, as today, which replaces both values.
+    - A claim that filled the lanes leaves the claimable time it found. With no lane free, `GetDeadline` makes it a
+      *HandOn* deadline, whose timer hands on once (`HandOnReached`), and the next claim of a freed lane finds the
+      next. With a free lane, it is a *Claimable* deadline within the idle bound, as a look's is.
+    - A retry or a defer written after the claim takes the earlier time (`DueAgain`), as today. The loop awaits the
+      claim, so the `DueAgain` of a write is applied either before the claim is sent, which then reads the committed
+      item, or after `Claimed`.
+  - **Reports keep Epic 2 S3's turns.** `ReportDue` only makes a report time known; it changes no rule of the turns.
+    - A lane that an attempt frees takes first once a report is due (`TakesFirst`), so a report that a claim found is
+      taken on the next lane of that worker that an attempt frees. A lane that a report frees still claims or looks
+      first.
+    - A take that filled its lanes leaves the report time, and one that took fewer spends it, as today. A claim that
+      finds the report still due sets it again; one that finds it taken, due at its lease's end, does not.
+    - `AfterEmptyTake` keeps a locked report counting as none, because a reached report time is kept as it is.
+    - A report that the worker did not know of counts at once, also at the instant of the last look, which a clock
+      that the tests do not move gives.
+  - **The stop.** A stopping worker claims nothing, so a due time that it alone knows is handed on at its stop, also
+    with no attempt ended. An example is a delayed item whose wake reached only it, common in a rolling deployment. A
+    hand-on for nothing costs another worker one claim and one look, once per stop. A worker that knows no due time
+    sets nothing, as today.
+  - **Kept limitations.**
+    - A lost wake, also a lost hand-on, costs up to an idle bound: the guide's existing limitation.
+    - A worker that dies knowing a due time leaves it to the other workers' looks, within rule 3's bound.
+    - A report that only a busy worker's claim found waits for a lane of that worker, or for another worker's look at
+      its idle bound: reports are not handed on (Out of scope).
+    - A due report beside one that the worker counts as none after an empty take waits with it for the idle bound, as
+      today.
+- **"No added statement", honestly.** The suite counts a command or a batch as one statement, and BEGIN and COMMIT as
+  none (`StatementCount`, `docs/storage.md`, "Statements").
+  - By that rule a claim stays one statement on all three databases, and no count of the suite changes.
+  - A command is one round trip on each driver, so the round trips do not change either. The owner's "no added round
+    trip" holds everywhere.
+  - On the servers nothing is added either:
+    - PostgreSQL runs the same one statement;
+    - SQL Server's batch runs the same statements, its last `SELECT` reading two values more;
+    - MySQL's command runs the same statements, its lock statement writing one column more and its last `SELECT`
+      reading two values more.
+  - What the claim does add is reads, named below.
+- **What it costs the database while a queue is busy.**
+  - **Per claim, unscoped,** two index entries more, without a lock: the first entry of the waiting index after the
+    claim's now, and the first entry of the queue's pending reports. On MySQL the lock statement also writes its now
+    into the rows it inserts.
+  - **Per claim, in a busy scoped queue,** the same two entries, plus one waiting entry and one seek of the scope rows
+    for each later waiting item of a held scope that falls due before the first item of a free scope. On PostgreSQL the
+    scopes this claim takes count among the held ones, checked against `taken`. The held scopes are those that
+    attempts run, at most the lanes of the queue's workers, so a claim reads past only their later items. A scope that
+    is held with many items due later costs each claim that walk, as it costs each look today, and the guide's
+    limitation on a crowded scope says so.
+  - **No index more,** no schema change.
+  - **A due time that a claim found** is handed on once, at that time, while no lane is free: a set, no statement.
+    - When another worker took the item first, it costs the woken worker a claim and a look, a wake for nothing.
+    - Several busy workers that each found the time each hand it on, and a set while the signal is pending does
+      nothing, so at most one wake for nothing per busy worker that found it.
+    - An item behind a due item of its scope that the claim did not take, because a transaction locks it, another
+      claim takes it or it lies beyond the claim's count, costs the same once, as the design says.
+  - **Reports.**
+    - A report that a claim says is due, and that another worker then takes first, costs one take that finds nothing.
+    - While a transaction keeps a due report locked, each claim says it is due. A worker whose claims keep filling its
+      lanes then sends a take that finds nothing on each lane that an attempt frees, until that transaction ends; today
+      a busy worker pays that once per look. Such a lock is rare: takes, completions and give-ups hold a report's row
+      for one statement.
+  - **Stale reports.** A busy worker's claims now say they are due, so its takes on the lanes that attempts free delete
+    them too, up to the free lanes per take: a busy queue drains such a backlog faster than an idle one.
+- **Edits that state nothing new.**
+  - The two new arguments of `WorkClaimResult` in the three providers and in `HandOutWorkStore`: `null` and `false` in
+    the contract commit.
+  - The parameter `sentAt` that `Claimed` no longer takes.
+  - In the implementation commit `HandOutWorkStore` says `UntilDue: null`, as its look says nothing falls due later. It
+    says `ReportDue` when a pending report is due by `Clock`, as its look's `UntilReport` of zero does, and its header
+    comment says so.
+  - A worker test over the doubles whose observed order changes with this is changed only with the coordinator's
+    agreement, and the commit says why. The planner found none. Three of `DeadReportTests` add their reports with
+    `AddReport`, but nothing is claimable there, so a look follows each claim.
+- **To read, besides the rules:**
+  - decision 11 and open question Q12, with the failing probes of Epic 2's S1 breaker and S3 breaker (round 3) that Q12
+    records;
+  - exception X4;
+  - the explanation `waking`;
+  - in `docs/storage.md`, the claim's paragraphs, the scoped claim and "What waiting costs";
+  - the remarks of `WorkWorker.RunAsync`;
+  - the comments of each provider's `ClaimSql`, `ClaimScopedSql` and `NextDueSql`, and MySQL's `Step` and `Claimed`;
+  - `StaleStatisticsTests`;
+  - the cases `WorkerConformance.A_due_time_reached_while_the_lanes_of_a_worker_are_busy_wakes_another_member_once`,
+    `DeferConformance.A_deferred_item_whose_workers_one_lane_another_item_keeps_busy_wakes_another_member_at_its_due_time_once`
+    and `DeadReportsConformance.On_one_lane_due_reports_and_claimable_items_take_turns`, the models of the cases below.
+- **Acceptance.**
+  - **Conventions.** The worker cases count time in heartbeat intervals (10 seconds by default), written "2 heartbeats";
+    the claim cases count it in seconds. Clocks are moved one heartbeat at a time with
+    `ConformanceDatabase.MoveClockAsync` and the fake clock, as the models do. The idle bound is an hour where a case
+    waits. MySQL runs on CI's connection string, which does not set `AllowUserVariables`.
+  - **`Policy`, `WaitStateTests`:**
+    1. `A_claim_makes_the_next_due_time_it_found_the_claimable_time_in_place_of_the_one_known`. A reached time and a
+       claim that found none leave the idle bound with a free lane. A time 30 s away that the claim also found stays.
+       A known time 30 s away and a claim that found 50 s give 50 s. None known and a claim that found 40 s give 40 s.
+       It replaces the committed `A_claim_spends_a_claimable_time_it_reached_and_no_later_one` and keeps its two
+       assertions, with the claim's answer as input. The commit says why: the claim now says the next due time.
+    2. `The_next_due_time_of_a_claim_is_not_a_look_that_returned_zero`: after a look that returned zero, a claim
+       clears `LookReturnedZero`.
+    3. `Without_a_free_lane_the_worker_hands_on_once_at_the_next_due_time_its_claim_found`: *HandOn* at the claim's
+       now plus its time; after `HandOnReached`, no deadline.
+    4. `A_retry_or_a_defer_after_a_claim_makes_the_claimable_time_the_earlier_of_the_two`.
+    5. `A_claim_that_found_a_due_report_makes_a_lane_that_an_attempt_frees_take_first_and_one_that_a_report_frees_not`.
+    6. `A_claim_that_found_a_due_report_keeps_a_reached_report_time_that_an_empty_take_made_count_as_none`.
+    7. `A_due_report_that_a_claim_found_and_the_worker_did_not_know_counts_also_at_the_instant_of_the_last_look`.
+    8. `A_claim_that_found_no_due_report_leaves_the_report_time`.
+    - The committed `A_claim_at_the_due_time_of_a_retry_or_a_defer_does_not_follow_a_look_that_returned_zero` sets up
+      its state with `LookAt(Now, TimeSpan.Zero).HandOnReached()` in place of `Claimed(Now)`, its assertions unchanged.
+      The commit says why. The header comment of `WaitStateTests` says what a claim now does.
+  - **Conformance of the claim,** on all three databases. Each case fails today, because the values are absent.
+    1. `ClaimsConformance.A_claim_says_how_long_until_the_earliest_waiting_item_that_was_not_due_falls_due`: `a` and
+       `b` are due now, `c` in 30 s and `d` in 60 s.
+       - A claim of 1 takes `a`, reports more claimable, and says between 20 and 30 s.
+       - A claim of 5 takes `b` and says the same.
+       - After 30 s a claim takes `c` and says between 20 and 30 s.
+       - After 60 s a claim takes `d` and says none.
+       - A claim of the empty queue says none.
+       - With nothing waiting and an item held by a claim whose lease runs, a claim says none.
+    2. `ClaimsConformance.A_claim_counts_no_due_item_that_an_open_transaction_locks_and_waits_for_no_lock`: `a` is due
+       now and locked by an open transaction's enqueue of its key, and `b` is due in 30 s and locked the same way by
+       another. The claim returns before either transaction ends, takes nothing, reports more claimable `false`, and
+       says between 20 and 30 s.
+    3. `ScopesConformance.A_scoped_claim_counts_no_item_of_a_held_scope_or_of_a_scope_it_took`:
+       - scope `s1` holds `x`, due now, and `y`, due in 20 s;
+       - scope `s2` is held by an earlier claim, and its item `h` waits, due in 10 s;
+       - scope `s3` holds `z`, due in 40 s.
+
+       A claim of 5 takes `x` and says between 30 and 40 s. Without the hold check it would say 10 s, and without the
+       claim's own scopes, 20 s.
+    4. `DeadReportsConformance.A_claim_says_whether_a_report_of_its_queue_was_due`:
+       - with none pending, `false`;
+       - after a give-up through the store, `true`, and `false` for a claim of another queue;
+       - after a take of that report, `false`;
+       - after its lease ended, `true`;
+       - after the item's requeue, which leaves the report stale, `true`;
+       - while an open transaction locks the report, `true`, without waiting.
+  - **MySQL, `StaleStatisticsTests`:**
+    1. `A_claim_behind_a_burst_of_due_items_that_the_statistics_predate_reads_its_next_due_time_from_its_now`: a claim of
+       1 behind 100,000 due items and one item due later says that item's time. The case tells a range from the
+       claim's now apart from a walk of the burst, for example by the `ROWS_EXAMINED` of the command's last statement in
+       `performance_schema.events_statements_history`. That needs the test's database user to have `SELECT` on
+       `performance_schema`. The test finds the thread of the store's pooled connection, for example by the statement
+       text. The history keeps 10 statements per thread, enough for the 8 of a scoped claim if nothing else runs on that
+       thread in between. Where CI's user lacks the right, the case uses the look's wall-clock bound, as case 2 does.
+    2. `A_scoped_claim_behind_many_later_items_of_held_scopes_that_the_statistics_predate_ends_within_a_second`: as the
+       look's case behind many held scopes.
+  - **Conformance of the worker,** on all three databases. Each case fails today.
+    1. `WorkerConformance.A_later_due_time_that_a_claim_filling_the_lanes_leaves_is_handed_on_at_that_time_once`, an
+       item whose wake reached only one worker.
+       - One worker with one lane, idle. `invoice-a`, due in 2 heartbeats, and `invoice-b`, due in 4, are committed and
+         woken while it alone waits, so it claims nothing and looks. Then a member joins the queue's key in the group
+         `moltaro.work`.
+       - At 2 heartbeats the worker claims `invoice-a`, whose handler holds the lane.
+       - The member is not woken before 4 heartbeats. It is woken at 4 with one set, and the next heartbeat sets the key
+         no more.
+       - From its claim to the hand-on the worker sends no statement but its heartbeats.
+       - Today its claim spends its one known time.
+    2. `WorkerConformance.A_worker_that_a_hand_on_woke_and_whose_claim_fills_its_lanes_hands_on_the_next_due_time`.
+       - Worker 2, with one lane, is idle. Through a client whose signals do not reach the host (as in S2's case),
+         `invoice-busy` due now, `invoice-a` due in 2 heartbeats and `invoice-b` due in 4 are committed.
+       - Worker 1, with one lane, starts and takes `invoice-busy`, whose handler holds its lane.
+       - At 2 heartbeats worker 1 hands on, and worker 2 claims `invoice-a`, whose handler holds its lane. Then a member
+         joins, and at 4 heartbeats it is woken once, by worker 2.
+       - Today worker 1 knows no time after a first claim that filled its lane.
+    3. `RetriesConformance.A_retried_item_due_after_an_item_that_fills_the_one_lane_wakes_another_member_at_its_due_time_once`:
+       one lane, and the queue's first retry delay is 4 heartbeats. `invoice-failing`, due now, throws once, and
+       `invoice-later`, due in 2 heartbeats, holds the lane. A member has joined. It is woken at 4 heartbeats with one
+       set, and not before.
+    4. `DeferConformance.A_deferred_item_due_after_an_item_that_fills_the_one_lane_wakes_another_member_at_its_due_time_once`:
+       the same with `invoice-deferring`, which defers by 4 heartbeats. This is Epic 2 S1's probe.
+    5. `DeadReportsConformance.A_report_due_when_the_worker_starts_takes_its_turn_after_the_first_item_while_claims_keep_the_one_lane_full`:
+       one lane, three items due, and a pending report written before the start by another store's give-up. The calls
+       come in the order item 1, the report, item 2, item 3, with no clock moved. Today the report comes after item 3.
+       This is Epic 2 S3's probe of round 3.
+    6. `DeadReportsConformance.A_report_that_another_store_leaves_while_claims_keep_the_one_lane_full_takes_its_turn_after_the_next_item`:
+       the same, with the report written by another store's give-up while item 1 runs. The order is item 1, item 2, the
+       report, item 3.
+    7. `WorkerConformance.A_worker_that_stops_before_a_due_time_that_only_it_knows_hands_that_time_on_and_one_that_knows_none_sets_nothing`:
+       - One worker, idle. `invoice-later`, due in 2 heartbeats, is committed and woken while it alone waits. A member
+         joins, the worker is stopped, and the member is woken once.
+       - A second worker, of another queue that is empty, has no attempt ended and knows no due time. It is stopped,
+         and the set count of its queue's key is unchanged once its run has ended.
+  - **Counts.** These stay as they are:
+    - `ClaimsConformance.A_batch_costs_one_statement_for_its_claim_one_for_its_heartbeat_and_one_for_each_completion`;
+    - `ScopesConformance.A_scoped_claim_of_a_batch_costs_one_statement_and_each_write_that_ends_a_hold_one`;
+    - `WorkerConformance.An_idle_worker_sends_no_statement_before_its_idle_bound_and_one_then`;
+    - the two counts of a locked report in `DeadReportsConformance`, which the planner and the reviewer traced through
+      the new `Claimed`: 5 and 2 statements.
+
+    Every other existing case passes unchanged; one that does not goes to the coordinator.
+- **Documents.**
+  - **Concept.**
+    - §4: "claim a batch;" becomes "claim a batch, and say in the same round trip, from the claim's now, when the
+      queue's next waiting item falls due and whether a report is due;".
+    - §9, in the "Held by" column: rule 3 adds "`WorkerConformance`: a due time that a claim which fills the lanes
+      leaves is handed on at that time once, also by a worker that a hand-on woke and by one that stops;
+      `RetriesConformance` and `DeferConformance`: so is a retry's or a defer's due after an item that fills the lane;
+      `ClaimsConformance` and `ScopesConformance`: a claim says the next due time". Rule 13 adds
+      "`DeadReportsConformance`: a claim says whether a report is due, and such a report takes its turn on the next
+      lane that an attempt frees".
+    - No rule or decision changes.
+  - **`docs/guide.md`.**
+    - The limitation "A due time can wait for an idle bound" goes.
+    - "A report that a worker learned of from no look waits for its next look" becomes "**A report that only a busy
+      worker's claim found waits for a lane of that worker,** or for another worker's look at its idle bound."
+    - "A scoped claim reads past a crowded scope" adds: "and its next due time reads each later item of a held scope
+      that falls due before the first item of a free scope."
+    - "Reporting a dead item": "The worker knows of the report of its own give-up, of one its look found and of one due
+      when a claim of it was sent; the limitations say when a report waits for a lane, and how reports whose calls run
+      to the end of their lease slow the queue."
+    - The technical writer reads "A backlog of stale reports drains slowly" and "A hanging report slows its queue"
+      against the new behavior.
+  - **`docs/storage.md`.**
+    - The claim's paragraph: its next due time and its report, read in the same round trip from the claim's now, with
+      the look's scope filter and the scopes the claim took, without a lock.
+    - The scoped claim's paragraph: the next due time's walk past later items of held scopes.
+    - "What waiting costs": a bullet for the hand-on of a due time that a claim found, including an item behind a due
+      item of its scope that the claim did not take, because a transaction locks it, another claim takes it or it lies
+      beyond the claim's count; the Reports bullet without "learned of from no look", with the costs above; the stop's
+      hand-on.
+    - MySQL's section: the claim's one now, written by its lock statement and read by its last `SELECT`, without a
+      user variable.
+  - **The explanation `waking`,** Markdown and HTML, saying the same:
+    - "The parts", Claim: "and says whether more is claimable, how long until the next waiting item falls due, and
+      whether a report is due"; Wait state: "the times that look or a claim found";
+    - step 4: the claim's answer keeps 10:01:40, held by the new test 1;
+    - step 6: the claim finds no later due time;
+    - step 8 without the limitation, with its new cases;
+    - step 12 without "learned of from no look", with its new cases and the report that waits for a lane;
+    - "What an application can rely on": the two bullets as the guide now says it.
+
+    No new step; the animation's states stay.
+  - **The remarks of `WorkWorker.RunAsync`.**
+    - The paragraph on handing on loses "A worker remembers one claimable time … another worker's idle bound." and
+      says: "Each claim also says how long until the queue's next waiting item falls due, so a worker whose claim fills
+      its lanes knows that time without a look and hands it on at that time while no lane is free: that of a retry or a
+      defer it wrote, of an item whose wake reached only it, or of one that another process wrote."
+    - The stop's hand-on adds "or when it knows a time at which an item falls due".
+    - The paragraph on reports says: "it knows of the report of its own give-up, of one its look found and of one due
+      when a claim of it was sent, so a report due when it starts or left by another worker takes its turn on the first
+      lane that an attempt frees after its next claim or look."
+  - **`docs/work/open-questions.md`:** Q12 moves to "Answered": "6 December 2026, by the owner: yes, before 0.3.0. A
+    claim also says how long until the queue's next waiting item falls due and whether a report is due, in the same
+    round trip, so that a worker whose claim fills its lanes hands its next due time on and takes a due report on its
+    next freed lane; a stopping worker hands on a due time that it knows. The rule lives in `WorkClaimResult`,
+    `IWorkStore.ClaimAsync`, the remarks of `WorkWorker.RunAsync` and `docs/storage.md`, 'What waiting costs'."
+  - **No sample:** an application uses nothing new. `README.md` states no such limitation; S4 compares it.
+- **Breaker's targets, in order:**
+  1. No due time is left to no one while a worker is busy or stops. The routes: a later item, a retry, a defer, a wake
+     that reached one worker, the hand-on route with two and three busy workers, a scoped queue (a held scope, a scope
+     the claim took, a scope row of a concurrent claim), and on MySQL an item that falls due between the statements of
+     the claim.
+  2. Nothing costs more while nothing is due:
+     - no hand-on and no claim for a due item that a transaction locks;
+     - no deadline before the database's due time;
+     - an idle worker's statements and every claim's count unchanged;
+     - at most one wake for nothing per busy worker that found a time;
+     - one, and no more, for an item behind a locked due item of its scope;
+     - none at the stop of a worker that knows no due time.
+  3. Reports: a report due at the start, or left by another worker, is taken on the next lane that an attempt frees
+     after a claim saw it. The turns of reports and items hold. A locked report and stale reports cost no more than
+     stated.
+  4. The claim's reads never wait and lock nothing, with open transactions on items, scope rows and reports, on each
+     database. MySQL's lock statement locks what it locked before. On MySQL every claim runs on a connection string
+     without `AllowUserVariables`.
+  5. The cost of the claim's read in a busy scoped queue, under stale statistics, on each database: held scopes with
+     many later items, scopes with a due backlog, and the claim's own scopes on PostgreSQL.
+  6. Unchanged guarantees: never two holders, the fence, the idle bound, retention, a scope serialized.
+- **Out of scope.**
+  - A hand-on of reports: a report needs a free lane, and a worker that has one waits for the report time it knows.
+  - A lease end in the claim.
+  - The claim's exact scope filter (design).
+  - The look after a claim that took fewer, which stays.
+  - The gauges, which a look still reports.
+  - Any change of the schema, which stays at version 2.
+  - A new option.
+
 ### S3 · The measurement and the explanation
 
 **Track:** light · **Branch:** `epic-3/sprint-03-measurement-and-explanation` · **Author:** Opus 5.5, `high`, with a
-reviewer and a technical writer · **Needs:** S2 merged, and so `v0.2.0` tagged before its merge.
+reviewer and a technical writer · **Needs:** S2A merged, and so `v0.2.0` tagged before its merge.
 
 - **Goal.** R9, and the explanation of the handler's transaction as a main case, animated.
 - **The measurement,** in `src/Moltaro.Work.Measurements`, per provider, for the request's example: a coalescing queue
@@ -634,6 +1082,7 @@ reviewer and a technical writer · **Needs:** S2 merged, and so `v0.2.0` tagged 
   the conformance suite counts them; the store's begins and commits, by a decorator of `IWorkStore` counting each
   operation, times the begins and commits per operation that `docs/storage.md`, "Statements", states, the worker's
   commit included; the handler's own, by the handler; the items per second. Server counters are a cross-check only.
+  It runs on S2A's claim, the release's, which reads the next due times in the same round trip.
 - **README** shows, per database, off and on: connections, round trips, statements and commits per item, and items per
   second. It states each driver's rule by which the round trips follow from the counts: Npgsql sends its BEGIN with the
   next command; SqlClient and MySqlConnector send a begin and a commit as requests of their own; a command is one round
@@ -665,9 +1114,11 @@ one, merged, and so `v0.2.0` tagged.
   - The measurement program runs again on the three databases, and README's figures are those of 0.3.0.
   - `<Version>` is `0.3.1-dev`.
   - `CHANGELOG.md` has the section of 0.3.0, one line per paragraph: what is new (`HandleInTransaction`,
-    `WorkItem.Transaction`, `WorkTransaction.DbTransaction` and `Connection`, `WorkClient.WakeAsync`), the changes of the
+    `WorkItem.Transaction`, `WorkTransaction.DbTransaction` and `Connection`, `WorkClient.WakeAsync`, a busy worker's
+    next due time and due reports from its claims, and the stop's hand-on of a known due time), the changes of the
     public contract (the provider's `BeginTransactionAsync` and the transaction of the four fenced writes, `WorkItem`'s
-    constructor), that the schema stays at version 2, and the supported versions.
+    constructor, `WorkClaimResult.UntilDue` and `ReportDue`, which a provider returns), that the schema stays at version
+    2, and the supported versions.
   - What this epic delivered is in the product documentation, and this document is removed.
   - The open questions are gone through with the owner.
   - The technical writer reads the whole documentation a second time, beside the reviewer.
