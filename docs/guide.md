@@ -446,10 +446,10 @@ deadlock, the handler throws; it does not go on writing, because once the transa
 a later write commits on its own, outside the fence, as [Limitations](#limitations) says. On
 PostgreSQL and SQL Server it may instead recover through a savepoint of its own from an error
 that left the transaction open, while a deadlock on MySQL, and on SQL Server a deadlock, an error
-that aborts the batch, such as a conversion error, or any error under `SET XACT_ABORT ON`, has
-already rolled the whole transaction back, so that no savepoint recovers from it. It does not
-change the transaction's isolation, use it after `HandleAsync` has returned, or call `WakeAsync`:
-the worker wakes the queues enqueued into after its commit.
+that aborts the batch and rolls the transaction back, such as a conversion error, or any error
+under `SET XACT_ABORT ON`, has already rolled the whole transaction back, so that no savepoint
+recovers from it. It does not change the transaction's isolation, use it after `HandleAsync` has
+returned, or call `WakeAsync`: the worker wakes the queues enqueued into after its commit.
 
 It enqueues through `item.Transaction.EnqueueAsync`, last, after its other writes. An enqueue
 through a `WorkTransaction` that it joins itself over the same transaction, as sample 09 joins a
@@ -763,12 +763,12 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   connection run in autocommit and commit at once, without the outcome and outside the fence,
   also for a holder whose lease was reclaimed. The transaction ends so on SQL Server and MySQL by
   the handler's own `COMMIT`; on SQL Server also by a caught error that rolls the whole
-  transaction back: a deadlock (1205), an error that aborts the batch, such as a conversion
-  error, or any error under `SET XACT_ABORT ON`; on MySQL by a deadlock (1213) that it caught or
-  a statement that commits implicitly; on PostgreSQL by the handler's own commit, followed by a
-  command that names no transaction. On SQL Server, writes after a `BEGIN TRANSACTION` of the
-  handler's own never commit, as the next limitation says. The outcome's write still fails, so
-  the attempt is counted or refused, and no item is lost.
+  transaction back: a deadlock (1205), an error that aborts the batch and rolls the transaction
+  back, such as a conversion error, or any error under `SET XACT_ABORT ON`; on MySQL by a
+  deadlock (1213) that it caught or a statement that commits implicitly; on PostgreSQL by the
+  handler's own commit, followed by a command that names no transaction. On SQL Server, writes
+  after a `BEGIN TRANSACTION` of the handler's own never commit, as the next limitation says. The
+  outcome's write still fails, so the attempt is counted or refused, and no item is lost.
   [A fenced write in a given transaction](storage.md#a-fenced-write-in-a-given-transaction).
 - **A handler that commits and begins again:** against its rule, on PostgreSQL through Npgsql's
   API or in SQL, and on MySQL in SQL, no check sees it: the outcome is written in the new

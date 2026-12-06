@@ -482,15 +482,15 @@ bytes.
   the handler, after which the worker's commit would only lower the count and commit nothing, fails
   the write as a `SqlException`, a counted failure of the attempt. After the handler's own
   `COMMIT`, or a caught error that rolls the whole transaction back, a deadlock (1205), an error
-  that aborts the batch, such as a conversion error, or any error under `SET XACT_ABORT ON`, its
-  later statements run in autocommit and commit at once. Many errors, such as a constraint violation
-  or a lock timeout, undo only their statement and leave the transaction open, so a handler that
-  swallowed one commits the rest of its writes with the outcome. An enqueue in the handler's
-  transaction keeps the row of its key's item, or of the item it adds, locked until the commit, as
-  an application's enqueue does: a heartbeat skips that item, and a fenced write of it in another
-  transaction waits for the commit. The outcome's write may end as a deadlock victim (1205): in the
-  handler's transaction a failure of the attempt, counted and written in a transaction of the
-  store's own.
+  that aborts the batch and rolls the transaction back, such as a conversion error, or any error
+  under `SET XACT_ABORT ON`, its later statements run in autocommit and commit at once. Many
+  errors, such as a constraint violation or a lock timeout, undo only their statement and leave the
+  transaction open, so a handler that swallowed one commits the rest of its writes with the
+  outcome. An enqueue in the handler's transaction keeps the row of its key's item, or of the item
+  it adds, locked until the commit, as an application's enqueue does: a heartbeat skips that item,
+  and a fenced write of it in another transaction waits for the commit. The outcome's write may
+  end as a deadlock victim (1205): in the handler's transaction a failure of the attempt, counted
+  and written in a transaction of the store's own.
 
 The filtered indexes stand for PostgreSQL's partial ones, and the checks are spelled out, because
 T-SQL does not compare two conditions. `datetime2(6)` keeps microseconds, in UTC, and the collation

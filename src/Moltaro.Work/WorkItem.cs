@@ -109,9 +109,9 @@ public sealed class WorkItem
     /// database error of its own statements, such as a deadlock, it throws and writes nothing more: once the
     /// transaction has ended, a later write would commit on its own, outside the fence. On PostgreSQL and SQL Server it
     /// may instead recover through a savepoint of its own from an error that left the transaction open, while a
-    /// deadlock on MySQL, and on SQL Server a deadlock, an error that aborts the batch, such as a conversion error, or
-    /// any error under <c>SET XACT_ABORT ON</c>, has already rolled the whole transaction back, so that no savepoint
-    /// recovers from it. It does not change its isolation, use it after its
+    /// deadlock on MySQL, and on SQL Server a deadlock, an error that aborts the batch and rolls the transaction back,
+    /// such as a conversion error, or any error under <c>SET XACT_ABORT ON</c>, has already rolled the whole
+    /// transaction back, so that no savepoint recovers from it. It does not change its isolation, use it after its
     /// <see cref="IWorkHandler.HandleAsync"/> has returned, or call <see cref="WorkTransaction.WakeAsync"/>: the worker
     /// wakes the queues enqueued into after its commit.
     /// </para>
