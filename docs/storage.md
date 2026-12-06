@@ -440,18 +440,19 @@ or deleted, and the next take that reaches it deletes it.
 - **The handler's transaction.** `BeginTransactionAsync` opens a connection of the store's data
   source and begins at READ COMMITTED. A fenced write in it is bound to it, and Npgsql, which
   follows the session's transaction status, refuses the write once the transaction ended, with an
-  `InvalidOperationException`, and sends nothing. After the handler's own commit, a command of the
-  handler that names no transaction runs in autocommit and commits at once. An error of a statement
-  aborts the transaction, so the outcome's write fails after an error that the handler swallowed,
-  unless it recovered through a savepoint of its own, as EF Core's `SaveChanges` does in a
-  transaction that is already open. An enqueue in the handler's transaction keeps the row of its
-  key's item, or of the item it adds, locked until the commit, as an application's enqueue does: a
-  heartbeat skips that item, and a fenced write of it in another transaction waits for the commit.
-  The outcome's write may end as a deadlock victim (40P01), as "A fenced write in a deadlock" says:
-  in the handler's transaction that is a failure of the attempt, counted and written in a
-  transaction of the store's own, where a write of the store's own that fails so leaves the item to
-  its lease. A transaction left open longer than `idle_in_transaction_session_timeout`, where the
-  server sets one, is ended by the server, and the attempt is a failure.
+  `InvalidOperationException`, while the store's read of the connection of a disposed transaction
+  throws `ObjectDisposedException` by the call, and sends nothing. After the handler's own commit, a
+  command of the handler that names no transaction runs in autocommit and commits at once. An error
+  of a statement aborts the transaction, so the outcome's write fails after an error that the
+  handler swallowed, unless it recovered through a savepoint of its own, as EF Core's `SaveChanges`
+  does in a transaction that is already open. An enqueue in the handler's transaction keeps the row
+  of its key's item, or of the item it adds, locked until the commit, as an application's enqueue
+  does: a heartbeat skips that item, and a fenced write of it in another transaction waits for the
+  commit. The outcome's write may end as a deadlock victim (40P01), as "A fenced write in a
+  deadlock" says: in the handler's transaction that is a failure of the attempt, counted and written
+  in a transaction of the store's own, where a write of the store's own that fails so leaves the
+  item to its lease. A transaction left open longer than `idle_in_transaction_session_timeout`,
+  where the server sets one, is ended by the server, and the attempt is a failure.
 
 The partial indexes keep only the rows each operation reads, and the collation `"C"` compares
 bytes.
