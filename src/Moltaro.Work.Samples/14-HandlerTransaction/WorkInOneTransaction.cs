@@ -52,7 +52,8 @@ internal static class WorkInOneTransaction
 
             await OrderAsync(dataSource, client, token);
 
-            // The retry waits a second, the queue's RetryDelay, so the sample reads the total before the next attempt.
+            // The retry waits three seconds, the queue's RetryDelay, so the sample reads the total before the next
+            // attempt.
             await retried.Task.WaitAsync(token);
 
             Console.WriteLine($"Attempt 1 failed, and its transaction was rolled back: {await ReadTotalAsync(dataSource, token)}.");

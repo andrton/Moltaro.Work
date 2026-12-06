@@ -43,8 +43,13 @@ public sealed class WorkAttemptEndedEventArgs : EventArgs
     /// Why the attempt failed, or <see langword="null"/> when the handler returned a result: what the handler threw;
     /// for a <see langword="null"/> result, an <see cref="InvalidOperationException"/> saying that the handler returned
     /// no result; and for a failure after the attempt's timeout, a <see cref="TimeoutException"/> whose message names
-    /// <c>AttemptTimeout</c>, as the remarks of <see cref="WorkWorker.RunAsync"/> say. It is <see langword="null"/>
-    /// too for a claim beyond the queue's attempt limit, which the worker gives up without running the handler.
+    /// <c>AttemptTimeout</c>, as the remarks of <see cref="WorkWorker.RunAsync"/> say. In a queue whose
+    /// <see cref="WorkQueue.HandleInTransaction"/> is on, it is also set though the handler returned a result: the
+    /// exception of the outcome's write in the handler's transaction that failed, or an
+    /// <see cref="InvalidOperationException"/> saying that an enqueue in that transaction failed, with the enqueue's
+    /// exception as its inner one; and, before the handler ran, the exception of the transaction's begin that failed.
+    /// It is <see langword="null"/> too for a claim beyond the queue's attempt limit, which the worker gives up
+    /// without running the handler.
     /// </summary>
     public Exception? Exception { get; }
 

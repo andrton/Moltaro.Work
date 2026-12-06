@@ -168,15 +168,19 @@ transaction that locks the item's row, the effect on the item, one command, the 
 the statement, not of the transaction's start. It is the transaction's only statement that locks
 the item's row, unless the handler enqueued into its own item. Refused, it writes nothing, and the
 worker rolls the transaction back with the handler's writes; a holder whose lease was reclaimed
-thus commits none of them. A transaction whose connection is not of the store's database gives
-`ArgumentException`, as an enqueue's does.
+thus commits none of its writes in that transaction. A transaction whose connection is not of the
+store's database gives `ArgumentException`, as an enqueue's does.
 
 The write fails, sending at most its one command and changing no row, when the session is no
 longer in the transaction: after a commit or a rollback by the handler, after the server ended the
-session, and on MySQL after a statement that commits implicitly or a deadlock that rolled the
-transaction back. Otherwise SqlClient and MySqlConnector would run it in autocommit, and on MySQL a
-holder whose lease was reclaimed would write through the fence. The section of each database says
-how its provider sees it. A handler that commits and then begins again may pass that check: on
+session, on SQL Server and MySQL after a deadlock that rolled the transaction back, and on MySQL
+after a statement that commits implicitly. On SQL Server it also fails in a nested transaction
+that the handler began, in which the worker's commit would commit nothing. Otherwise SqlClient and
+MySqlConnector would run it in autocommit, and on MySQL a holder whose lease was reclaimed would
+write through the fence. The section of each database says how its provider sees it. The
+handler's own writes after its transaction ended run in autocommit and commit at once, outside
+the fence, also for a holder whose lease was reclaimed: the store does not see them, and the
+outcome's write still fails. A handler that commits and then begins again may pass that check: on
 PostgreSQL through Npgsql's API or in SQL, and on MySQL in SQL, its outcome is written in the new
 transaction, and its writes before that commit committed without the fence. The handler's rule
 forbids it, and [the guide's limitations](guide.md#limitations) state it.
@@ -402,14 +406,18 @@ or deleted, and the next take that reaches it deletes it.
 - **The handler's transaction.** `BeginTransactionAsync` opens a connection of the store's data
   source and begins at READ COMMITTED. A fenced write in it is bound to it, and Npgsql, which
   follows the session's transaction status, refuses the write once the transaction ended, with an
-  `InvalidOperationException`, and sends nothing. An error of a statement aborts the transaction,
-  so the outcome's write fails after an error that the handler swallowed, unless it recovered
-  through a savepoint of its own. The outcome's write may end as a deadlock victim (40P01), as
-  "A fenced write in a deadlock" says: in the handler's transaction that is a failure of the
-  attempt, counted and written in a transaction of the store's own, where a write of the store's
-  own that fails so leaves the item to its lease. A transaction left open longer than
-  `idle_in_transaction_session_timeout`, where the server sets one, is ended by the server, and the
-  attempt is a failure.
+  `InvalidOperationException`, and sends nothing. After the handler's own commit, a command of the
+  handler that names no transaction runs in autocommit and commits at once. An error of a statement
+  aborts the transaction, so the outcome's write fails after an error that the handler swallowed,
+  unless it recovered through a savepoint of its own, as EF Core's `SaveChanges` does in a
+  transaction that is already open. An enqueue in the handler's transaction keeps the row of its
+  key's item, or of the item it adds, locked until the commit, as an application's enqueue does: a
+  heartbeat skips that item, and a fenced write of it in another transaction waits for the commit.
+  The outcome's write may end as a deadlock victim (40P01), as "A fenced write in a deadlock" says:
+  in the handler's transaction that is a failure of the attempt, counted and written in a
+  transaction of the store's own, where a write of the store's own that fails so leaves the item to
+  its lease. A transaction left open longer than `idle_in_transaction_session_timeout`, where the
+  server sets one, is ended by the server, and the attempt is a failure.
 
 The partial indexes keep only the rows each operation reads, and the collation `"C"` compares
 bytes.
@@ -458,14 +466,23 @@ bytes.
   cancellation, not a database error.
 - **The handler's transaction.** `BeginTransactionAsync` opens a connection of the store's own and
   begins at READ COMMITTED, which it names, because a pooled connection keeps the isolation of its
-  last transaction; under READ_COMMITTED_SNAPSHOT the handler's reads see the latest committed
-  rows without waiting for locks. Before it sends a fenced write in a given transaction, the store
-  reads the transaction's `Connection`, which SqlClient sets to null once the server reported the
-  transaction's end, and gives `ArgumentException` without sending anything: SqlClient would run
-  the command in autocommit. Many errors, such as a constraint violation or a lock timeout, undo
-  only their statement and leave the transaction open, so a handler that swallowed one commits the
-  rest of its writes with the outcome. The outcome's write may end as a deadlock victim (1205): in
-  the handler's transaction a failure of the attempt, counted and written in a transaction of the
+  last transaction; under READ_COMMITTED_SNAPSHOT the handler's reads see the latest committed rows
+  without waiting for locks. Before it sends a fenced write in a given transaction, the store reads
+  the transaction's `Connection`, which SqlClient sets to null once the server reported the
+  transaction's end, and gives `ArgumentException` without sending anything: SqlClient would run the
+  command in autocommit. That check also sees a `COMMIT` of the handler followed by a
+  `BEGIN TRANSACTION`. The command of the write starts with `IF @@TRANCOUNT <> 1 THROW 50000, …`, in
+  the same round trip, which stops it before its first statement unless the session is in exactly
+  one transaction: so a nested `BEGIN TRANSACTION` of the handler, after which the worker's commit
+  would only lower the count and commit nothing, fails the write as a `SqlException`, a counted
+  failure of the attempt. After the handler's own `COMMIT`, or a deadlock (1205) that it caught, its
+  later statements run in autocommit and commit at once. Many errors, such as a constraint violation
+  or a lock timeout, undo only their statement and leave the transaction open, so a handler that
+  swallowed one commits the rest of its writes with the outcome. An enqueue in the handler's
+  transaction keeps the row of its key's item, or of the item it adds, locked until the commit, as
+  an application's enqueue does: a heartbeat skips that item, and a fenced write of it in another
+  transaction waits for the commit. The outcome's write may end as a deadlock victim (1205): in the
+  handler's transaction a failure of the attempt, counted and written in a transaction of the
   store's own.
 
 The filtered indexes stand for PostgreSQL's partial ones, and the checks are spelled out, because
@@ -552,22 +569,25 @@ and, once it committed, leaves its item out with a warning instead of failing wi
   of the two fails as a deadlock victim (1213), as a `MySqlException`: its worker reports it
   through `Failed` and claims again after its `FailureDelay`.
 - **The handler's transaction.** `BeginTransactionAsync` opens a connection of the store's own and
-  begins at READ COMMITTED, which MySqlConnector sets for the session. MySqlConnector does not see
-  a transaction end by a statement of the session, by a statement that commits implicitly or by a
+  begins at READ COMMITTED, which MySqlConnector sets for the session. MySqlConnector does not see a
+  transaction end by a statement of the session, by a statement that commits implicitly or by a
   deadlock, and would run a later command in autocommit, where each statement of a fenced write
   commits alone. So a fenced write in a given transaction starts with
   `SAVEPOINT moltaro_work_in_transaction; RELEASE SAVEPOINT moltaro_work_in_transaction;`, two
   statements more in its one command: in autocommit the savepoint ends with its statement, the
-  release fails with error 1305, and MySQL stops the command before its first lock. The write
-  passes the items it locks through the session's temporary table `moltaro_work_step`, as the
-  store's own operations do, here on the handler's connection, so the handler leaves a table of
-  that name alone; creating a temporary table commits nothing. An enqueue in the handler's
-  transaction locks as "The enqueue" says, until the commit: an enqueue of a new key that raced
-  another keeps its gap lock until then. A deadlock (1213) rolls the whole transaction back, while
-  a lock wait timeout (1205) undoes its statement alone, so a handler that swallowed one commits
-  the rest of its writes with the outcome. The outcome's write may end as a deadlock (1213): in the
-  handler's transaction a failure of the attempt, counted and written in a transaction of the
-  store's own.
+  release fails with error 1305, and MySQL stops the command before its first lock. That relies on
+  the session's `autocommit = 1`, MySQL's default, which MySqlConnector does not set: on a server
+  that sets `autocommit = 0` globally, a statement after the transaction ended begins a new one, and
+  the check passes. After the handler's own `COMMIT`, a deadlock (1213) that it caught or a
+  statement that commits implicitly, its later statements run in autocommit and commit at once. The
+  write passes the items it locks through the session's temporary table `moltaro_work_step`, as the
+  store's own operations do, here on the handler's connection, so the handler leaves a table of that
+  name alone; creating a temporary table commits nothing. An enqueue in the handler's transaction
+  locks as "The enqueue" says, until the commit: an enqueue of a new key that raced another keeps
+  its gap lock until then. A deadlock (1213) rolls the whole transaction back, while a lock wait
+  timeout (1205) undoes its statement alone, so a handler that swallowed one commits the rest of its
+  writes with the outcome. The outcome's write may end as a deadlock (1213): in the handler's
+  transaction a failure of the attempt, counted and written in a transaction of the store's own.
 
 MySQL has no partial index. The waiting, held, ended and scoped indexes begin with `queue` and then
 `state`, which the partial indexes of the other databases filter on or, for the ended one, have as

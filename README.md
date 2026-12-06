@@ -17,8 +17,9 @@ TCP whose host runs in one of your processes.
 
 ## Status
 
-Version 0.2.0; the [changelog](CHANGELOG.md) says what changed in each version. Versions stay
-0.x until a first production adopter runs on the library, so the API may still change.
+Version 0.2.0; the [changelog](CHANGELOG.md) says what changed in each version. The handler's
+transaction, below, is on `main` and comes with the next version. Versions stay 0.x until a
+first production adopter runs on the library, so the API may still change.
 
 It runs on .NET 10 with one of three databases:
 
@@ -35,8 +36,8 @@ database an application can:
   the workers after the commit;
 - run workers, in a .NET generic host or without one, each with several handlers at once;
 - have a handler write in a transaction that the worker begins for its attempt, so that its
-  writes commit only together with the outcome of its attempt, under the queue's option
-  `HandleInTransaction`;
+  writes in that transaction commit only together with the outcome of its attempt, under the
+  queue's option `HandleInTransaction`;
 - have failed items retried with a backoff, given up as dead items with their reason, and
   requeue a dead item;
 - have every dead item reported to its handler, at least once, also one given up without

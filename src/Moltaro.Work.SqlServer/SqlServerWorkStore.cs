@@ -1228,7 +1228,11 @@ public sealed class SqlServerWorkStore : IWorkStore
     // with the claim's fence, false when there is none and nothing was written. A given transaction is checked by the
     // call, outside an async body, as EnqueueAsync checks its own: Microsoft.Data.SqlClient sets the connection of a
     // transaction to null once the server reported its end, by a commit, a rollback or the end of the session, so the
-    // call refuses such a transaction, sending nothing, instead of running the batch outside it.
+    // call refuses such a transaction, sending nothing, instead of running the batch outside it. That check also sees
+    // a COMMIT and a BEGIN TRANSACTION of the handler, after which the batch would run in the server's new transaction.
+    // It cannot see a nested BEGIN TRANSACTION, after which SqlTransaction.Commit only lowers @@TRANCOUNT to 1 and the
+    // connection's return to the pool rolls everything back, so the batch in a given transaction starts with a guard
+    // that stops it unless @@TRANCOUNT is 1. The guard holds for a session in no transaction as well.
     private Task<bool> WriteHeldAsync(
         DbTransaction? transaction,
         string sql,
@@ -1249,6 +1253,7 @@ public sealed class SqlServerWorkStore : IWorkStore
             }
 
             given = sqlTransaction;
+            sql = InTransactionGuardSql + sql;
         }
 
         return InTransactionAsync(
@@ -1265,6 +1270,15 @@ public sealed class SqlServerWorkStore : IWorkStore
             commitWithoutToken: false,
             cancellationToken);
     }
+
+    // Stops the batch that it heads, with error 50000, unless the session is in exactly one transaction, as
+    // WriteHeldAsync says. THROW ends the batch, so no statement after it runs.
+    private const string InTransactionGuardSql =
+        """
+        IF @@TRANCOUNT <> 1
+            THROW 50000, N'The transaction of the fenced write has ended or is nested: the store writes only in the one transaction that it began.', 1;
+
+        """;
 
     // Runs operation in a transaction of the store's own, as InTransactionAsync says.
     private Task<T> InOwnTransactionAsync<T>(

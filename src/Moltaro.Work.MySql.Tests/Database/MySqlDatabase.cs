@@ -167,17 +167,19 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
     // thread is gone, asking at once, again and again, so that the server has rolled its transaction back.
     public override async Task EndSessionAsync(DbConnection connection, CancellationToken cancellationToken)
     {
+        // At most Deadline, so that a session that the server never ends fails the case instead of holding the run.
+        using CancellationTokenSource deadline = StartDeadline(cancellationToken);
         long thread = ((MySqlConnection)connection).ServerThread;
-        await using MySqlConnection killer = await DataSource.OpenConnectionAsync(cancellationToken);
+        await using MySqlConnection killer = await DataSource.OpenConnectionAsync(deadline.Token);
         await using var kill = new MySqlCommand("KILL " + thread.ToString(CultureInfo.InvariantCulture), killer);
-        await kill.ExecuteNonQueryAsync(cancellationToken);
+        await kill.ExecuteNonQueryAsync(deadline.Token);
 
         await using var alive = new MySqlCommand(
             "SELECT COUNT(*) FROM performance_schema.threads WHERE PROCESSLIST_ID = @thread",
             killer);
         alive.Parameters.Add(new MySqlParameter("@thread", MySqlDbType.Int64) { Value = thread });
 
-        while (Convert.ToInt64(await alive.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) > 0)
+        while (Convert.ToInt64(await alive.ExecuteScalarAsync(deadline.Token), CultureInfo.InvariantCulture) > 0)
         {
         }
     }

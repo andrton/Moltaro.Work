@@ -12,7 +12,7 @@ namespace Moltaro.Work;
 // Its members but RunAsync run on the worker's loop; RunAsync runs on the thread pool. The timeout and the lease are
 // token sources on the client's clock, so that neither waits for the loop: the handler's token is cancelled at the
 // lease's end, whatever the loop is doing. The loop owns the sources: WorkLanes disposes the attempt when it takes it
-// out, so that no renewal meets a disposed source, and RunAsync disposes nothing.
+// out, so that no renewal meets a disposed source, and RunAsync disposes none of them.
 internal sealed class WorkAttempt : IDisposable
 {
     private readonly WorkWorker _worker;

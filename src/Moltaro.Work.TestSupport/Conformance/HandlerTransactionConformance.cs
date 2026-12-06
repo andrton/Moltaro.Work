@@ -950,7 +950,7 @@ public abstract class HandlerTransactionConformance
     }
 
     // The rows of the item in table, as another connection sees them: only what has committed.
-    private async Task<int> CountRowsAsync(string table, long itemId, CancellationToken cancellationToken)
+    protected async Task<int> CountRowsAsync(string table, long itemId, CancellationToken cancellationToken)
     {
         await using DbConnection connection = await _database.OpenConnectionAsync(cancellationToken);
         await using DbCommand read = connection.CreateCommand();

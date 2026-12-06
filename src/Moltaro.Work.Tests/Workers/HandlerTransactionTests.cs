@@ -51,12 +51,9 @@ public sealed class HandlerTransactionTests
         Assert.Equal(WorkAttemptOutcomeEnum.Completed, ended.Outcome);
         Assert.Null(ended.Item.Transaction);
 
-        // The wake and the disposes follow the commit, the transaction's dispose before its connection's.
-        List<string> steps = [.. store.Steps];
-        Assert.Equal(["begin", "handler", "complete in the transaction", "commit"], steps[..4]);
-        Assert.Equal(["dispose", "dispose connection"], steps[4..].Where(step => step.StartsWith("dispose", StringComparison.Ordinal)));
-        Assert.Equal([MailWake], steps[4..].Where(step => step.StartsWith("wake", StringComparison.Ordinal)));
-        Assert.Equal(7, steps.Count);
+        // The disposes follow the commit, the transaction's before its connection's, and the wake follows them, so that
+        // the attempt's connection is free while the wake waits for the signal host's answer.
+        Assert.Equal(["begin", "handler", "complete in the transaction", "commit", "dispose", "dispose connection", MailWake], store.Steps);
     }
 
     [Fact]

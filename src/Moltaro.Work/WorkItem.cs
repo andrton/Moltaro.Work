@@ -105,10 +105,13 @@ public sealed class WorkItem
     /// </para>
     /// <para>
     /// The handler never ends it: no commit, rollback or dispose, and, on MySQL, no statement that commits implicitly,
-    /// such as DDL or <c>LOCK TABLES</c>. After a database error of its own statements it throws; on PostgreSQL and SQL
-    /// Server it may instead recover through a savepoint of its own, while on MySQL a deadlock has already rolled the
-    /// transaction back. It does not change its isolation, use it once its task has completed, or call
-    /// <see cref="WorkTransaction.WakeAsync"/>: the worker wakes the queues enqueued into after its commit.
+    /// such as DDL or <c>LOCK TABLES</c>. After a database error of its own statements, such as a deadlock, it throws
+    /// and writes nothing more: once the transaction has ended, a later write would commit on its own, outside the
+    /// fence. On PostgreSQL and SQL Server it may instead recover through a savepoint of its own from an error that left
+    /// the transaction open, while on SQL Server and MySQL a deadlock has already rolled the whole transaction back, so
+    /// that no savepoint recovers from it. It does not change its isolation, use it after its
+    /// <see cref="IWorkHandler.HandleAsync"/> has returned, or call <see cref="WorkTransaction.WakeAsync"/>: the worker
+    /// wakes the queues enqueued into after its commit.
     /// </para>
     /// </remarks>
     public WorkTransaction? Transaction { get; }

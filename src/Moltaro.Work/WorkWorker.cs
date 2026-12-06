@@ -849,7 +849,7 @@ public sealed class WorkWorker
     }
 
     // Takes the attempt or the report that ended out of the lanes and reports how it ended. False when a statement
-    // failed: the write of the attempt's outcome, or the completion of the report.
+    // failed: the write of the attempt's outcome or the commit of its transaction, or the completion of the report.
     private async Task<bool> FreeLaneAsync(WorkLanes lanes)
     {
         if (lanes.ReportEnded)
@@ -889,11 +889,12 @@ public sealed class WorkWorker
     }
 
     // Takes the attempt that ended out of the lanes and reports how it ended: AttemptEnded after its write, Failed when
-    // the write failed, which leaves the item to its lease, and nothing when the run was cancelled. After a retry or a
+    // the write or the commit of the handler's transaction failed, which leaves the item to its lease, and nothing
+    // when the run was cancelled. After a retry or a
     // defer the claimable time it knows is at most its delay away, also when the freed lane claims without a look;
     // after a release it hands the signal on with no token, because the stop has cancelled its own; a completion, a
     // retry, a defer or a give-up is remembered until the next claim, for the hand-on of the stop. False when the write
-    // failed.
+    // or the commit failed.
     private async Task<bool> EndAttemptAsync(WorkLanes lanes)
     {
         Task<WorkAttemptEndedEventArgs> ended = lanes.TakeEndedAttempt();

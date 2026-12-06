@@ -86,9 +86,9 @@ internal static class Queues
         new WorkQueueOptions { AttemptLimit = 2, RetryDelay = TimeSpan.FromMilliseconds(200) });
 
     // 14: one item per customer whose total of orders the handler recomputes in the transaction of its attempt, which
-    // the worker commits with the item's outcome; a retry waits a second.
+    // the worker commits with the item's outcome; a retry waits three seconds.
     public static readonly WorkQueue CustomerTotals = new(
         "customer-totals",
         WorkShapeEnum.Coalescing,
-        new WorkQueueOptions { HandleInTransaction = true, RetryDelay = TimeSpan.FromSeconds(1) });
+        new WorkQueueOptions { HandleInTransaction = true, RetryDelay = TimeSpan.FromSeconds(3) });
 }

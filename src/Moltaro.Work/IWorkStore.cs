@@ -39,12 +39,15 @@ namespace Moltaro.Work;
 /// </para>
 /// <para>
 /// A write that ends a hold, <see cref="CompleteAsync"/>, <see cref="RetryAsync"/>, <see cref="GiveUpAsync"/> or
-/// <see cref="ReleaseAsync"/>, takes a transaction first: one that <see cref="BeginTransactionAsync"/> of the same store
-/// began, in which the write runs as its one command and which it leaves uncommitted; or <see langword="null"/> for a
-/// transaction of the store's own, which it commits. In a given transaction it fails, sending at most its one command
-/// and changing no row, when the session is no longer in a transaction. Nothing else differs: the fence, the wait for a
-/// transaction that locks the item's row, the effect on the item, one command, and the database's now of the
-/// statement, not of the transaction's start.
+/// <see cref="ReleaseAsync"/>, takes a transaction first: one that <see cref="BeginTransactionAsync"/> of the same
+/// store began, in which the write runs as its one command and which it leaves uncommitted; or <see langword="null"/>
+/// for a transaction of the store's own, which it commits. In a given transaction it fails, sending at most its one
+/// command and changing no row, when the session is no longer in a transaction. A provider reports that by the call,
+/// with <see cref="ArgumentException"/>, where the transaction object shows that it ended, as the SQL Server store
+/// does, and otherwise through the task, with the driver's exception: Npgsql's <see cref="InvalidOperationException"/>
+/// on PostgreSQL, a <c>MySqlException</c> on MySQL. Nothing else differs: the fence, the wait for a transaction that
+/// locks the item's row, the effect on the item, one command, and the database's now of the statement, not of the
+/// transaction's start.
 /// </para>
 /// <para>
 /// A failure of the database is reported by the task, as the driver's <see cref="DbException"/>.
@@ -243,7 +246,8 @@ public interface IWorkStore
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentException">
-    /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database.
+    /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database, or
+    /// the transaction has ended where the provider sees that by the call, as the SQL Server store does.
     /// </exception>
     Task<bool> CompleteAsync(DbTransaction? transaction, WorkClaim claim, CancellationToken cancellationToken);
 
@@ -268,7 +272,8 @@ public interface IWorkStore
     /// stays for the next attempt.
     /// </remarks>
     /// <exception cref="ArgumentException">
-    /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database.
+    /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database, or
+    /// the transaction has ended where the provider sees that by the call, as the SQL Server store does.
     /// </exception>
     Task<bool> RetryAsync(
         DbTransaction? transaction,
@@ -306,7 +311,8 @@ public interface IWorkStore
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentException">
-    /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database.
+    /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database, or
+    /// the transaction has ended where the provider sees that by the call, as the SQL Server store does.
     /// </exception>
     Task<bool> GiveUpAsync(DbTransaction? transaction, WorkClaim claim, string reason, CancellationToken cancellationToken);
 
@@ -334,7 +340,8 @@ public interface IWorkStore
     /// ended it. A mark to run again and the reason stay, and the lease and the hold of the item's scope end.
     /// </remarks>
     /// <exception cref="ArgumentException">
-    /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database.
+    /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database, or
+    /// the transaction has ended where the provider sees that by the call, as the SQL Server store does.
     /// </exception>
     Task<bool> ReleaseAsync(DbTransaction? transaction, WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken);
 
