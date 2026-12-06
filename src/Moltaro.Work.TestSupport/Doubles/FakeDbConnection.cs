@@ -3,9 +3,10 @@ using System.Data.Common;
 
 namespace Moltaro.Work.TestSupport.Doubles;
 
-// A connection that touches no database, so every member throws but State, which reads Closed, as it never opens: the
-// caller's connection in the tests of the core, which only hands it to the store, the connection of an attempt's
-// transaction that HandOutWorkStore begins, and the connection of FakeDbDataSource, whose type a provider refuses.
+// A connection that touches no database, so every member throws but State, which reads Open, as the connection of a
+// transaction does, also after the server ended its session: the caller's connection in the tests of the core, which
+// only hands it to the store, the connection of an attempt's transaction that HandOutWorkStore begins, and the
+// connection of FakeDbDataSource, whose type a provider refuses.
 public sealed class FakeDbConnection : DbConnection
 {
     [System.Diagnostics.CodeAnalysis.AllowNull]
@@ -21,7 +22,7 @@ public sealed class FakeDbConnection : DbConnection
 
     public override string ServerVersion => throw Untouched();
 
-    public override ConnectionState State => ConnectionState.Closed;
+    public override ConnectionState State => ConnectionState.Open;
 
     public override void ChangeDatabase(string databaseName)
     {

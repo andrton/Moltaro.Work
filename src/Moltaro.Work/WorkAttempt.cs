@@ -1,4 +1,3 @@
-using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
 using Moltaro.Work.Policy;
@@ -241,10 +240,11 @@ internal sealed class WorkAttempt : IDisposable
         {
             await transaction.DbTransaction.DisposeAsync().ConfigureAwait(false);
         }
-        catch (InvalidOperationException) when (transaction.Connection.State != ConnectionState.Open)
+        catch (InvalidOperationException)
         {
-            // The server rolls back the transaction of a session that it ended, so nothing of it can commit; SqlClient's
-            // rollback can still find the connection closed before it marked the transaction as ended.
+            // After the server ended the session, SqlClient's rollback can find the parser broken while the connection
+            // still reads Open. Nothing of the transaction can commit: the connection is disposed at once, and no driver
+            // commits a transaction when its connection closes or returns to its pool.
         }
         finally
         {

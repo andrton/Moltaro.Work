@@ -167,8 +167,9 @@ public sealed class HandlerTransactionTests
     }
 
     // After the server ended the session, the outcome's write fails, and Microsoft.Data.SqlClient's rollback at the
-    // transaction's dispose may then throw too, finding the connection closed. The server rolled the transaction back,
-    // so the attempt is still written as a counted failure, and the worker does not fail.
+    // transaction's dispose may then throw too, finding the parser broken while the connection still reads Open, as the
+    // double's does. Nothing of the transaction can commit, so the attempt is still written as a counted failure, and
+    // the worker does not fail.
     [Fact]
     public async Task A_rollback_that_finds_the_connection_closed_after_the_outcome_s_write_failed_still_writes_the_counted_failure()
     {

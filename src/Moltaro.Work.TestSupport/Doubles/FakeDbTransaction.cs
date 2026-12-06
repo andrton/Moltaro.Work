@@ -10,7 +10,8 @@ namespace Moltaro.Work.TestSupport.Doubles;
 // so: Npgsql keeps the connection, and may recycle the transaction object for a transaction of another connection, as
 // Recycle does. Steps hears each commit and each dispose; CommitException has a commit end its transaction and then
 // fail, as one whose result was lost; DisposeException has a dispose fail, as Microsoft.Data.SqlClient's rollback may
-// once the server ended the session, whose connection is then closed, as the State of FakeDbConnection reads.
+// once the server ended the session: it finds the parser broken while the connection still reads Open, as the State of
+// FakeDbConnection does.
 public sealed class FakeDbTransaction : DbTransaction
 {
     private DbConnection? _connection;
