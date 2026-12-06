@@ -1,0 +1,675 @@
+# Epic 3: The handler's transaction, and a wake without an enqueue
+
+**Status:** approved by the owner on 5 December 2026, after two rounds of independent review; standing permission given
+([decision 9](#decisions-of-the-owner)). A change of the public contract that this plan does not write out goes by decision 10.
+
+## Goal
+
+Version 0.3.0 of every package, with two features that the first adopter asked for, in general terms:
+
+- **The handler's transaction.** A queue option, off by default, under which the worker opens a transaction on the
+  store's database for each attempt, the handler writes in it, and the worker writes the item's outcome in it before it
+  commits. The handler's writes and the outcome commit together or not at all, and a holder whose lease was reclaimed
+  commits none of its writes. It is for short, frequent items, for which the second transaction of today costs more
+  than the work.
+- **A wake without an enqueue.** `WorkClient.WakeAsync(queue)` wakes a queue's workers for work that a process which
+  could not wake has written, and re-arms the queues after a lost signal.
+
+## Scope
+
+**Included:** R1–R10, samples `14-HandlerTransaction` and `15-WakeWithoutEnqueue`, the explanation
+`handler-transaction` in both forms, and the release of 0.3.0.
+
+**Left out:** a transaction for `HandleDeadAsync`; a choice of the isolation level; any handling of a handler's own
+commit; a lost commit result resolved; an integration with EF Core beyond the sample and the guide; a wake of every
+queue at once, or one that says whether work waits; any change of the schema, which stays at version 2; batch enqueue.
+
+## Requirements
+
+| # | Requirement | Level | Today |
+| --- | --- | --- | --- |
+| R1 | A queue option `HandleInTransaction`, `false` by default, declared alike in every process of the queue, as `Scoped` is | Must | No |
+| R2 | Under it, the worker opens a transaction on the store's database, at READ COMMITTED, for each attempt that runs the handler, and gives it to the handler. After a result it writes the outcome — completion, retry, give-up, defer, or the release after a stop — as the transaction's last statement, and commits. The handler's writes and the outcome commit together or not at all | Must | No |
+| R3 | The fence decides in that transaction: a holder whose lease was reclaimed has its write refused, the transaction is rolled back with the handler's writes, and the attempt ends `Refused`. The outcome's write fails when the session is no longer in a transaction | Must | No: the fence exists, outside the handler's transaction |
+| R4 | Whatever fails before the commit — the opening of the transaction, a throw or a `null` result of the handler, a failed enqueue in the transaction, the outcome's write — rolls the transaction back, and the attempt is written as a failure in a transaction of the store's own, as today: a counted retry, or a give-up at the limit. A write that throws is thus a counted failure, where without the option it leaves the item to its lease. A commit that fails leaves the item to its lease | Must | No |
+| R5 | The heartbeat stays on its own connection and never waits for the handler's transaction. The scope's hold, the stop, the attempt timeout and the waking keep their rules | Must | Partly: the rules hold for two transactions |
+| R6 | An enqueue through the handler's transaction commits with the outcome, and the worker wakes its queues after the commit | Must | No |
+| R7 | R1–R6 on PostgreSQL, SQL Server and MySQL, held by one conformance class. For a result whose write succeeds, the option changes where it is written, never which | Must | No |
+| R8 | `WorkClient.WakeAsync(queue)` sets the queue's signal as a wake after an enqueue does: idempotent, with no transaction, no enqueue and no statement, never waiting for a connection, and returning the set's `SignalSetResult` | Must | No: only `WorkTransaction.WakeAsync`, after an enqueue; the queue's key is internal |
+| R9 | The measurement program counts on the client, per provider, the connections opened (a wrapping data source), the commands (as the conformance suite counts them), the transactions begun and the commits (a decorator of `IWorkStore` times the counts per operation of `docs/storage.md`, and the handler's own) per item, and the items per second, of a short item with the option off and on; README shows connections, round trips, statements and commits per item and the rate, with each driver's rule for a round trip (principle 13) | Must | No |
+| R10 | The guide: when to use the option and when not, with the request's example and the join of EF Core, and the wake with the request's two cases; an animated explanation; samples 14 and 15; the concept, `AGENTS.md`, `docs/storage.md`, README; `CHANGELOG.md` 0.3.0; 0.3.0 on nuget.org | Release | No |
+
+## Acceptance
+
+The adopter's acceptance is the floor. Here it is in the library's terms, with where each part is proven:
+
+| Behavior | Proven by |
+| --- | --- |
+| For a result whose write succeeds, the option changes where the outcome is written, not what it is | `Policy`: `WritesInHandlerTransaction`; worker tests over doubles: each result makes the same write with the option on and off, only in another transaction (S1) |
+| The handler's writes and the outcome commit together, for every result; with a reclaimed lease both roll back; a handler that throws leaves none of its writes, and its attempt is counted | Conformance on PostgreSQL, SQL Server and MySQL (S1) |
+| Finishing an item costs one statement inside the handler's transaction, with no connection and no transaction of the store's own | Conformance asserts the statement (S1); the measurement program counts connections, begins, commands and commits per item on the client, and the rate (S3) |
+| An item written through a client that does not wake is started by an idle worker within a wake-up after another client's `WakeAsync`, not at its idle bound | Conformance on all three (S2) |
+| The guide documents the option with the request's example and when not to use it, and the wake with its two cases | S1 and S2, read again in S3 and S4 |
+| The coordinator tags `v0.3.0` on the owner's word for that version, and the packages are on nuget.org | S4 |
+
+## The architect's review of Epic 2
+
+The review is at `5c9450a`, whose tree is `main` at `e7953d2`. Three entries are joined to S1, as its first three
+commits (S1, "First"), and two are refused, so no refactoring sprint follows Epic 2:
+
+- **Entry 1, PostgreSQL's second entry point for its fenced writes:** joined. S1 gives each fenced write a transaction.
+- **Entry 2, PostgreSQL's schema apply in SQL Server's shape:** refused. The code is correct and tested, and was fixed
+  for the race of 42710 on 6 December 2026; saving about 15 lines risks a new race on a path that no sprint of Epic 3
+  touches.
+- **Entry 3, the names of the lanes and the worker:** joined, renames only. S1 changes `WorkWorker`, where the attempt's
+  end and the stop's wait are, and reads `WorkLanes`.
+- **Entry 4, `WaitState` naming `ReportAt <= LookedAt`:** refused. No sprint of Epic 3 changes the wait: S1 adds no
+  transition, deadline or flag, and the three places compute one expression, each under a test.
+- **Entry 5, the defer's helpers of the conformance suite and the two test names:** joined. S1 edits every fenced
+  write of both classes, checks due times as those helpers do, and changes `claim-lease-fence`.
+
+Its question 1, whether to merge `SchemaConformance.Two_calls_at_once_both_end_with_the_schema_in_place` into its
+successor, is refused: both tests are cheap, and a refactoring removes no test. Its questions 2 to 4 and its "What Epic 3
+will find hard to extend" are answered in S1's contract and design.
+
+## Decisions of the owner
+
+Taken on 5 December 2026:
+
+1. This is Epic 3, released as 0.3.0 after Epic 2's 0.2.0, without delaying it. The sprint of the handler's
+   transaction starts once Epic 2's S3 is merged, because it changes the same writes of a holder. The owner wants the
+   handler's transaction documented well.
+2. The wake without an enqueue is part of Epic 3 and released in 0.3.0, with the handler's transaction; not earlier.
+3. Its contract is a method of `WorkClient`, `Task<SignalSetResult> WakeAsync(WorkQueue queue, CancellationToken
+   cancellationToken = default)`, which returns the `SignalSetResult` of Moltaro.Signals' set: `Applied` with the number
+   of live groups, or `Unavailable` when the set was not confirmed. `WorkTransaction.WakeAsync`, which returns nothing,
+   stays as it is.
+4. No sprint of Epic 3 merges before `v0.2.0` is tagged, so that 0.2.0 holds exactly Epic 2. A sprint may start
+   earlier; its merge waits.
+5. The option is `WorkQueueOptions.HandleInTransaction`, mirrored by `WorkQueue.HandleInTransaction`, `false` by
+   default.
+6. The handler reaches the attempt's transaction through `WorkItem.Transaction`, a `WorkTransaction?` set under the
+   option: one handler interface.
+7. README and the guide say "its writes in that transaction commit only together with the outcome of its attempt", and
+   never "exactly once"; the coordinator refined the owner's "the item's outcome", since a retry commits them too.
+8. The meaning of the changed D3, §7's non-goal, rules 2 and 9 and principles 1, 2 and 10 below is approved: their words
+   may be refined, not their meaning.
+9. The plan is approved after at most two rounds of independent review, without the owner reading it. Standing
+   permission as in Epic 2: push, pull request, squash of a closed sprint once every CI job passed, and the tag
+   `v0.3.0` after `v0.2.0`.
+10. While the owner is away, the coordinator decides a new owner-level question — a contract change outside this plan,
+    an exception to the rules, a finding that touches a guarantee — by its recommendation when every guarantee is kept,
+    and reports it; one that weakens a guarantee or drops a requirement waits for the owner, its version untagged.
+
+## Decisions and principles that change
+
+Approved in their meaning (decision 8); S1 writes them with the behavior. The writes commit with every outcome, a
+retry's and a defer's included, so "at most once" holds per attempt. D3 changes; D1–D17 stay, none is added.
+
+**Concept, D3.** Today: "At least once, with fencing; no exactly-once" | "Exactly-once needs the handler's effects in the
+same transaction, which a general library cannot own". New:
+
+> | D3 | At least once, with fencing; no exactly-once execution. Under the queue's option `HandleInTransaction`, a handler's
+> writes in the transaction that the worker opens for its attempt commit only together with that attempt's outcome, and
+> only while the attempt's claim holds the item | A handler may run again after a lost lease, and a general library
+> cannot own a handler's effects outside its database. The writes in that database it can fence: the outcome is the
+> last statement of the handler's transaction, so a holder whose lease was reclaimed rolls its writes back, and an
+> item's completion commits with the writes of one attempt alone |
+
+**Concept, §7, the non-goal.** Today: "exactly-once execution;". New:
+
+> - exactly-once execution: a handler may run more than once for an item. Under `HandleInTransaction` its writes in the
+>   worker's transaction commit only with its attempt's outcome, but its other effects, such as a mail it sends, may
+>   happen more than once;
+
+**Concept, rules.** Rule 2, its last sentence, "The library never commits or rolls back the application's
+transaction.", becomes "The library never commits or rolls back a transaction that the application began." Rule 9 gains
+a last sentence: "Under the queue's option `HandleInTransaction`, the handler's writes in the transaction that the worker
+opens for its attempt commit only together with that attempt's outcome, which the fence refuses to a holder whose lease
+was reclaimed."
+
+**`AGENTS.md`, principle 1.** Its last sentence, "The application commits or rolls it back; the library never does.",
+becomes:
+
+> The application commits or rolls back every transaction it began; the library never does. The one transaction that
+> the library opens for an application's writes is a handler's, under the queue's option `HandleInTransaction`: the
+> library begins it, the handler writes and enqueues in it, and the library commits it with the outcome of its attempt or rolls
+> it back.
+
+**`AGENTS.md`, principle 2.** It gains a last sentence, so that it states what D3 now promises:
+
+> Under `HandleInTransaction` the fence covers the handler's writes in its transaction too: they commit only together
+> with the attempt's outcome, which a holder whose lease was reclaimed cannot write.
+
+**`AGENTS.md`, principle 10.** Its first sentence, "No lock is held across an `await` of the application's handler.",
+becomes:
+
+> No lock of the library is held across an `await` of the application's handler. Under `HandleInTransaction` the
+> handler's transaction is open while the handler runs and holds the locks of the handler's writes and enqueues, as a
+> caller's transaction holds those of its enqueues; the library's fenced write in it comes after the handler returned,
+> as its last statement.
+
+## Sprints
+
+### Rules for every sprint
+
+- **The process.** The [development process](process.md); on the full track the contract, tests and implementation
+  commits, and a reviewer, a breaker and a technical writer beside the implementer, all at `xhigh`.
+- **Branches.** `epic-3/sprint-<nn>-<name>`, and `chore/release-0.3.0` for S4.
+- **Models and effort.** Every agent is Opus 5.5, at the effort of [Models and effort](process.md#models-and-effort).
+- **To read, for every sprint,** as on `main` when it starts: `AGENTS.md`, the concept, the
+  [development process](process.md), [branches and releases](branches.md), `docs/storage.md`, `docs/guide.md`, and this
+  plan with the owner's decisions.
+- **Tests,** as in Epic 2: a behavior not implemented yet skipped with `SkipReason`; a provider's test project fails,
+  never skips, without its database; the database's clock moved with `ConformanceDatabase.MoveClockAsync`.
+- **Samples.** Each runs to the end with `dotnet run`, on PostgreSQL through `MOLTARO_WORK_POSTGRESQL`; in the contract
+  commit it reports `Stops here: <what> is not implemented yet.`. The owner judges the contract by the samples.
+
+### Order
+
+```text
+(Epic 2 S3 merged) ── S1 the handler's transaction ── S2 the wake ── S3 measurement and explanation ── architect's review (S3R if taken) ── S4 release 0.3.0
+```
+
+The handler's transaction goes first: it is the longer sprint, and it may start once Epic 2's S3 is merged, while Epic 2
+finishes. The wake touches none of its code and follows. Each sprint is one behavior, reviewed alone. The architect's
+review comes before the release, so that a refactoring lands in 0.3.0.
+
+### Status
+
+| Sprint | Result | Track | Status |
+| --- | --- | --- | --- |
+| S1 | The outcome written in the handler's transaction | Full | Not started |
+| S2 | A wake without an enqueue | Full | Not started |
+| S3 | The measurement and the explanation | Light | Not started |
+| S3R | The architect's list after S3, only if an entry is taken | Refactoring | — |
+| S4 | The release of 0.3.0 | Light | Not started |
+
+### Before S1: what is confirmed against the code
+
+Confirmed by the planner on 6 December 2026 against `main` at `e7953d2`, where Epic 2's S3 is merged and no S3R follows:
+
+- the four fenced writes `CompleteAsync(claim)`, `RetryAsync(claim, delay, reason)`, `GiveUpAsync(claim, reason)`, whose
+  statement writes the pending report, and `ReleaseAsync(claim, delay)`, each with its token last. S3's lock order, a
+  give-up locks the item and then the report and a take locks reports and no item, holds in the handler's transaction,
+  because the give-up is its last statement;
+- `WorkAttempt.RunAsync` and `WorkWorker.EndAttemptAsync` as S3 left them. `HandleDeadAsync` and
+  `WorkWorkerFailedEventArgs.Item` get the provider's item, so no transaction, and `Item` is `null` for a failed
+  statement, a failed commit included;
+- reports and attempts share the lanes and take turns on a lane (`WaitState.TakesFirst`, `IsReportDue`), and a report
+  runs with no transaction; S1's design, "Reports", says what the option changes;
+- the doubles `RecordingWorkStore` (`Moltaro.Work.Tests`) and `HandOutWorkStore` (`Moltaro.Work.TestSupport`), and
+  `FakeDbTransaction`, which records no commit or dispose yet (S1's worker tests); the samples' last number, 13; the
+  schema's version, 2;
+- Q12 is the one open question. It concerns the claim and the wait, not the writes of a holder, and holds alike with the
+  option, so S1 leaves it open.
+
+### The study, S1's first step
+
+The first epic's study did not cover an outcome written in the transaction of the work, so S1 begins with a bounded
+study of its own ([process](process.md#a-study-comes-before-a-design)). It changes no file, so the coordinator may run it
+before S1's branch is cut; the planner reads its report before confirming the contract. Done on 5 December 2026, with
+the drivers the library declares; S1's contract and design below are confirmed against it.
+
+- **First, on each server:** what each driver does with a command after a raw `COMMIT` or `ROLLBACK`, and on MySQL
+  after a caught deadlock (1213) or an implicit commit; it chooses the mechanism of "A transaction that the session left".
+- **Sources,** at pinned commits, each licence checked first:
+  - River (MPL-2.0): `JobCompleteTx`, and how its executor treats a job that the work completed in its own transaction.
+    Read for ideas only; nothing is ported or adapted, and S1's pull request lists the ideas taken
+    ([process](process.md#code-modelled-on-another-project)): the outcome written in the work's transaction by a guarded
+    statement; a committed outcome final, nothing written after the commit; a failure rolled back first and written
+    afterwards. `JobCompleteTx` has no fence, so a stale worker completes a rescued job: ours writes the fenced outcome
+    last.
+  - Que (MIT): a job's work and its finish in one transaction, which the study confirmed in the source.
+- **Questions:** who opens the transaction; what guards the outcome against a holder that lost the job; which outcomes
+  it holds; a failure, a timeout, the stop and a lost commit result; the costs and limits each documents. A finding
+  that would change the contract goes by decision 10 before the contract commit.
+
+### S1 · The outcome written in the handler's transaction
+
+**Track:** full · **Branch:** `epic-3/sprint-01-handler-transaction` · **Implementer:** Opus 5.5, `xhigh` · **Needs:**
+nothing more: Epic 2's S3 is merged without an S3R, the study is done and this contract is confirmed. It may start
+before `v0.2.0` is tagged, and is merged only after it.
+
+- **Goal.** R1–R7, as the contract below says.
+- **First, the architect's entries** of [its review](#the-architects-review-of-epic-2), as three commits before the
+  contract, each with every test green and no assertion changed:
+  1. Entry 1: the coalescing arm of `PostgreSqlWorkStore.CompleteAsync` calls `WriteHeldAsync(CompleteCoalescingSql,
+     claim, [], cancellationToken)`, as SQL Server's does; `CompleteCoalescingAsync` is deleted, and the comment of
+     `WriteHeldAsync` says "as EndingHold or CompleteCoalescingSql makes it".
+  2. Entry 3: in `WorkLanes`, `_running`, `Start` and `TakeEnded` become `_attempts`, `StartAttempt` and
+     `TakeEndedAttempt`, beside `_reports`, `StartReport` and `TakeEndedReport`, and its comments say "the task of each
+     attempt"; in `WorkWorker`, `EndRunAsync` becomes `FreeLaneAsync` and `EndAttemptsAsync` `EndLanesAsync`.
+  3. Entry 5: `ClaimsAnyAsync`, static beside `ClaimBatchAsync`, and `AssertEndsAtItsWholeDurationAsync` with
+     `BeforeTheEnd`, over `MoveClockAsync`, move from `RetriesConformance` and `DeferConformance` into
+     `ConformanceDatabase`. The theory `A_retry_a_give_up_or_a_release_with_a_reclaimed_fence_is_refused_and_writes_nothing`
+     becomes `A_retry_a_give_up_a_release_or_a_defer_with_a_reclaimed_fence_is_refused_and_writes_nothing`, and the fact
+     `A_retry_a_release_a_give_up_and_a_requeue_each_cost_one_statement_per_item` becomes
+     `A_retry_a_release_a_defer_a_give_up_and_a_requeue_each_cost_one_statement_per_item`; step 6 of
+     `claim-lease-fence`, in both forms, names the theory's new name without "whose case `defer` holds the defer".
+- **Contract, public.**
+
+  ```csharp
+  public sealed class WorkQueueOptions
+  {
+      // Whether the worker runs the handler in a transaction that it opens on the store's database for each attempt, and
+      // writes the attempt's outcome in it as its last statement before it commits: the handler's writes and the outcome
+      // commit together or not at all, and a holder whose lease was reclaimed has its write refused and the transaction
+      // rolled back. For short items whose work is writes to the store's database. false by default.
+      public bool HandleInTransaction { get; set; }
+  }
+
+  public sealed class WorkQueue
+  {
+      // As WorkQueueOptions.HandleInTransaction says.
+      public bool HandleInTransaction { get; }
+  }
+
+  public sealed class WorkItem
+  {
+      // transaction: the attempt's transaction, which Transaction returns; null by default. A provider passes none, the
+      // worker passes the attempt's, and an application may pass one of its own to test its handler. Not checked.
+      public WorkItem(WorkQueue queue, long id, string? key, string? scope, string? payload, int attempt,
+          WorkTransaction? transaction = null);
+
+      // The transaction of this attempt, in a queue whose HandleInTransaction is on: open, at READ COMMITTED, on a
+      // connection of the store's own. The handler writes in it through Connection and DbTransaction and enqueues through
+      // it, last. It never ends it: no commit, rollback or dispose, and, on MySQL, no statement that commits implicitly,
+      // such as DDL or LOCK TABLES. After a database error of its own statements it throws; on PostgreSQL and SQL Server
+      // it may instead recover through a savepoint of its own, while on MySQL a deadlock has already rolled the
+      // transaction back. It does not change its isolation, use it once its task has completed, or call WakeAsync: the
+      // worker wakes the queues enqueued into after its commit. Null in a queue without the option, and in an item that
+      // no handler got for an attempt, such as that of AttemptEnded or of HandleDeadAsync.
+      public WorkTransaction? Transaction { get; }
+  }
+
+  public sealed class WorkTransaction
+  {
+      // The joined transaction, so that code that gets this object writes in the same transaction.
+      public DbTransaction DbTransaction { get; }
+
+      // The transaction's connection, as Join read it; unlike DbTransaction.Connection, never null.
+      public DbConnection Connection { get; }
+  }
+
+  public interface IWorkStore
+  {
+      // Opens a connection of the store's own and begins a transaction on it at READ COMMITTED, for an attempt of a queue
+      // whose HandleInTransaction is on. The caller owns both: it commits the transaction or disposes it uncommitted,
+      // which rolls it back, and then disposes the connection. It sends nothing but the driver's begin.
+      Task<DbTransaction> BeginTransactionAsync(CancellationToken cancellationToken);
+
+      // Each fenced write that ends a hold takes a first parameter, transaction: one that BeginTransactionAsync of this
+      // store began, in which the write runs as its one command and which it leaves uncommitted; null for a transaction
+      // of the store's own, which it commits, as before. In a given transaction it fails, sending at most its one
+      // command and changing no row, when the session is no longer in a transaction. Nothing else changes: the fence,
+      // the wait for a transaction that locks the item's row, the effect on the item, one command, the time of the
+      // statement, not of the transaction's start. ArgumentException for a transaction whose connection is not of the
+      // provider's database, as EnqueueAsync.
+      Task<bool> CompleteAsync(DbTransaction? transaction, WorkClaim claim, CancellationToken cancellationToken);
+      Task<bool> RetryAsync(DbTransaction? transaction, WorkClaim claim, TimeSpan delay, string reason, CancellationToken cancellationToken);
+      Task<bool> GiveUpAsync(DbTransaction? transaction, WorkClaim claim, string reason, CancellationToken cancellationToken);
+      Task<bool> ReleaseAsync(DbTransaction? transaction, WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken);
+  }
+  ```
+
+  - No new outcome, metric or log line: a refused write in the handler's transaction is `Refused` and its Warning, as
+    today; a failed commit is `Failed` and its Error.
+  - Documentation that changes with it: the remarks of `WorkTransaction` (the library commits or rolls back the
+    attempt's transaction, and wakes after its commit); `IWorkHandler` (where the outcome is written, and that the
+    handler writes in `item.Transaction`); `WorkWorker.RunAsync` (the writes in the handler's transaction, the failures
+    before and at the commit); `WorkWorker.Failed` (a failed commit, with no item, leaves its item to its lease);
+    `IWorkStore` (a fenced write runs in a given transaction or in its own).
+- **Contract, internal,** in `Moltaro.Work.Policy`, tested in folder `Policy`:
+
+  ```csharp
+  // AttemptPolicy: whether the outcome of an attempt is written in the handler's transaction: in a queue with
+  // HandleInTransaction, after the handler returned a result, while no enqueue in that transaction failed. Otherwise the
+  // handler's transaction, if there is one, is rolled back first and the outcome is written in a transaction of the
+  // store's own. GetWrite is unchanged: for a result whose write succeeds, it decides which write, this decides where.
+  public static bool WritesInHandlerTransaction(bool handleInTransaction, bool returnedResult, bool enqueueFailed);
+  ```
+
+  - `AttemptEndEnum` stays: `returnedResult` tells a failure from a requested `Retry`, which both end as `Retry`.
+  - `WorkTransaction` gets `internal Exception? EnqueueFailure`, the exception of a failed enqueue, kept where its flag
+    is set today.
+  - `WorkAttempt.RunAsync` under the option, in this order:
+    1. A claim beyond the attempt limit gives up in the store's own transaction, as today, and begins none.
+    2. `BeginTransactionAsync` with the handler's token; the worker joins it through its client and gives the handler
+       a copy of the claim's item with that `WorkTransaction`; the claim keeps the provider's item, which `AttemptEnded`
+       carries. A failure or a cancellation of the begin is the attempt's failure, as a throw of the handler is.
+    3. After a result, while no enqueue failed: the write that `GetWrite` gives, with the transaction and
+       `CancellationToken.None`. `true`: commit without a token, dispose, then `WakeAsync` of the attempt's
+       `WorkTransaction` without a token, as after a requeue: on a connected client the lane waits for the host's
+       answer, at most `DeadPeerTimeout`, and an `ObjectDisposedException` is caught. `false`: dispose uncommitted,
+       `Refused`, no wake.
+    4. Otherwise, and when that write throws: the transaction and its connection are disposed uncommitted first, so
+       that the write in the store's own transaction never waits for a lock of the handler's transaction, such as the
+       item's row after an enqueue of its own key. Then the write that `GetWrite` gives for a failure, with the
+       exception: the handler's, the begin's, the write's, or for a failed enqueue an `InvalidOperationException`
+       saying that an enqueue in the handler's transaction failed, with the enqueue's exception as its inner exception.
+    5. A commit that throws: dispose, and the run faults, so that `Failed` is raised and the item is left to its lease.
+       The worker does not know whether the commit happened, so it writes nothing more and wakes no queue.
+    6. Before `RunAsync` returns, on its thread, every path disposes the transaction and then the connection kept at the
+       join, `WorkTransaction.Connection`, because SqlClient and MySqlConnector clear `DbTransaction.Connection` at the
+       commit.
+- **The design.**
+  - **Every result commits the handler's writes.** `Completed`, `Retry`, `GiveUp`, `Defer`, and the release into which
+    the stop turns a `Retry` or a `GiveUp`: a result is the handler's decision, and its writes go with it. A handler
+    that wants its writes undone throws.
+  - **The line is the commit.** Before it the worker knows that nothing committed, so a failure is an attempt that
+    failed, counted, with its reason and backoff. At the commit it does not know, so the item is left to its lease, as
+    a failed write is today, and claimed again as its next attempt; its writes committed with its outcome or not at
+    all. The faulted run pauses the worker for `FailureDelay`, so a deferred constraint that fails at every commit costs
+    a lease and a pause per attempt; a commit that did happen wakes no queue, whose items wait up to an idle bound.
+  - **The fence.** The outcome's write is the transaction's last statement and the only one that locks the item's row,
+    unless the handler enqueues into its own item. A stale holder's write finds the item held with another fence, and
+    the transaction rolls back. While the handler enqueues last, a stale holder and the new one wait for each other
+    only on the application's rows, and the stale one then reaches its refused write and rolls back.
+  - **A transaction that the session left.** The fenced write in a given transaction fails, sending at most its one
+    command and changing no row, when the session is no longer in a transaction: after a commit or rollback by the
+    handler, and on MySQL after a statement that commits implicitly or a deadlock that rolled the transaction back;
+    otherwise SqlClient and MySqlConnector run it in autocommit, and on MySQL a stale holder's write passes the fence and
+    frees the new holder's item and scope. The worker then takes step 4. The mechanism, as the study found it on each
+    server; the implementer chooses otherwise only for a reason that a test shows. Case 5 holds it.
+    - PostgreSQL: Npgsql refuses a command on a completed transaction, so the write is bound to the given transaction,
+      as it is today, and nothing more.
+    - SQL Server: the provider reads `SqlTransaction.Connection` before it sends, which SqlClient sets to null once the
+      server reported the transaction's end.
+    - MySQL: `SAVEPOINT s; RELEASE SAVEPOINT s;` at the head of the write's command: in autocommit the savepoint ends
+      with its statement, the `RELEASE` fails and stops the command. Two statements more, no round trip.
+    - One limitation: a handler that commits and then begins again may pass the check, so its writes before that
+      commit committed without the fence: on MySQL by `COMMIT` then `START TRANSACTION`, and perhaps on PostgreSQL by
+      `Commit()` then `BeginTransaction()`, if Npgsql hands back the same recycled transaction. The handler's rule
+      forbids it; S1's acceptance finds each database where it passes.
+  - **One fenced write per provider.** Each provider sends a fenced write through one method, in the given transaction
+    or in one of its own. The translation of a cancellation that SqlClient or MySqlConnector reports as its own error
+    is not copied a third time beside `InOwnTransactionAsync` and `EnqueueInTransactionAsync`.
+  - **The handler's rule,** as `WorkItem.Transaction` states it. On PostgreSQL an error aborts the transaction, which
+    fails the outcome's write anyway. On SQL Server many errors, such as a constraint violation or a lock timeout, undo
+    only their statement, and on MySQL a lock wait timeout does: a handler that swallowed one would commit the rest of
+    its writes with the outcome, which the library cannot see.
+  - **The stop and cancellation.** The handler's token is cancelled as today: at the stop, at the attempt timeout, at
+    the lease's end. A command of the handler that its token cancels fails, the handler throws, and the transaction
+    rolls back. The outcome's write and the commit take no token, as a write does today, so a result after the stop is
+    committed.
+  - **The attempt timeout** cancels the handler's token and nothing else, as today. The transaction is open as long as
+    the handler runs; the guide recommends a short `AttemptTimeout` for such a queue.
+  - **The heartbeat** runs on the loop, on a connection of the store's own, as today. It skips a row that another
+    transaction locks and holds its own locks for one statement, and the handler's transaction locks the item's row only
+    in its last statement; the commit runs on the attempt's thread, never waiting for the loop. So neither waits longer
+    than the other's commit.
+  - **Enqueues last.** Every enqueue in the handler's transaction locks rows of the library until the commit, so a
+    handler enqueues last, after its other writes. An enqueue of its own key makes the heartbeat skip its own claim, as
+    a caller's enqueue does today. One of a key whose item another lane or worker holds keeps that holder's heartbeat
+    from renewing its lease, whose end then cancels its handler, and makes its outcome's write wait for this commit. Two
+    handlers that enqueue into each other's keys deadlock, and the database fails one attempt. On MySQL an enqueue of a
+    new key that raced another keeps its gap lock until the commit.
+  - **The scope's hold** is taken by the claim and ended by the outcome's write, visible at the commit, as today; after
+    a rollback the write in the store's own transaction ends it.
+  - **Reports.** The option changes nothing of a report: `HandleDeadAsync` gets the provider's item, on a lane with no
+    transaction, and its completion takes a connection of its lane, within the `Lanes` + 1 below. Reports and attempts
+    take turns on a lane as Epic 2's S3 left them: an attempt frees its lane once its commit and its wake are done, so the
+    report of a give-up written in the handler's transaction is visible when that lane takes reports first. After a
+    commit that fails, the worker learns of no report, which waits for its next look, as one that another worker left.
+  - **The isolation** is READ COMMITTED on all three databases, which the fenced writes rely on, and is not an option:
+    on PostgreSQL set at the begin; on SQL Server under READ_COMMITTED_SNAPSHOT ON, which the check already requires; on
+    MySQL set for the session at the begin, as MySqlConnector does. A handler that raises it, as SQL Server allows inside
+    a transaction and PostgreSQL before its first query, is not supported. Due times come from the statement's time on
+    each database, so a long handler moves no due time (rule 12, held by the review of the SQL).
+  - **An enqueue through the handler's transaction** goes through `item.Transaction.EnqueueAsync`, commits with the
+    outcome and wakes after the commit. A failed enqueue that the handler caught makes the attempt a failure, because a
+    commit would keep the handler's writes without the item, the rule that `WorkTransaction` keeps today. An enqueue
+    through a transaction that the handler joined itself is not woken: its items start at the idle bound.
+  - **EF Core** joins with `Database.SetDbConnection(item.Transaction.Connection, contextOwnsConnection: false)`, or a
+    `DbContext` built over that connection, and then `Database.UseTransactionAsync(item.Transaction.DbTransaction)`,
+    before its first use; `Database.CurrentTransaction` is then the joined one, and `SaveChanges` never runs inside a
+    `BeginTransaction` of its own. It joins without a retrying execution strategy: the worker retries the attempt.
+  - **Connections.** An attempt holds one connection for its handler, and the worker's loop needs one more, so the pool
+    holds at least `Lanes` + 1 connections per worker of the process, besides the application's own; otherwise the
+    heartbeat waits for a connection until its lease ends.
+  - **Lock order with the application.** In the handler's transaction the application's rows are locked before the
+    library's. An application transaction that enqueues the item's key and then writes rows that the handler writes can
+    deadlock with it; the database ends one of them, and the handler's is then an attempt that failed. The application
+    writes its rows before its enqueue, as the request's example does.
+- **Edits that state nothing new:** `null` as the first argument of the four fenced writes in every caller: the core's
+  path without the option, the conformance suite with `ConformanceDatabase.WriteAsync`, MySQL's `Store` tests and the
+  measurement program; the new parameter and `BeginTransactionAsync` in `RecordingWorkStore` and `HandOutWorkStore`.
+- **To read, besides the rules:** the study's report; the explanations `claim-lease-fence` and `waking`;
+  `docs/storage.md`, "A fenced write in a deadlock" and MySQL's "The enqueue"; the lock order in the comment of
+  `MySqlWorkStore.WriteHeldAsync`; `WorkerConformance`'s case
+  `A_due_item_locked_by_an_open_transaction_costs_no_statement_until_that_transaction_ends`; "S3 · The report of dead
+  items" in `docs/work/epic-2-defer-and-dead-reports.md` at `e7953d2`.
+- **Acceptance.**
+  - `Policy`: `WritesInHandlerTransaction` is true only with the option, a result and no failed enqueue.
+  - Worker tests over doubles, in `Moltaro.Work.Tests`. `HandOutWorkStore` records the transaction of each fenced write
+    and begins a `FakeDbTransaction`, which records its commit and dispose and can commit and then throw:
+    1. With the option: the begin, the handler with `item.Transaction` over that transaction, the write with it, the
+       commit, the wake of the queues enqueued into, the dispose, in that order; `AttemptEnded` carries an item without a
+       transaction. Without it: no begin, and `item.Transaction` is `null`.
+    2. Each result makes the same write with the same arguments with the option on and off, but for its transaction.
+    3. A refused write: disposed uncommitted, `Refused`, no wake.
+    4. A throw, a `null` result, a failed enqueue, a failed begin and a write that throws: the transaction is disposed
+       before the write in the store's own transaction, which is the failure's, with its exception; at the limit a
+       give-up, after the stop a release.
+    5. A commit that throws, with a double that commits and throws: `Failed`, no `AttemptEnded`, no wake, both disposed.
+    6. A claim beyond the limit begins no transaction.
+  - Conformance, new abstract class `HandlerTransactionConformance`, on all three databases, through a worker whose
+    handler writes a row of an application table through `item.Transaction`:
+    1. For each shape: while the handler waits after its write, another connection sees neither its row nor a change of
+       the item; after `Completed`, both are there: a coalescing or log item deleted, a run finished.
+    2. `Retry`, `GiveUp` and `Defer` each commit the row with their write: waiting after the backoff with the reason;
+       dead with the reason and its pending report; waiting after the delay with the attempt given back.
+    3. A stale holder: the handler waits after its write, its lease ends by the database's clock and another store
+       claims the item; then each result is refused, its row is absent, and the item stays held by the new claim with
+       its scope row.
+    4. A handler that throws after its write, and one that returns `null`: the row is absent, the item waits for its
+       retry with the reason and its attempt counted, and at the attempt limit it is dead.
+    5. The transaction ends before the outcome, after the handler's write: the server ends the session; or the handler
+       ends the transaction while the session lives, by a raw `COMMIT`, and on MySQL by a caught deadlock, against a
+       transaction that writes more rows so that InnoDB picks the handler's as its victim, and by a statement that
+       commits implicitly; each variant a test of its own. The handler returns `Completed`; the outcome's write fails,
+       and the item waits for its retry with its attempt counted, written in the store's own transaction. With the
+       lease reclaimed before the outcome, the new claim's item and scope row are untouched.
+    6. An enqueue into another queue through `item.Transaction` commits with the outcome, and that queue's worker starts
+       the item without a clock moved; after a throw nothing is enqueued.
+    7. An enqueue of the item's own coalescing key with a delay, then `Completed`: the item waits at that due time,
+       written in one transaction.
+    8. A handler that keeps its transaction open over three heartbeat intervals keeps its lease and commits. While its
+       transaction locks the item's row after an enqueue of its own key, a heartbeat returns at once, the claim neither
+       renewed nor refused.
+    9. A scoped item: no other item of its scope is claimed while the handler's transaction is open, and the next is
+       claimed after the commit; after a throw, the retry's write frees the scope.
+    10. The stop: a handler that throws on its token is rolled back and released, its attempt given back; one that
+        returns `Completed` after the stop began commits; one that returns `Retry` after it is released, its attempt
+        given back, and its row committed.
+    11. The timeout: `Completed` after the attempt timeout commits while the fence holds; a throw after it is retried
+        with the `TimeoutException`'s reason, the row absent.
+    12. The handler reads its transaction's isolation: READ COMMITTED.
+    13. With the option the outcome costs one statement in the handler's transaction, the handler's own statement not
+        counted and the begin and the commit counted as the suite counts them; without it the counts are unchanged, and
+        so are an idle worker's.
+  - A handler that writes, commits and begins again, through the driver's API and in SQL, on each of the three
+    databases, held by a test or a breaker's probe: the guide's limitation names each database where that write
+    committed without the fence.
+  - Hosting: the handler that `AddWorkWorker` resolves in a scope gets the item's transaction.
+  - Sample `14-HandlerTransaction` (`WorkInOneTransaction`), on a worker without a host: the request's example. A
+    coalescing queue `customer-totals` with `HandleInTransaction` recomputes a customer's total of orders into an
+    application table, through an EF Core `DbContext` joined to `item.Transaction`. The sample saves orders and
+    enqueues the customer in one transaction; the handler's first attempt writes the total and throws, and the sample
+    prints that the total is not there; the second commits it with the completion, and the sample prints the total and
+    that the item is gone.
+  - Documents:
+    - concept: D3, §7, rules 2 and 9 as approved; Terms, "Handler's transaction"; §4, begin a transaction for a handler
+      and the fenced writes in it; §9, rules 5 and 9 also held by `HandlerTransactionConformance`;
+    - `AGENTS.md`: principles 1, 2 and 10 as approved;
+    - `docs/storage.md`: "Transactions" and "Statements" of the provider contract, `BeginTransactionAsync`, a fenced
+      write in a given transaction and how it fails once the session left it, and per database the handler's
+      transaction: its isolation, MySQL's temporary table of the session, the locks of an enqueue in it, and a deadlock
+      of its outcome's write, a counted failure, where "A fenced write in a deadlock" leaves the item to its lease;
+    - `docs/guide.md`: the row of `HandleInTransaction` among the queue's options; in "Before you start", the `Lanes` +
+      1 connections of the pool per worker of such a queue; under Handlers a section on the handler's transaction, its
+      guarantee in the words of decision 7: when to use it (short, frequent items whose work is writes to the store's
+      database) and when not (long items, whose open transaction holds back PostgreSQL's vacuum, MySQL's purge and SQL
+      Server's version store, and meets PostgreSQL's `idle_in_transaction_session_timeout`, a retry by case 5; effects
+      outside the database; another database), the request's example in its three SQL forms, the handler of sample 14,
+      the handler's rule, a write that throws as a counted failure, the rest of the design, EF Core's join;
+      Limitations: "At least once" as reworded, the transaction open for the handler's length, a commit that fails with
+      its pause and its lost wake, the lock order, the costs of an enqueue, `HandleDeadAsync` without a transaction, a
+      database error that a handler swallows, per database, and a handler that commits and begins again, on each
+      database where no check sees it;
+    - `README.md`: a Status line, the "At least once" bullet in the words of decision 7, the samples table, Limitations;
+    - the explanations `claim-lease-fence` ("At least once" and "No lock is held across a handler") and `architecture`
+      (the operations), Markdown and HTML.
+- **Breaker's targets, in order:**
+  1. A stale holder's writes never commit, on each provider: the reclaim before the handler's first write, between its
+     writes and the outcome, and racing the outcome's write; the new holder's writes and outcome commit.
+  2. Both or neither: a failure at every step before the commit — the handler's statement, an enqueue, the outcome's
+     write, a session that the server ended — commits nothing and records the attempt; a commit that fails leaves the
+     item to its lease and runs it again.
+  3. No deadlock and no stall: the heartbeat, claims of a scoped and an unscoped queue, deletes and reports beside open
+     handler transactions, with an enqueue of the item's own key and of other keys, on many lanes, with the pool at
+     `Lanes` + 1.
+  4. Misuse that must neither let a stale holder's write pass the fence nor lose an item: a handler that commits, rolls
+     back or disposes the transaction, commits and begins again on each database, runs a statement that commits
+     implicitly, catches a deadlock, on MySQL or on SQL Server (1205), and goes on, swallows a failed enqueue, or raises
+     the isolation.
+  5. The stop and the attempt timeout while a handler's transaction is open.
+  6. Nothing changes without the option: statements per item, an idle worker's counts, every existing conformance case.
+- **Out of scope.** The wake (S2); the measurement's figures and the new explanation (S3); a transaction for
+  `HandleDeadAsync`.
+
+### S2 · A wake without an enqueue
+
+**Track:** full · **Branch:** `epic-3/sprint-02-wake` · **Implementer:** Opus 5.5, `high` · **Needs:** S1 merged, and so
+`v0.2.0` tagged.
+
+- **Goal.** R8, with its documentation and sample.
+- **Contract, public,** as the owner decided it; the documentation states each promise below.
+
+  ```csharp
+  public sealed class WorkClient
+  {
+      // Wakes the workers of a queue without an enqueue: sets the queue's signal on the key and in the group that
+      // WorkTransaction.WakeAsync sets after an enqueue, so that one waiting worker of the queue, in any process that
+      // reaches the same signal host, takes what is claimable, or the signal stays pending for the next that waits.
+      //
+      // Idempotent: a set while the signal is pending does nothing, so a second call, or one for a queue without work,
+      // costs at most one claim and one look of one worker. No transaction and no enqueue: it sends no statement to the
+      // database. It never waits for a connection: on a signal client that is not connected it completes at once with
+      // Unavailable, and the set never reaches the host later; on a connected client it waits for the host's answer, at
+      // most the client's DeadPeerTimeout; on the in-process side of a host it completes at once. For work that a process
+      // which could not wake has committed, and to wake the queues again once the application's signal client is
+      // connected again.
+      //
+      // Returns the SignalSetResult of the set: Applied with Groups, the number of live groups on the queue's key and
+      // its ancestors, 1 while a worker of the queue listens anywhere in the deployment and 0 while none does; or
+      // Unavailable when the host did not confirm the set: the client was not connected, or its connection was lost
+      // before the host's answer, when the set may have taken effect.
+      //
+      // ArgumentNullException, thrown by the call: queue is null. Reported by the task: OperationCanceledException when
+      // cancellationToken was cancelled, a token already cancelled setting nothing and a later one perhaps after the set
+      // reached the host; ObjectDisposedException when the client's ISignals was disposed, before the set or while it
+      // waited for the host's answer.
+      public Task<SignalSetResult> WakeAsync(WorkQueue queue, CancellationToken cancellationToken = default);
+  }
+  ```
+
+  - It reads `queue.SignalKey`, as `WorkTransaction.WakeAsync` does, through an async method, so that every failure but
+    the argument error is reported by the task, as the remarks of `WorkClient` say.
+  - No internal type and no change of the provider contract.
+  - Documentation that changes with it: the summary and remarks of `WorkClient` (it also wakes a queue) and the remarks
+    of `WorkQueue` on the queue's key (`WorkClient.WakeAsync` sets it too).
+- **To read, besides the rules:** the explanation `waking`; the remarks of `ISignals.SetAsync`, `SignalSetResult` and
+  `ISignals.StateChanged` of Moltaro.Signals 0.1.0; `docs/guide.md`, Deployment.
+- **Acceptance.**
+  - Tests in `Moltaro.Work.Tests`, beside those of `WorkTransaction.WakeAsync`, over an in-process `SignalHost`:
+    1. With a waiting member of the queue's key in the group `moltaro.work`: `Applied`, 1 group, and that member is
+       woken; with none, `Applied`, 0 groups. The key and the group are those that `WorkTransaction.WakeAsync` sets.
+    2. Two calls while the signal is pending wake one member once.
+    3. Over a `SignalClient` that is not started: `Unavailable`, completed at once.
+    4. No call reaches the store.
+    5. A `null` queue throws by the call; a cancelled token gives a cancelled task and sets nothing; disposed signals
+       fault the task with `ObjectDisposedException`.
+  - Conformance, a case of `WorkerConformance` on all three databases, the request's, in this order: the worker, with an
+    idle bound of an hour, is started and waited for until it is idle, with `clock.WaitForTimersAsync(1, start +
+    options.IdleBound, ct)`; an item is committed through a client whose signals are a `SignalClient` that is not
+    connected, so that its wake reaches nobody; another client over the worker's signals calls `WakeAsync`, which
+    reports `Applied` with 1 group, and the worker starts the item without a clock moved.
+  - Sample `15-WakeWithoutEnqueue` (`WakingWithoutEnqueue`), on a worker without a host whose idle bound is an hour: a
+    command-line tool, as a client over a `SignalClient` that is not started, enqueues a run of a queue `admin-jobs` and
+    commits, and its own wake reaches no worker; the application's client then calls `WakeAsync`, prints its result, and
+    the handler starts the run at once; the sample prints the time from the wake to the start.
+  - Documents:
+    - concept: rule 2 gains "An application may also wake a queue without an enqueue, for work that another process
+      committed.";
+    - `docs/guide.md`, Deployment, a section "Waking a queue without an enqueue" with the request's two cases: work
+      written by another process, such as a command-line tool or an isolated child process without a signal connection,
+      whose parent, once the child ended, wakes each queue the child may have written to; and the re-arm after a lost
+      signal, where a process whose signal client is connected again, `StateChanged` with `Connected`, wakes each queue
+      it enqueues into, because its sets while disconnected were lost. Each with its code from sample 15 or in a few
+      lines, and what the result means. Limitations: "A lost wake costs up to an idle bound" names `WorkClient.WakeAsync`;
+    - `README.md`: a Status line and the samples table;
+    - the explanation `waking`, Markdown and HTML: a sentence that an application may wake a queue without an enqueue.
+- **Breaker's targets, in order:**
+  1. The wake reaches a waiting worker of its queue, in another process through a client, and never a worker of another
+     queue, also of a name that begins with this one's.
+  2. It never waits for a connection: a client not started, one that is reconnecting, one whose host dies during the
+     call, which ends within `DeadPeerTimeout`.
+  3. Many calls at once: one wake per pending signal, no statement to the database, and the worker's claims bounded by
+     the existing rule of a wake for nothing.
+  4. Its errors: disposed signals, a cancelled token, before and during the set.
+- **Out of scope.** A wake of every queue at once; a change of `WorkTransaction.WakeAsync`.
+
+### S3 · The measurement and the explanation
+
+**Track:** light · **Branch:** `epic-3/sprint-03-measurement-and-explanation` · **Author:** Opus 5.5, `high`, with a
+reviewer and a technical writer · **Needs:** S2 merged, and so `v0.2.0` tagged before its merge.
+
+- **Goal.** R9, and the explanation of the handler's transaction as a main case, animated.
+- **The measurement,** in `src/Moltaro.Work.Measurements`, per provider, for the request's example: a coalescing queue
+  whose handler updates one row of an application table, 5,000 items drained by one worker of 20 lanes, once with the
+  option off, the handler opening a connection of the same data source and a transaction of its own, and once on. It
+  counts on the client, per item: the connections opened, by a data source that wraps the provider's; the commands, as
+  the conformance suite counts them; the store's begins and commits, by a decorator of `IWorkStore` counting each
+  operation, times the begins and commits per operation that `docs/storage.md`, "Statements", states, the worker's
+  commit included; the handler's own, by the handler; the items per second. Server counters are a cross-check only.
+- **README** shows, per database, off and on: connections, round trips, statements and commits per item, and items per
+  second. It states each driver's rule by which the round trips follow from the counts: Npgsql sends its BEGIN with the
+  next command; SqlClient and MySqlConnector send a begin and a commit as requests of their own; a command is one round
+  trip, whatever its statements. The guide's section links them.
+- **The explanation** `docs/explanations/handler-transaction.md` and `.html`, "How a handler's writes commit with its
+  item", named here as a main case: the HTML is animated, plays on its own, and steps with a caption each, as
+  `claim-lease-fence.html` does. Its steps:
+  1. Two transactions, today: the handler's BEGIN, UPDATE and COMMIT, the store's BEGIN, fenced DELETE and COMMIT, and a
+     crash between the commits, which runs the work again (the case of a worker that dies holding an item).
+  2. One transaction: BEGIN, the handler's UPDATE, the fenced DELETE, COMMIT.
+  3. A stale holder: A claims with fence 1 and its lease ends; B claims with fence 2; A's UPDATE, then its fenced
+     DELETE with fence 1 finds nothing, and A rolls back; B's transaction commits.
+  4. A handler that throws: the rollback, then the retry written in a transaction of the store's own.
+
+  Each step names the conformance case that holds it. `README.md`'s Documentation list and `docs/README.md` gain it.
+- **Out of scope.** Any change of behavior.
+
+### S4 · The release of 0.3.0
+
+**Track:** light · **Branch:** `chore/release-0.3.0` · **Author:** Opus 5.5, `high` · **Needs:** S3, and S3R if there is
+one, merged, and so `v0.2.0` tagged.
+
+- **Goal.** Everything needed to tag `v0.3.0`, as [branches and releases](branches.md#releases) says.
+- **To read:** the technical writer's findings from its first reading of the whole documentation, made before this
+  brief is completed; they become its acceptance.
+- **Acceptance.**
+  - The documents are compared with what exists, as `AGENTS.md`, "Documentation", says: `README.md`,
+    `src/PackageReadme.md`, the guide, the concept, `docs/storage.md` and the explanations in both forms.
+  - The measurement program runs again on the three databases, and README's figures are those of 0.3.0.
+  - `<Version>` is `0.3.1-dev`.
+  - `CHANGELOG.md` has the section of 0.3.0, one line per paragraph: what is new (`HandleInTransaction`,
+    `WorkItem.Transaction`, `WorkTransaction.DbTransaction` and `Connection`, `WorkClient.WakeAsync`), the changes of the
+    public contract (the provider's `BeginTransactionAsync` and the transaction of the four fenced writes, `WorkItem`'s
+    constructor), that the schema stays at version 2, and the supported versions.
+  - What this epic delivered is in the product documentation, and this document is removed.
+  - The open questions are gone through with the owner.
+  - The technical writer reads the whole documentation a second time, beside the reviewer.
+  - The coordinator tags `v0.3.0` once the pull request is merged and `main` is green, after `v0.2.0` (decision 9).
+- **Out of scope.** Any change of behavior.
