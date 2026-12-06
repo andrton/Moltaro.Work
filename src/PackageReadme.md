@@ -76,8 +76,8 @@ internal sealed class PriceListHandler(IHostApplicationLifetime lifetime) : IWor
 ```
 
 Under the queue's option `HandleInTransaction` the handler writes in a transaction that the
-worker begins for its attempt, and its writes commit only together with the outcome of its
-attempt, as the guide's
+worker begins for its attempt, and its writes in that transaction commit only together with the
+outcome of its attempt, as the guide's
 [The handler's transaction](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#the-handlers-transaction)
 says.
 

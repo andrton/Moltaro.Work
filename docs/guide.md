@@ -659,7 +659,8 @@ versions 1 and 2 to a new database, the script of version 2 to a database of 0.1
 
 The changes of the public contract, among them a new outcome `Deferred` that `AttemptEnded`
 reports and a `Failed` that is also raised for a report, are listed in the
-[changelog's section of 0.2.0](../CHANGELOG.md#020).
+[changelog's section of 0.2.0](../CHANGELOG.md#020), and those of 0.3 in its
+[section of 0.3.0](../CHANGELOG.md#030).
 
 ## Log lines
 

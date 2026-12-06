@@ -36,8 +36,8 @@ database an application can:
 - wake the workers of a queue without an enqueue, for work that another process committed
   without a wake that reached them, or once its signal client is connected again;
 - run workers, in a .NET generic host or without one, each with several handlers at once;
-- have a handler write in the transaction in which the worker writes the outcome of its
-  attempt, under the queue's option `HandleInTransaction`;
+- have a handler write in a transaction that the worker begins for its attempt, under the
+  queue's option `HandleInTransaction`;
 - have failed items retried with a backoff, given up as dead items with their reason, and
   requeue a dead item;
 - have every dead item reported to its handler, at least once, also one given up without

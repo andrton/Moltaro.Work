@@ -64,7 +64,7 @@ to 4 are with it.
    `A_completion_commits_with_the_handlers_write_and_another_connection_sees_neither_before` and
    `With_the_option_the_outcome_costs_one_statement_in_the_handlers_transaction_and_the_rest_what_it_costs_without_it`;
    that it needs no second connection or transaction is counted by the measurement program, in
-   [README's figures](../README.md#the-handlers-transaction).
+   [README's figures](../../README.md#the-handlers-transaction).
 3. **A stale holder.** The item waits again. A claims it with fence 1 and begins its
    transaction. Then A's process pauses, or loses its network, so no heartbeat reaches the
    database, and its lease ends at 10:10:30. B claims the item with fence 2. A
@@ -101,7 +101,7 @@ and `ClaimsConformance`, and run in each provider's test project.
   transaction may happen more than once.
 - **What it saves.** Finishing an item costs one statement in the handler's transaction, with no
   second connection and no transaction of the store's own.
-  [README's figures](../README.md#the-handlers-transaction) give the connections, begins,
+  [README's figures](../../README.md#the-handlers-transaction) give the connections, begins,
   commits, statements and round trips per item with the option off and on, on each database.
 - **While the handler keeps its rule.** It never ends the transaction itself, as
   [the guide](../guide.md#the-handlers-transaction) says, which also says when not to use the

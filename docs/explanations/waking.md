@@ -145,17 +145,17 @@ second worker of the same queue. Times are by worker 1's clock.
     `RetentionConformance.A_delete_behind_a_reviving_enqueue_costs_no_statement_until_its_commit_and_wake`
     and `RetentionConformance.An_item_that_falls_due_during_a_busy_workers_delete_pass_after_a_look_that_found_nothing_claimable_is_handed_on`.
 12. **The report of a give-up.** At 10:09:00 the handler of `invoice-9` gives it up, and the
-    give-up that worker 1 writes also writes the item's pending report, due at once (the transition `ReportDue`).
-    So the lane that the attempt freed takes the report before it claims, and runs the handler's
-    `HandleDeadAsync`. A take that took fewer than its free lanes spends only a report time it has
-    reached; one that filled them, as this one does, leaves it, so that the next lane that an
-    attempt frees takes again, also while claims keep the queue busy (`ReportsTaken`). Reports and
-    items take turns on a lane while both are due, and neither waits for more than one call of the
-    other per lane once the worker knows of the report. A claim also says whether a report is
-    due, so a report due when the worker starts, or left by another worker, takes its turn on the
-    first lane that an attempt frees after the worker's next claim or look; one that only a busy
-    worker's claim found waits for a lane of that worker, or for another worker's look at its
-    idle bound. Held by
+    give-up that worker 1 writes also writes the item's pending report, due at once (the
+    transition `ReportDue`). So the lane that the attempt freed takes the report before it claims,
+    and runs the handler's `HandleDeadAsync`. A take that took fewer than its free lanes spends
+    only a report time it has reached; one that filled them, as this one does, leaves it, so that
+    the next lane that an attempt frees takes again, also while claims keep the queue busy
+    (`ReportsTaken`). Reports and items take turns on a lane while both are due, and neither waits
+    for more than one call of the other per lane once the worker knows of the report. A claim also
+    says whether a report is due, so a report due when the worker starts, or left by another
+    worker, takes its turn on the first lane that an attempt frees after the worker's next claim
+    or look; one that only a busy worker's claim found waits for a lane of that worker, or for
+    another worker's look at its idle bound. Held by
     `WaitStateTests.A_due_report_makes_the_report_time_the_earlier_of_its_instant_and_the_one_the_look_found`,
     `WaitStateTests.A_take_spends_a_report_time_it_reached_and_no_later_one`,
     `WaitStateTests.A_take_that_filled_the_free_lanes_leaves_a_reached_report_time_for_the_next_lane_that_frees`,
@@ -171,9 +171,9 @@ second worker of the same queue. Times are by worker 1's clock.
 13. **A report that fails is taken again.** At 10:09:05 the call of step 12 throws, and worker 1
     raises `Failed` with the item. The lane that the report freed looks before it takes, so that
     an item due then would go first (`TakesFirst`). A report that failed is due again a lease
-    after its take, at 10:09:30 (the transition `ReportDue`), and the look finds the same: the deadline is
-    10:09:30 (*Report*), a deadline only while a lane is free. Then worker 1 takes the report
-    again; the call succeeds, and the worker completes the report. A report that another worker's
+    after its take, at 10:09:30 (the transition `ReportDue`), and the look finds the same: the
+    deadline is 10:09:30 (*Report*), a deadline only while a lane is free. Then worker 1 takes the
+    report again; the call succeeds, and the worker completes the report. A report that another worker's
     give-up or a crash left behind, the look finds, as it finds a claimable time (`Looked`). A take
     that finds nothing at once after a look that said a report was due, because a transaction
     locks the report, makes a reached report time count as none until the idle bound, as an empty

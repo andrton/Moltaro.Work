@@ -91,9 +91,10 @@ its count, skipping locked rows, and takes its count; the row it read and did no
 until the claim's transaction ends. In the same round trip it says, from its own now, how long until
 the queue's earliest waiting item that was not due then falls due, `WorkClaimResult.UntilDue`, and
 whether a pending report of the queue was due then, a stale one included,
-`WorkClaimResult.ReportDue`. It reads both without a lock and waits for no transaction: the first waiting item after its now, in the order of the due time, with the filter of
-the next claimable time, which in a scoped queue leaves out an item whose scope is held once the
-claim ended, the scopes that this claim took included; and the first of the queue's pending reports.
+`WorkClaimResult.ReportDue`. It reads both without a lock and waits for no transaction: the first
+waiting item after its now, in the order of the due time, with the filter of the next claimable
+time, which in a scoped queue leaves out an item whose scope is held once the claim ended, the
+scopes that this claim took included; and the first of the queue's pending reports.
 It never counts a due item that it did not take, beyond its count or locked by another transaction,
 nor the end of a lease. A heartbeat reports the claims it renewed and the claims it refused, whose
 item is not held with the claim's fence or is gone. It skips a row that another transaction locks,
@@ -554,8 +555,8 @@ and, once it committed, leaves its item out with a warning instead of failing wi
   stops between its insert and its delete leaves the rows 1 and 2 the same way, until the next
   call of 0.2 or later. Until then a process of 0.1, which reads the row 1, starts on version 2
   and claims and writes items, because version 2 only adds a table, but the items it gives up are
-  never reported, as "0.1 beside version 2" says. The tables are created in the connection's database,
-  its default schema, where the store looks for them.
+  never reported, as "0.1 beside version 2" says. The tables are created in the connection's
+  database, its default schema, where the store looks for them.
 - **Isolation.** The store's own transactions run at READ COMMITTED, which it sets on each. The
   caller's transaction of an enqueue may run at any isolation. MySqlConnector sets the level of
   each transaction it begins for the session, REPEATABLE READ where none is named, so only a
