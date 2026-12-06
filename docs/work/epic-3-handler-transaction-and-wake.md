@@ -179,7 +179,7 @@ review comes before the release, so that a refactoring lands in 0.3.0.
 
 | Sprint | Result | Track | Status |
 | --- | --- | --- | --- |
-| S1 | The outcome written in the handler's transaction | Full | Not started |
+| S1 | The outcome written in the handler's transaction | Full | Done: three review rounds. On SQL Server the fenced write in a given transaction also refuses a session not in exactly one transaction, a guard in the same command, so a nested `BEGIN TRANSACTION` of the handler is a counted failure and never a false `Completed`. A handler that ends the transaction itself has its later writes outside the fence; this is stated per database, with the writes after its own `BEGIN TRANSACTION` on SQL Server, which keep their locks until the pool reuses the connection |
 | S2 | A wake without an enqueue | Full | Not started |
 | S3 | The measurement and the explanation | Light | Not started |
 | S3R | The architect's list after S3, only if an entry is taken | Refactoring | — |
