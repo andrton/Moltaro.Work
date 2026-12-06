@@ -287,22 +287,22 @@ Times depend on the machine. The program in `src/Moltaro.Work.Measurements` meas
 
 | | PostgreSQL | SQL Server | MySQL |
 | --- | --- | --- | --- |
-| From a due time to the handler's start, median | 19.2 ms | 27.5 ms | 27.1 ms |
-| From a due time to the handler's start, largest | 37.1 ms | 104.0 ms | 36.7 ms |
-| From a commit and its wake to the handler's start, median | 3.2 ms | 9.1 ms | 9.8 ms |
-| From a commit and its wake to the handler's start, largest | 3.9 ms | 14.9 ms | 14.5 ms |
-| From the lease end of a dead holder to the handler's start | 8.01 s | 8.01 s | 8.02 s |
-| A worker's question for its next due time, 100,000 items waiting | 25.2 ms | 15.5 ms | 17.4 ms |
-| Enqueues per second, without a scope | 13,499 | 1,747 | 5,372 |
-| Enqueues per second, in 1,000 scopes | 12,048 | 1,759 | 7,431 |
-| One claim of 20 from a scoped backlog of 100,000 | 4.3 ms | 10.7 ms | 10.7 ms |
-| Items per second that one worker drains, without a scope | 245 | 117 | 88 |
-| Items per second that one worker drains, in 1,000 scopes | 193 | 103 | 85 |
+| From a due time to the handler's start, median | 16.2 ms | 24.9 ms | 28.5 ms |
+| From a due time to the handler's start, largest | 34.0 ms | 62.8 ms | 49.2 ms |
+| From a commit and its wake to the handler's start, median | 3.4 ms | 7.8 ms | 8.7 ms |
+| From a commit and its wake to the handler's start, largest | 4.0 ms | 12.5 ms | 12.4 ms |
+| From the lease end of a dead holder to the handler's start | 8.01 s | 8.01 s | 8.03 s |
+| A worker's question for its next due time, 100,000 items waiting | 24.6 ms | 16.7 ms | 18.2 ms |
+| Enqueues per second, without a scope | 13,865 | 1,901 | 7,512 |
+| Enqueues per second, in 1,000 scopes | 13,063 | 1,865 | 6,033 |
+| One claim of 20 from a scoped backlog of 100,000 | 4.9 ms | 9.8 ms | 11.1 ms |
+| Items per second that one worker drains, without a scope | 252 | 122 | 91 |
+| Items per second that one worker drains, in 1,000 scopes | 219 | 105 | 82 |
 
-Measured on 5 December 2026 on an Intel Core i9-13900H with 20 logical processors, Windows
-10.0.26300 and .NET 10.0.15, with PostgreSQL 15.20, SQL Server 2019 CU32 (15.0.4510.2) and
-MySQL 8.4.13 in Docker on the same machine, through Npgsql 11.0.0, Microsoft.Data.SqlClient
-8.0.0 and MySqlConnector 3.0.0.
+Measured on 6 December 2026 on an Intel Core i9-13900H with 20 logical processors, Windows
+10.0.26300 and .NET 10.0.15, with PostgreSQL 15.20, SQL Server 2019 CU32-GDR (15.0.4510.2) and
+MySQL 8.4.13 in Docker on the same machine, through Npgsql 10.0.0, Microsoft.Data.SqlClient
+6.1.1 and MySqlConnector 2.6.1.
 
 - **From a due time:** an item falls due while a worker is idle; the median and the largest
   of 20. The target is one second.
@@ -323,7 +323,7 @@ MySQL 8.4.13 in Docker on the same machine, through Npgsql 11.0.0, Microsoft.Dat
   [storage](docs/storage.md#the-provider-contract) says.
 - **Drains:** one worker of 20 lanes, whose handler completes at once, takes 20,000 items from
   a backlog of 100,000. Items per second is 20,000 divided by the seconds the drain took:
-  81.5 and 103.8 on PostgreSQL, 170.5 and 193.7 on SQL Server, 227.4 and 234.4 on MySQL. A
+  79.5 and 91.2 on PostgreSQL, 163.9 and 190.1 on SQL Server, 220.6 and 242.8 on MySQL. A
   drain by more than one worker is not measured.
 
 To measure on another machine, run `dotnet run --project Moltaro.Work.Measurements -c Release`
