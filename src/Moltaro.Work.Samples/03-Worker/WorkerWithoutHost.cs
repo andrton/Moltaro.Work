@@ -7,8 +7,8 @@ using Npgsql;
 namespace Moltaro.Work.Samples.Worker;
 
 // Receiving work without a generic host: a handler and a WorkWorker over an in-process SignalHost handle what a commit
-// sent, then the worker stops. RunWorkerAsync is the frame of it, which the samples 05 to 07, 10 to 12 and 14 run in
-// as well.
+// sent, then the worker stops. RunWorkerAsync is the frame of it, which the samples 05 to 07, 10 to 12, 14 and 15 run
+// in as well.
 internal static class WorkerWithoutHost
 {
     // The longest the work of a sample may take while its worker runs: far more than it needs, so that a sample never

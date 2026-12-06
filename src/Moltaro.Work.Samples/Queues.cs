@@ -91,4 +91,7 @@ internal static class Queues
         "customer-totals",
         WorkShapeEnum.Coalescing,
         new WorkQueueOptions { HandleInTransaction = true, RetryDelay = TimeSpan.FromSeconds(3) });
+
+    // 15: one run per job that an administrator starts with a command-line tool.
+    public static readonly WorkQueue AdminJobs = new("admin-jobs", WorkShapeEnum.Run);
 }
