@@ -3,8 +3,8 @@ using System.Data.Common;
 namespace Moltaro.Work.TestSupport.Doubles;
 
 // The provider of the tests that need no database: the tests of the worker in the core and of the hosting package. It
-// records the transactions of its enqueues, the reasons of its retries and give-ups and each fenced write, and hands
-// out the claims a test gave it, each once; every fenced write succeeds, every heartbeat renews, and nothing falls due
+// records the transactions of its enqueues and each fenced write, and hands out the claims a test gave it, each once;
+// every fenced write succeeds, every heartbeat renews, and nothing falls due
 // later. A give-up makes its item dead and adds the item's pending report, due at the now of Clock, as a real give-up
 // does; AddReport adds one as a give-up of another process would. A claim says a report is due when one is due by the
 // now of Clock, as a look's UntilReport of zero does. A take returns the due reports, the earliest first, and moves
@@ -26,15 +26,13 @@ namespace Moltaro.Work.TestSupport.Doubles;
 // its answer, as time passes while the claim's round trip is in flight.
 public sealed class HandOutWorkStore : IWorkStore
 {
-    // Guards _claims, _enqueues, _reasons, _writes, _begun, _steps, _locked, _reports and _hangsNext, which the lanes of
-    // a worker and the test reach at once.
+    // Guards _claims, _enqueues, _writes, _begun, _steps, _locked, _reports and _hangsNext, which the lanes of a worker
+    // and the test reach at once.
     private readonly Lock _lock = new();
 
     private readonly Queue<WorkClaim> _claims = new();
 
     private readonly List<DbTransaction> _enqueues = [];
-
-    private readonly List<string> _reasons = [];
 
     private readonly List<FencedWrite> _writes = [];
 
@@ -50,9 +48,6 @@ public sealed class HandOutWorkStore : IWorkStore
 
     // Whether the next heartbeat hangs, which that heartbeat's call consumes.
     private bool _hangsNext;
-
-    // Changed only by Interlocked, from the lanes of a worker.
-    private int _completions;
 
     // Changed only by Interlocked, from the loop of a worker.
     private int _takes;
@@ -102,18 +97,6 @@ public sealed class HandOutWorkStore : IWorkStore
         }
     }
 
-    // The reasons of the retries and give-ups asked for so far, in order.
-    public IReadOnlyList<string> Reasons
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return [.. _reasons];
-            }
-        }
-    }
-
     // The fenced writes asked for so far, in order, also those that failed or were refused.
     public IReadOnlyList<FencedWrite> Writes
     {
@@ -152,9 +135,6 @@ public sealed class HandOutWorkStore : IWorkStore
             }
         }
     }
-
-    // The completions asked for so far, also those that failed or were refused.
-    public int Completions => Volatile.Read(ref _completions);
 
     // The takes of reports asked for so far, also those that returned nothing.
     public int Takes => Volatile.Read(ref _takes);
@@ -359,8 +339,6 @@ public sealed class HandOutWorkStore : IWorkStore
 
     public Task<bool> CompleteAsync(DbTransaction? transaction, WorkClaim claim, CancellationToken cancellationToken)
     {
-        Interlocked.Increment(ref _completions);
-
         if (!AddWrite(new FencedWrite("complete", claim.Item.Id, claim.Fence, Delay: null, Reason: null, transaction)))
         {
             return Task.FromException<bool>(TransactionWriteException!);
@@ -386,8 +364,6 @@ public sealed class HandOutWorkStore : IWorkStore
             return Task.FromException<bool>(TransactionWriteException!);
         }
 
-        AddReason(reason);
-
         return Task.FromResult(!RefusesWrites);
     }
 
@@ -398,8 +374,6 @@ public sealed class HandOutWorkStore : IWorkStore
         {
             return Task.FromException<bool>(TransactionWriteException!);
         }
-
-        AddReason(reason);
 
         if (RefusesWrites)
         {
@@ -533,14 +507,6 @@ public sealed class HandOutWorkStore : IWorkStore
             _steps.Add(write.Transaction is null ? write.Name : write.Name + " in the transaction");
 
             return write.Transaction is null || TransactionWriteException is null;
-        }
-    }
-
-    private void AddReason(string reason)
-    {
-        lock (_lock)
-        {
-            _reasons.Add(reason);
         }
     }
 }

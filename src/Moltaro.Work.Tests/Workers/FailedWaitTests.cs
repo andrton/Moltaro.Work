@@ -43,7 +43,7 @@ public sealed class FailedWaitTests
         await signals.DisposeAsync();
 
         await Assert.ThrowsAsync<ObjectDisposedException>(() => run.WaitAsync(cancellationToken));
-        Assert.Equal(1, store.Completions);
+        Assert.Equal(1, store.Writes.Count(write => write.Name == "complete"));
         Assert.Equal(0, Volatile.Read(ref failed));
         Assert.Equal(0, Volatile.Read(ref ended));
     }

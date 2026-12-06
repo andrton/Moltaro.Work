@@ -26,7 +26,7 @@ public sealed class AttemptReasonTests
 
         WorkAttemptEndedEventArgs ended = await RunOneAttemptAsync(store, (_, _) => Task.FromResult(result));
 
-        Assert.Equal(reason[..4000], Assert.Single(store.Reasons));
+        Assert.Equal(reason[..4000], Assert.Single(store.Writes).Reason);
         Assert.Equal(reason[..4000], ended.Reason);
     }
 
@@ -41,7 +41,7 @@ public sealed class AttemptReasonTests
             store,
             (_, _) => Task.FromResult(WorkHandlerResult.Retry(reason)));
 
-        Assert.Equal(new string('r', 3999), Assert.Single(store.Reasons));
+        Assert.Equal(new string('r', 3999), Assert.Single(store.Writes).Reason);
         Assert.Equal(new string('r', 3999), ended.Reason);
     }
 
@@ -55,7 +55,7 @@ public sealed class AttemptReasonTests
         InvalidOperationException failure = Assert.IsType<InvalidOperationException>(ended.Exception);
         Assert.Equal("The handler returned no result.", failure.Message);
         Assert.Equal(WorkAttemptOutcomeEnum.Retried, ended.Outcome);
-        Assert.Equal(failure.ToString(), Assert.Single(store.Reasons));
+        Assert.Equal(failure.ToString(), Assert.Single(store.Writes).Reason);
         Assert.Equal(failure.ToString(), ended.Reason);
     }
 
@@ -66,7 +66,7 @@ public sealed class AttemptReasonTests
 
         WorkAttemptEndedEventArgs ended = await RunOneAttemptAsync(store, (_, _) => Task.FromResult(WorkHandlerResult.Retry()));
 
-        Assert.Equal("The handler asked for a retry.", Assert.Single(store.Reasons));
+        Assert.Equal("The handler asked for a retry.", Assert.Single(store.Writes).Reason);
         Assert.Equal("The handler asked for a retry.", ended.Reason);
         Assert.Null(ended.Exception);
     }
@@ -82,7 +82,7 @@ public sealed class AttemptReasonTests
 
         string written = failure.ToString().Replace('\0', '\uFFFD').Replace('\uD800', '\uFFFD');
         Assert.Contains("a\uFFFDb.csv is locked by \uFFFD.", written, StringComparison.Ordinal);
-        Assert.Equal(written, Assert.Single(store.Reasons));
+        Assert.Equal(written, Assert.Single(store.Writes).Reason);
         Assert.Equal(written, ended.Reason);
         Assert.Same(failure, ended.Exception);
     }
