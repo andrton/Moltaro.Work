@@ -3,6 +3,31 @@
 
 What changed for a user in each version of Moltaro.Work, newest first.
 
+## 0.2.0
+
+Two features, on all three databases:
+
+- A handler can defer an item that cannot run yet: `WorkHandlerResult.Defer(delay)` makes it due again after the delay, with its attempt given back, so a defer is no failure and never makes the item dead. The new counter `moltaro.work.deferrals` counts each deferral. See [Deferring an item](https://github.com/andrton/Moltaro.Work/blob/v0.2.0/docs/guide.md#deferring-an-item).
+- Every item that becomes dead is reported to its handler's `HandleDeadAsync`, at least once, also one given up without running its handler after its worker crashed. A report that fails is taken again after its lease and raises `WorkWorker.Failed` with the item, and the hosting package writes the Warning `FailedReport`. See [Reporting a dead item](https://github.com/andrton/Moltaro.Work/blob/v0.2.0/docs/guide.md#reporting-a-dead-item).
+
+Changes of the public contract that an application of 0.1 may meet:
+
+- `IWorkStore.ReleaseAsync` takes a `TimeSpan delay`, and `TakeReportsAsync` and `CompleteReportAsync`, with the new type `WorkDeadReport`, are new: an application's class that implements `IWorkStore`, such as a decorator or a test double, no longer compiles until it has them.
+- `WorkNextDue` has a new positional parameter, `UntilReport`, third, before `Depth`: a positional construction or deconstruction no longer compiles, or shifts its values where the types match.
+- `WorkHandlerResultEnum.Defer` and `WorkAttemptOutcomeEnum.Deferred` are new: an `AttemptEnded` subscriber whose switch throws on an outcome it does not know now throws, and a subscriber that throws ends the worker's run.
+- `WorkWorker.Failed` is also raised for a report that failed, with the new `WorkWorkerFailedEventArgs.Item` set to the dead item; `Item` is `null` for a statement that failed, as every `Failed` of 0.1 was. A subscriber that takes every `Failed` for a failure of the database also reports the application's own `HandleDeadAsync` failures that way.
+- The hosting package writes a new log line, event 5 `FailedReport`, at Warning.
+- `SchemaScript` of each store is gone: `GetSchemaScript(1)` returns its text, and `GetSchemaScript(2)` the step of version 2. `SchemaVersion` is 2.
+
+Schema version 2 adds one table, `moltaro_work_report`, the pending reports of dead items. The workers of 0.2 refuse version 1, so a database of 0.1 is brought up first, then the workers follow:
+
+1. Bring the database to version 2: `ApplySchemaAsync` of the store of 0.2 does it, or a migration tool applies the script of version 2, which `GetSchemaScript(2)` returns. It may run while the processes of 0.1 work. Where another role applies the script, the application's role needs the same rights on `moltaro_work_report` as on `moltaro_work_item`.
+2. Deploy the processes of 0.2. An application that calls `ApplySchemaAsync` at its start makes both steps in one deployment.
+
+The supported versions are those of 0.1.1, unchanged: .NET 10; PostgreSQL 15, SQL Server 2019 or Azure SQL Database, and MySQL 8.4, or later; Npgsql 10.0.0, Microsoft.Data.SqlClient 6.1.1 with System.Security.Cryptography.Pkcs 10.0.13, MySqlConnector 2.6.1 and the Microsoft.Extensions abstractions 10.0.0, or later.
+
+What to know at the upgrade, as [Upgrading from 0.1](https://github.com/andrton/Moltaro.Work/blob/v0.2.0/docs/guide.md#upgrading-from-01) and the [limitations](https://github.com/andrton/Moltaro.Work/blob/v0.2.0/docs/guide.md#limitations) say: nothing brings a schema down, so a rollback goes to 0.2 or later; an item that a worker of 0.1 gives up during the rollout, and one that was dead before the upgrade, is never reported; on MySQL, a call of 0.1 beside the upgrade, or an upgrade stopped halfway, may let 0.1 start on version 2 until the next `ApplySchemaAsync` of 0.2.
+
 ## 0.1.1
 
 The packages work beside the drivers of a .NET 10 application on EF Core 10. Version 0.1.0 of `Moltaro.Work.PostgreSql` required Npgsql 11, which raises the Microsoft.Extensions abstractions to 11.0. Each dependency is a lower bound, so later versions keep working. The lowest supported versions:

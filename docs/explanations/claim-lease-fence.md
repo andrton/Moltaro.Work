@@ -92,8 +92,8 @@ two items belong to one scope, `customer-7`.
     `When_a_held_items_lease_ends_that_item_and_no_other_of_its_scope_is_claimed` and
     `A_write_with_a_reclaimed_fence_leaves_the_scope_row_of_the_current_holder`.
 
-The cases are in `src/Moltaro.Work.TestSupport/Conformance`, in `ClaimsConformance` and
-`ScopesConformance`, and run in each provider's test project.
+The cases are in `src/Moltaro.Work.TestSupport/Conformance`, in `ClaimsConformance`,
+`ScopesConformance` and `RetriesConformance`, and run in each provider's test project.
 
 ## What an application can rely on
 

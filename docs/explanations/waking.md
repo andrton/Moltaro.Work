@@ -93,12 +93,13 @@ second worker of the same queue. Times are by worker 1's clock.
    for a retry, and worker 1 writes it with the queue's backoff of 10 seconds. The retry's due
    time, 10:06:20, becomes the claimable time when it is earlier than the one known
    (`DueAgain`), also when the freed lane claims at once, without a look. A handler's defer
-   brings the due time of its delay the same way. Worker 1 remembers one claimable time, the
-   earliest it knows: when a look finds an earlier due item that no other worker knows of, such
-   as one committed without a wake, one left by a holder that died, or a later one known to
-   worker 1 alone, and the claim of it fills the lanes, no other worker is told of the retry's
-   due time, and the item starts when a lane of worker 1 frees, or at the latest at another
-   worker's idle bound, a [limitation](../guide.md#limitations). Held by
+   brings the due time of its delay the same way. A worker remembers one claimable time, the
+   earliest it knows. When a claim at that time fills the lanes of the worker that makes it, the
+   worker's own claim or, after the worker handed that time on, another worker's, a later due
+   time that the worker alone knows is handed on to no one: that of a retry or a defer it wrote,
+   or of an item whose wake reached only it. That item then starts when a lane of the worker
+   frees, or at the latest at another worker's idle bound, a
+   [limitation](../guide.md#limitations). Held by
    `WaitStateTests.After_a_retry_or_a_defer_the_claimable_time_is_the_earlier_of_its_due_time_and_the_one_the_look_found`,
    `RetriesConformance.A_failed_item_starts_again_after_its_backoff_by_the_database_clock_without_a_signal`,
    `RetriesConformance.A_retried_item_whose_workers_one_lane_another_item_keeps_busy_wakes_another_member_at_its_due_time_once`,
@@ -130,39 +131,40 @@ second worker of the same queue. Times are by worker 1's clock.
     `WaitDeadlineTests.Without_a_free_lane_a_reached_expiry_waits_until_the_instant_before_which_no_delete_is_due`,
     `RetentionConformance.A_delete_behind_a_reviving_enqueue_costs_no_statement_until_its_commit_and_wake`
     and `RetentionConformance.An_item_that_falls_due_during_a_busy_workers_delete_pass_after_a_look_that_found_nothing_claimable_is_handed_on`.
-12. **A report of a dead item.** At 10:09:00 the handler of `invoice-9` gives it up, and the give-up
-    that worker 1 writes also writes the item's pending report, due at once (`ReportDue`). So the
-    lane that the attempt freed takes the report before it claims, and runs the handler's
-    `HandleDeadAsync`, which throws. The lane that the report freed looks before it takes, so that
-    an item due then would go first (`TakesFirst`): reports and items take turns on a lane while
-    both are due, and neither waits for more than one call of the other per lane once the worker
-    knows of the report. A report that it learned of from no look, such as one due when it starts or
-    left by another worker, waits for its next look, which a worker whose claims keep filling its
-    lanes sends at its idle bound (step 9). A report that failed is due again a lease after its
-    take, at 10:09:30 (`ReportDue`), and that look finds the same: the deadline is 10:09:30
-    (*Report*), a deadline only while a lane is free. Then worker 1 takes the report again; the call
-    succeeds, and the worker completes the report. A report that another worker's give-up or a crash
-    left behind, the look finds, as it finds a claimable time (`Looked`). A take that took fewer
-    than its free lanes spends only a report time it has reached; one that filled them leaves it, so
-    that the next lane that an attempt frees takes again, also while claims keep the queue busy
-    (`ReportsTaken`). Held by
+12. **The report of a give-up.** At 10:09:00 the handler of `invoice-9` gives it up, and the
+    give-up that worker 1 writes also writes the item's pending report, due at once (`ReportDue`).
+    So the lane that the attempt freed takes the report before it claims, and runs the handler's
+    `HandleDeadAsync`. A take that took fewer than its free lanes spends only a report time it has
+    reached; one that filled them, as this one does, leaves it, so that the next lane that an
+    attempt frees takes again, also while claims keep the queue busy (`ReportsTaken`). Reports and
+    items take turns on a lane while both are due, and neither waits for more than one call of the
+    other per lane once the worker knows of the report. A report that it learned of from no look,
+    such as one due when it starts or left by another worker, waits for its next look, which a
+    worker whose claims keep filling its lanes sends at its idle bound (step 9). Held by
     `WaitStateTests.A_due_report_makes_the_report_time_the_earlier_of_its_instant_and_the_one_the_look_found`,
     `WaitStateTests.A_take_spends_a_report_time_it_reached_and_no_later_one`,
     `WaitStateTests.A_take_that_filled_the_free_lanes_leaves_a_reached_report_time_for_the_next_lane_that_frees`,
-    `WaitStateTests.After_an_empty_take_behind_a_look_that_said_zero_a_freed_lane_takes_no_reached_report`,
     `WaitStateTests.A_lane_that_an_attempt_freed_takes_a_due_report_first_and_one_that_a_report_freed_gives_an_item_the_first_chance`,
+    `DeadReportsConformance.On_one_lane_due_reports_and_claimable_items_take_turns`
+    and `DeadReportsConformance.An_item_committed_while_failing_reports_hold_the_only_lane_runs_after_at_most_one_more_report_call`.
+13. **A report that fails is taken again.** At 10:09:05 the call of step 12 throws, and worker 1
+    raises `Failed` with the item. The lane that the report freed looks before it takes, so that
+    an item due then would go first (`TakesFirst`). A report that failed is due again a lease
+    after its take, at 10:09:30 (`ReportDue`), and the look finds the same: the deadline is
+    10:09:30 (*Report*), a deadline only while a lane is free. Then worker 1 takes the report
+    again; the call succeeds, and the worker completes the report. A report that another worker's
+    give-up or a crash left behind, the look finds, as it finds a claimable time (`Looked`). A take
+    that finds nothing at once after a look that said a report was due, because a transaction
+    locks the report, makes a reached report time count as none until the idle bound, as an empty
+    claim does in step 7. Held by
     `WaitStateTests.After_a_report_that_failed_at_its_lease_end_its_lane_looks_and_a_due_item_goes_before_the_due_report`,
+    `WaitStateTests.After_an_empty_take_behind_a_look_that_said_zero_a_freed_lane_takes_no_reached_report`,
     `WaitDeadlineTests.With_a_free_lane_the_worker_waits_until_a_report_time_that_is_its_idle_bound_away`,
     `WaitDeadlineTests.Without_a_free_lane_a_report_time_is_no_deadline`,
     `WaitDeadlineTests.After_an_empty_take_behind_a_look_that_said_zero_a_reached_report_time_counts_as_none`,
     `DeadReportsConformance.A_report_that_throws_is_taken_again_after_its_lease_until_a_call_succeeds_and_each_failure_raises_Failed_with_its_item`,
-    `DeadReportsConformance.On_one_lane_due_reports_and_claimable_items_take_turns`,
-    `DeadReportsConformance.An_item_committed_while_failing_reports_hold_the_only_lane_runs_after_at_most_one_more_report_call`,
     `DeadReportsConformance.A_due_report_locked_by_an_open_transaction_costs_no_statement_until_the_idle_bound`
     and `DeadReportsConformance.A_lane_that_an_attempt_frees_while_a_locked_report_waits_for_the_idle_bound_looks_before_it_takes`.
-    A take that finds nothing at once after a look that said a report was due, because a
-    transaction locks the report, makes a reached report time count as none until the idle bound,
-    as an empty claim does in step 7.
 
 The tests of the wait state are in `src/Moltaro.Work.Tests/Policy`; the conformance cases are
 in `src/Moltaro.Work.TestSupport/Conformance` and run on each database.
@@ -176,8 +178,9 @@ in `src/Moltaro.Work.TestSupport/Conformance` and run on each database.
   once. Without the wake, the item starts at the latest after an idle bound.
 - **A due item starts at its due time.** A worker with a free lane claims it then; a worker
   without one hands it on to a worker that waits. A later due time that no other worker knows
-  of, such as that of a worker's own retry or defer, can wait for an idle bound once the claim
-  of an earlier item fills that worker's lanes, a [limitation](../guide.md#limitations).
+  of, such as that of a worker's own retry or defer, can wait for an idle bound once a claim at
+  an earlier time fills the lanes of that worker or, after its hand-on, of another, a
+  [limitation](../guide.md#limitations).
 - **A dead holder costs at most an idle bound after its lease.** A look finds the ended lease
   at once, and the next look comes at the latest an idle bound after the last.
 - **Expired items are deleted in bounded batches,** at their expiry or at most an idle bound

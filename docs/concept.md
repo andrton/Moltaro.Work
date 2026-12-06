@@ -208,7 +208,7 @@ the host stops.
 
 ## 7. Non-goals and possible later work
 
-**Not in the first release:**
+**Not provided:**
 - a message broker or delivery of one item to many consumers;
 - an enqueue outside the application's transaction: the application opens one and joins it;
 - exactly-once execution;

@@ -17,9 +17,8 @@ TCP whose host runs in one of your processes.
 
 ## Status
 
-Version 0.1.1; the [changelog](CHANGELOG.md) says what changed in each version. Defer, schema
-version 2 and the report of dead items, below, are on `main` and come with the next version. Versions stay 0.x until
-a first production adopter runs on the library, so the API may still change.
+Version 0.2.0; the [changelog](CHANGELOG.md) says what changed in each version. Versions stay
+0.x until a first production adopter runs on the library, so the API may still change.
 
 It runs on .NET 10 with one of three databases:
 
@@ -37,8 +36,8 @@ database an application can:
 - run workers, in a .NET generic host or without one, each with several handlers at once;
 - have failed items retried with a backoff, given up as dead items with their reason, and
   requeue a dead item;
-- have every dead item reported to its handler, at least once, also one that died without its
-  handler after its worker crashed;
+- have every dead item reported to its handler, at least once, also one given up without
+  running its handler, after its worker crashed;
 - defer an item that cannot run yet without spending an attempt; the metric
   `moltaro.work.deferrals` counts each deferral;
 - run at most one item of a scope, such as a customer, at a time;
@@ -340,12 +339,8 @@ from `src`, with the variables of [Building](#building).
 - There is no read API: an application reads the tables with its own SQL.
 - Without a reachable signal host, or without `WakeAsync` after a commit, new work starts only
   at the workers' idle bound.
-- A schema is brought up, never down: a process of 0.1 that applies the schema or runs workers,
-  started on schema version 2, does not keep running, so a rollback past the upgrade goes to 0.2
-  or later. A worker of 0.1 still running beside version 2 gives up items without a report. On
-  MySQL, a call of 0.1 beside the upgrade, or an upgrade stopped halfway, may let 0.1 start on
-  version 2 until the next `ApplySchemaAsync` of 0.2, with the same effect. See
-  [Upgrading from 0.1](docs/guide.md#upgrading-from-01).
+- A schema is brought up, never down: after the upgrade to schema version 2, a rollback goes to
+  0.2 or later. See [Upgrading from 0.1](docs/guide.md#upgrading-from-01).
 
 The [guide](docs/guide.md#limitations) lists every limitation, each with where it is
 explained. How the library differs from other tools is in

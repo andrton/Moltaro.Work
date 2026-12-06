@@ -36,7 +36,10 @@ first.
   row-based logging.
 
 A worker checks its database before its first claim and refuses one whose schema version or
-settings do not fit. The guide's
+settings do not fit. A database of 0.1 is brought to schema version 2 before the workers of 0.2
+start, by `ApplySchemaAsync` or by the script of version 2, as the guide's
+[Upgrading from 0.1](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#upgrading-from-01)
+says. The guide's
 [checklists](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#before-you-start)
 say what else each database needs.
 
@@ -44,8 +47,10 @@ say what else each database needs.
 
 A queue is declared once, and a handler runs its items. This queue holds one item per price
 list, however often its prices change, and its handler reads the list's current prices. A
-handler may run more than once for an item, so it is idempotent; this one, from a sample, stops
-the application once its item ran:
+handler may run more than once for an item, so it is idempotent. Besides `Completed` it can
+return `WorkHandlerResult.Retry(reason)`, `WorkHandlerResult.GiveUp(reason)` or
+`WorkHandlerResult.Defer(delay)`, and its optional `HandleDeadAsync` is called for each item that
+becomes dead. This one, from a sample, stops the application once its item ran:
 
 ```csharp
 internal static class Queues

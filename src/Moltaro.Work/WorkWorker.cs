@@ -278,10 +278,10 @@ public sealed class WorkWorker
     /// an attempt, it takes what that write made claimable on the lane the write freed, such as a completion of an item
     /// that an enqueue marked to run again, or the next item of a scope whose hold the write ended. After a retry or a
     /// defer, it waits at most its delay, unless another transaction keeps a due item locked, when it waits as the
-    /// paragraph above says. It remembers one claimable time, the earliest it knows: when a look finds an earlier due
-    /// item that no other worker knows of, such as one committed without a wake, one left by a holder that died, or a
-    /// later one known to this worker alone, and the claim of that item fills its lanes, no other worker is told of a
-    /// later due time, such as that of its retry or defer, and that item starts when a lane of this worker frees, or at
+    /// paragraph above says. A worker remembers one claimable time, the earliest it knows. When a claim at that time
+    /// fills the lanes of the worker that makes it, the worker's own claim or, after the worker handed that time on,
+    /// another worker's, a later due time that the worker alone knows is handed on to no one: that of a retry or a defer
+    /// it wrote, or of an item whose wake reached only it. That item then starts when a lane of the worker frees, or at
     /// the latest at another worker's idle bound. A worker whose claims keep its lanes full still looks once its last
     /// look is an idle bound old, so that it deletes expired items and reports its gauges.
     /// </para>

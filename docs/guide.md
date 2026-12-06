@@ -226,7 +226,7 @@ was lost, as when its worker crashed. The item is as its last claim took it, so 
 its `Attempt` is the attempt limit plus one, and the handler did not run for it. It is where an
 application records that work failed for good, or raises an alert: a query of the dead items finds
 them only while dead retention keeps them, and has to be repeated and to remember what it found,
-while the report tells the application once, when the item dies.
+while the report tells the application when the item dies.
 
 The member has a default, which does nothing, so that the report completes. A worker whose handler
 lacks the member, such as a process of the previous build during a rollout, completes each report
@@ -274,10 +274,10 @@ heartbeat renews, and pass its token on; a call cut off at its token is a failur
   each report gets a service scope and a handler of its own. Reports and items share the lanes: when
   both are due, once the worker knows of the report, they take turns on each lane, so neither waits
   for more than one call of the other per lane. A lane that an attempt frees takes due reports
-  first, at most as many as there are free lanes; one that a report frees claims an item first. The
-  worker knows of the report of its own give-up and of one its look found; the
-  [limitations](#limitations) say when a report waits for a look, and how reports whose calls run to
-  the end of their lease slow the queue.
+  first, at most as many as there are free lanes; one that a report frees gives an item the first
+  chance. The worker knows of the report of its own give-up and of one its look found; the
+  [limitations](#limitations) say when a report waits for a look, and how reports whose calls run
+  to the end of their lease slow the queue.
 - **When none comes:** a coalescing item that its give-up revived, because an enqueue came while it
   was held, is not dead and gets no report; nor does an item that was requeued or revived before
   its report, or deleted by retention. A report may still come after a requeue that came meanwhile.
@@ -369,7 +369,10 @@ its workers refuse version 1 at their start. So the database comes first, then t
 1. Bring the database to version 2: `ApplySchemaAsync` of the store of 0.2 does it, or a
    migration tool applies the script of version 2, which `GetSchemaScript(2)` returns. It may
    run while the processes of 0.1 work: creating the table takes no lock on the item table, and
-   a process of 0.1 that already runs goes on claiming and writing items on version 2.
+   a process of 0.1 that already runs goes on claiming and writing items on version 2. Where
+   another role applies the script, grant the application's role the same rights on
+   `moltaro_work_report` as on `moltaro_work_item`; the worker's check does not test them, and
+   without them its looks and give-ups fail.
 2. Deploy the processes of 0.2. A worker that starts on version 1 ends its run with an
    `InvalidOperationException` that names both versions and says how to bring the database up.
    A process that only enqueues may be deployed before or after the upgrade: an enqueue of
@@ -402,6 +405,10 @@ A migration tool applies each script once, in the order of the versions: the scr
 versions 1 and 2 to a new database, the script of version 2 to a database of 0.1.
 [The schema](storage.md#the-schema-version-2) says what each step does.
 
+The changes of the public contract, among them a new outcome `Deferred` that `AttemptEnded`
+reports and a `Failed` that is also raised for a report, are listed in the
+[changelog's section of 0.2.0](../CHANGELOG.md#020).
+
 ## Log lines
 
 A worker that `AddWorkWorker` registers writes these lines through the container's
@@ -412,7 +419,7 @@ a deferred one and a retry that the handler asked for write nothing.
 | Event | Level | When | Values |
 | --- | --- | --- | --- |
 | 1 `RetriedAttempt` | Warning | An attempt failed, and its item is retried: the handler threw, returned no result, or ran longer than its attempt timeout | `Queue`, `ItemId`, `Attempt`, and the exception |
-| 2 `DeadItem` | Error | An item is dead | `Queue`, `ItemId`, `Attempt`, `Reason`, and the exception when it is set |
+| 2 `DeadItem` | Error | An item is dead; also a coalescing item that its give-up revived, which is waiting again and gets no report | `Queue`, `ItemId`, `Attempt`, `Reason`, and the exception when it is set |
 | 3 `RefusedWrite` | Warning | The fence refused a write of the worker, because the lease of the attempt was lost and the item has a new holder | `Queue`, `ItemId`, `Attempt`, and the exception when it is set |
 | 4 `FailedWorker` | Error | A statement of the worker failed: it raised `Failed` without an item | `Queue`, and the exception |
 | 5 `FailedReport` | Warning | The report of a dead item failed: it raised `Failed` with the item, because `HandleDeadAsync` threw or returned no task, and the report is taken again after its lease | `Queue`, `ItemId`, and the exception |
@@ -461,7 +468,7 @@ of the package `OpenTelemetry.Extensions.Hosting` does the same.
 | `moltaro.work.claims` | Counter, `{item}` | `moltaro_work_claims_total` | The items of each claim that took any |
 | `moltaro.work.completions` | Counter, `{item}` | `moltaro_work_completions_total` | Each attempt reported as `Completed` |
 | `moltaro.work.retries` | Counter, `{item}` | `moltaro_work_retries_total` | Each attempt reported as `Retried` |
-| `moltaro.work.dead` | Counter, `{item}` | `moltaro_work_dead_total` | Each attempt reported as `Dead` |
+| `moltaro.work.dead` | Counter, `{item}` | `moltaro_work_dead_total` | Each attempt reported as `Dead`, also for a coalescing item that its give-up revived, which is waiting again and gets no report |
 | `moltaro.work.deferrals` | Counter, `{item}` | `moltaro_work_deferrals_total` | Each attempt reported as `Deferred`; a deferral is not a retry, so `retries` does not count it |
 | `moltaro.work.idle_claims` | Counter, `{item}` | `moltaro_work_idle_claims_total` | The items a worker found only at its idle bound |
 | `moltaro.work.depth` | Gauge, `{item}` | `moltaro_work_depth` | The queue's waiting items, due or not |
@@ -499,11 +506,11 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   `WakeAsync` after a commit, new items start at the workers' idle bound.
   [Deployment](#deployment).
 - **A due time can wait for an idle bound:** a worker remembers one claimable time, the
-  earliest it knows. When a look finds an earlier due item that no other worker knows of, such
-  as one committed without a wake, one left by a holder that died, or a later one known to this
-  worker alone, and the claim of it fills the worker's lanes, no other worker is told of a later
-  due time, such as that of the worker's own retry or defer. That item starts when a lane of the
-  worker frees, or at the latest at another worker's idle bound.
+  earliest it knows. When a claim at that time fills the lanes of the worker that makes it, the
+  worker's own claim or, after the worker handed that time on, another worker's, a later due time
+  that the worker alone knows is handed on to no one: that of a retry or a defer it wrote, or of
+  an item whose wake reached only it. That item then starts when a lane of the worker frees, or
+  at the latest at another worker's idle bound.
   [How a worker wakes](explanations/waking.md).
 - **No limit to deferring:** an item whose handler keeps deferring waits forever, is never dead
   and writes no log line; the counter `moltaro.work.deferrals` shows it, and a handler that
@@ -512,9 +519,9 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **No downgrade:** a database brought to schema version 2 stays there. A process of 0.1 that
   applies the schema or runs workers, started on it, does not keep running, refused by its
   `ApplySchemaAsync` or its workers' check, so a rollback goes to a build of 0.2 or later; one
-  that already runs goes on, without a report of the items it gives up, and on MySQL a call of
-  0.1 beside the upgrade, or an upgrade stopped halfway, may let 0.1 start until the next
-  `ApplySchemaAsync` of 0.2. [Upgrading from 0.1](#upgrading-from-01).
+  that already runs goes on, and on MySQL a call of 0.1 beside the upgrade, or an upgrade stopped
+  halfway, may let 0.1 start until the next `ApplySchemaAsync` of 0.2.
+  [Upgrading from 0.1](#upgrading-from-01).
 - **A report is at least once, and does not always come:** `HandleDeadAsync` runs again for a dead
   item after a call that failed, a completion that failed or a crash, and beside the next taker's
   call when a call ignores its token past the report's lease. It may come after a requeue that came
