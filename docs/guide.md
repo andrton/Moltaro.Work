@@ -354,6 +354,10 @@ the transaction may happen more than once.
 which a transaction of the handler's own beside the one in which the worker writes the outcome
 costs more than the work. Finishing an item then costs one statement in the handler's
 transaction, and no second connection or transaction.
+[README's figures](../README.md#the-handlers-transaction) give the connections, begins,
+commits, statements and round trips per item with the option off and on, on each database, and
+[How a handler's writes commit with its item](explanations/handler-transaction.md) shows the
+transaction step by step.
 
 **When not to use it:**
 

@@ -7,7 +7,9 @@ and [§5, "Hosting"](../concept.md#5-hosting), and principle 12 of
 is [architecture.html](https://andrton.github.io/Moltaro.Work/explanations/architecture.html).
 How the library works at run time is the subject of the other explanations:
 [How an item is claimed, leased and fenced](claim-lease-fence.md),
-[How a worker wakes without polling](waking.md) and [The three shapes](shapes.md).
+[How a worker wakes without polling](waking.md),
+[How a handler's writes commit with its item](handler-transaction.md) and
+[The three shapes](shapes.md).
 
 A test of each test project checks the dependencies of its library.
 

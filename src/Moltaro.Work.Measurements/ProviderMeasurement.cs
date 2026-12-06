@@ -9,9 +9,10 @@ using Moltaro.Work.Measurements.Databases;
 namespace Moltaro.Work.Measurements;
 
 // The times of concept section 9 on one provider, written as one block: a head that names the machine, the server and
-// the driver, then one line per figure, then the outcome of the owner's rule on the index of scoped queues. It counts
-// no statement: the conformance suite asserts each count. Everything goes through the public API, as an application
-// does it, on a database of the program's own, and a worker waits on an in-process SignalHost, as sample 03 does.
+// the driver, then one line per figure, then the outcome of the owner's rule on the index of scoped queues, then the
+// cost of the handler's transaction, which HandlerTransactionMeasurement measures. The times count no statement: the
+// conformance suite asserts each count. Everything goes through the public API, as an application does it, on a
+// database of the program's own, and a worker waits on an in-process SignalHost, as sample 03 does.
 internal sealed class ProviderMeasurement
 {
     // The items of each figure of a time: each is measured alone, against an idle worker.
@@ -87,6 +88,7 @@ internal sealed class ProviderMeasurement
         Write("Driver", database.Driver);
 
         await measurement.MeasureAsync(cancellationToken);
+        await HandlerTransactionMeasurement.RunAsync(database, signals, cancellationToken);
         Console.WriteLine();
     }
 
@@ -367,7 +369,8 @@ internal sealed class ProviderMeasurement
         return sorted.Count % 2 == 1 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
     }
 
-    private static void Write(string figure, string value)
+    // Writes one line of a figure, in the block of the provider.
+    public static void Write(string figure, string value)
     {
         Console.WriteLine($"  {figure}: {value}");
     }

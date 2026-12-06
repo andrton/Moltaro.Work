@@ -299,17 +299,17 @@ Times depend on the machine. The program in `src/Moltaro.Work.Measurements` meas
 
 | | PostgreSQL | SQL Server | MySQL |
 | --- | --- | --- | --- |
-| From a due time to the handler's start, median | 16.2 ms | 24.9 ms | 28.5 ms |
-| From a due time to the handler's start, largest | 34.0 ms | 62.8 ms | 49.2 ms |
-| From a commit and its wake to the handler's start, median | 3.4 ms | 7.8 ms | 8.7 ms |
-| From a commit and its wake to the handler's start, largest | 4.0 ms | 12.5 ms | 12.4 ms |
-| From the lease end of a dead holder to the handler's start | 8.01 s | 8.01 s | 8.03 s |
-| A worker's question for its next due time, 100,000 items waiting | 24.6 ms | 16.7 ms | 18.2 ms |
-| Enqueues per second, without a scope | 13,865 | 1,901 | 7,512 |
-| Enqueues per second, in 1,000 scopes | 13,063 | 1,865 | 6,033 |
-| One claim of 20 from a scoped backlog of 100,000 | 4.9 ms | 9.8 ms | 11.1 ms |
-| Items per second that one worker drains, without a scope | 252 | 122 | 91 |
-| Items per second that one worker drains, in 1,000 scopes | 219 | 105 | 82 |
+| From a due time to the handler's start, median | 21.7 ms | 28.0 ms | 25.0 ms |
+| From a due time to the handler's start, largest | 36.8 ms | 41.2 ms | 39.8 ms |
+| From a commit and its wake to the handler's start, median | 3.7 ms | 7.5 ms | 9.6 ms |
+| From a commit and its wake to the handler's start, largest | 14.5 ms | 9.7 ms | 13.6 ms |
+| From the lease end of a dead holder to the handler's start | 8.01 s | 8.02 s | 8.03 s |
+| A worker's question for its next due time, 100,000 items waiting | 25.1 ms | 12.6 ms | 20.8 ms |
+| Enqueues per second, without a scope | 13,527 | 2,107 | 7,245 |
+| Enqueues per second, in 1,000 scopes | 10,540 | 2,056 | 7,262 |
+| One claim of 20 from a scoped backlog of 100,000 | 5.3 ms | 10.6 ms | 11.6 ms |
+| Items per second that one worker drains, without a scope | 219 | 116 | 83 |
+| Items per second that one worker drains, in 1,000 scopes | 232 | 102 | 80 |
 
 Measured on 6 December 2026 on an Intel Core i9-13900H with 20 logical processors, Windows
 10.0.26300 and .NET 10.0.15, with PostgreSQL 15.20, SQL Server 2019 CU32-GDR (15.0.4510.2) and
@@ -335,8 +335,40 @@ MySQL 8.4.13 in Docker on the same machine, through Npgsql 10.0.0, Microsoft.Dat
   [storage](docs/storage.md#the-provider-contract) says.
 - **Drains:** one worker of 20 lanes, whose handler completes at once, takes 20,000 items from
   a backlog of 100,000. Items per second is 20,000 divided by the seconds the drain took:
-  79.5 and 91.2 on PostgreSQL, 163.9 and 190.1 on SQL Server, 220.6 and 242.8 on MySQL. A
+  91.2 and 86.1 on PostgreSQL, 172.9 and 196.8 on SQL Server, 240.1 and 250.5 on MySQL. A
   drain by more than one worker is not measured.
+
+### The handler's transaction
+
+What finishing a short item costs, with `HandleInTransaction` off and on: a coalescing queue
+whose handler updates one row of an application table, 5,000 items drained by one worker of 20
+lanes. Off, the handler opens a connection and a transaction of its own; on, it writes in the
+worker's. Counted on the client, per item:
+
+| | Connections | Begins | Commits | Statements | Round trips | Items per second |
+| --- | --- | --- | --- | --- | --- | --- |
+| PostgreSQL, off | 3.00 | 3.00 | 3.00 | 3.00 | 6.00 | 247 |
+| PostgreSQL, on | 2.00 | 2.00 | 2.00 | 3.00 | 5.00 | 305 |
+| SQL Server, off | 3.00 | 3.00 | 3.00 | 3.00 | 9.00 | 122 |
+| SQL Server, on | 2.00 | 2.00 | 2.00 | 3.00 | 7.00 | 118 |
+| MySQL, off | 3.00 | 3.00 | 3.00 | 3.00 | 12.01 | 74 |
+| MySQL, on | 2.00 | 2.00 | 2.00 | 3.00 | 9.01 | 99 |
+
+- **Connections, begins and commits** are those of the claim, of the handler's own transaction
+  and of the completion. With the option on, the last two are one: the attempt's transaction.
+- **Statements** are the commands sent, BEGIN and COMMIT counting as none: the claim, the
+  handler's update and the completion. The worker claims for each lane that an attempt frees,
+  so each item here has a claim of its own.
+- **Round trips** follow from the counts by each driver's rule. A command is one round trip,
+  however many statements it holds, and so is a commit. Npgsql sends a BEGIN with the next
+  command, so PostgreSQL with the option off costs 3 + 3 = 6. Microsoft.Data.SqlClient and
+  MySqlConnector send a begin as a request of its own, so SQL Server costs 3 + 3 + 3 = 9.
+  MySqlConnector also resets each connection it takes from the pool with a request of its own
+  before it hands it out, so MySQL costs 3 + 3 + 3 + 3 = 12; Npgsql and SqlClient send that
+  reset with the connection's next request. The hundredths are the worker's few other operations.
+- **Items per second:** with the option on, PostgreSQL drains 305 items per second against 247
+  and MySQL 99 against 74. On SQL Server the rate stays about the same in this run, 118 against
+  122, although the option saves a connection, two round trips and a commit per item.
 
 To measure on another machine, run `dotnet run --project Moltaro.Work.Measurements -c Release`
 from `src`, with the variables of [Building](#building).
@@ -389,7 +421,7 @@ A provider brings the core, and the core brings Moltaro.Signals.
   non-goals and quality bar.
 - [Storage](docs/storage.md): the provider contract and what the schemas of PostgreSQL, SQL
   Server and MySQL mean, with what each database needs.
-- Explanations, each in Markdown and as a page that GitHub Pages serves, the first three
+- Explanations, each in Markdown and as a page that GitHub Pages serves, the first four
   animated:
   - The three shapes: [Markdown](docs/explanations/shapes.md),
     [page](https://andrton.github.io/Moltaro.Work/explanations/shapes.html)
@@ -398,6 +430,9 @@ A provider brings the core, and the core brings Moltaro.Signals.
     [page](https://andrton.github.io/Moltaro.Work/explanations/claim-lease-fence.html)
   - How a worker wakes without polling: [Markdown](docs/explanations/waking.md),
     [page](https://andrton.github.io/Moltaro.Work/explanations/waking.html)
+  - How a handler's writes commit with its item:
+    [Markdown](docs/explanations/handler-transaction.md),
+    [page](https://andrton.github.io/Moltaro.Work/explanations/handler-transaction.html)
   - How the library is built: [Markdown](docs/explanations/architecture.md),
     [page](https://andrton.github.io/Moltaro.Work/explanations/architecture.html)
 - [Documentation index](docs/README.md): the documents in the order to read them.

@@ -1,0 +1,436 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How a handler's writes commit with its item — Moltaro.Work</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --panel: #f6f8fa;
+    --link: #0969da; --accent: #0969da; --accent-bg: #ddf4ff; --ok: #1a7f37; --ok-bg: #dafbe1;
+    --no: #cf222e; --no-bg: #ffebe9; --mark: #9a6700; --mark-bg: #fff8c5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1117; --fg: #f0f6fc; --muted: #9198a1; --line: #3d444d; --panel: #151b23;
+      --link: #4493f8; --accent: #4493f8; --accent-bg: #132339; --ok: #3fb950; --ok-bg: #12301c;
+      --no: #f85149; --no-bg: #3c1618; --mark: #d29922; --mark-bg: #2e2410;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 940px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 1.7rem; line-height: 1.25; margin: 0 0 8px; }
+  h2 { font-size: 1.25rem; margin: 40px 0 8px; }
+  p { margin: 8px 0; }
+  ul, ol { padding-left: 24px; margin: 8px 0; }
+  li { margin: 4px 0; }
+  a { color: var(--link); }
+  code { font: .88em ui-monospace, "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere; }
+  .lead { color: var(--muted); }
+  .tests { border-left: 3px solid var(--accent); background: var(--panel); padding: 10px 14px; margin: 18px 0; font-size: .93rem; }
+  blockquote { margin: 16px 0; padding: 10px 16px; border-left: 3px solid var(--ok); background: var(--panel); font-size: 1.05rem; }
+  figure { margin: 20px 0 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  figure svg { display: block; width: 100%; height: auto; background: var(--panel); }
+  .controls { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+  button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--fg); cursor: pointer; }
+  button:hover { border-color: var(--fg); }
+  button:disabled { opacity: .45; cursor: default; }
+  .count { color: var(--muted); font-size: .9rem; margin-left: auto; }
+  .caption { padding: 14px; border-top: 1px solid var(--line); min-height: 156px; }
+  details { margin: 12px 0 0; }
+  summary { cursor: pointer; color: var(--muted); }
+
+  /* the drawings */
+  svg text { fill: var(--fg); font: 13px system-ui, -apple-system, "Segoe UI", sans-serif; }
+  svg .small { font-size: 12px; fill: var(--muted); }
+  svg .head { font-size: 12px; fill: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
+  svg .mono { font: 13px ui-monospace, "Cascadia Mono", Consolas, monospace; }
+  svg .name { font-weight: 700; font-size: 15px; }
+  svg .box { fill: var(--bg); stroke: var(--line); stroke-width: 1.2; }
+  svg .flow { stroke: var(--line); stroke-width: 2; fill: none; }
+  svg .tip { fill: var(--line); }
+  svg .ok { fill: var(--ok); }
+  svg .no { fill: var(--no); }
+  svg text.okt { fill: var(--ok); font-weight: 600; }
+  svg text.not { fill: var(--no); font-weight: 600; }
+  svg text.markt { fill: var(--mark); }
+  svg text.undone { fill: var(--muted); text-decoration: line-through; }
+  svg .msg { transition: transform .9s ease, opacity .4s ease; }
+  @media (prefers-reduced-motion: reduce) { svg .msg { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>How a handler's writes commit with its item</h1>
+
+  <p class="lead">An explanation for a developer who uses the library, not a specification. The guarantee is <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#6-decisions">concept §6, decision D3</a>, how to use the option is <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#the-handlers-transaction">the guide's "The handler's transaction"</a>, and how a provider writes the outcome in it is <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md#a-fenced-write-in-a-given-transaction">a fenced write in a given transaction</a>. The same text without the animation is in <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/explanations/handler-transaction.md">handler-transaction.md</a>.</p>
+
+  <p class="tests">Every step below is held by a case of the conformance suite, which each provider passes on its real database.</p>
+
+  <h2>The idea</h2>
+
+  <blockquote>In a queue whose <code>HandleInTransaction</code> is on, the worker begins one transaction for an attempt, the handler writes in it, and the worker writes the attempt's outcome in it as its last statement and commits it. The handler's writes in that transaction commit only together with the outcome of its attempt.</blockquote>
+
+  <p>The outcome's write is fenced, as every write of a holder is, so a holder whose lease was reclaimed has it refused, and the worker rolls the handler's writes back with it. At least once stays the guarantee: a handler may still run more than once for an item, so it stays idempotent, and its effects outside the transaction, such as a mail it sends, may happen more than once. It is never exactly once.</p>
+
+  <h2>The parts</h2>
+
+  <ul>
+    <li><b>The handler's transaction.</b> The worker begins it for each attempt that runs the handler, on a connection of the store's own, at READ COMMITTED, and gives it to the handler as <code>item.Transaction</code>. The handler writes in it and never ends it.</li>
+    <li><b>The outcome's write.</b> The completion, retry, give-up, defer or release that ends the attempt, the same fenced write as in a transaction of the store's own: it applies only to an item held with the claim's fence, as <a href="claim-lease-fence.html">How an item is claimed, leased and fenced</a> explains. Here it is the transaction's last statement.</li>
+    <li><b>The commit.</b> The worker commits after a write that applied. After a write that the fence refused it rolls the transaction back.</li>
+    <li><b>A failure's write.</b> When anything fails before the commit, such as the handler throwing, the worker rolls the transaction back and writes the failure in a transaction of the store's own: a counted retry, or the item dead at its attempt limit.</li>
+  </ul>
+
+  <h2>Step by step</h2>
+
+  <p>The steps follow a coalescing queue whose handler recomputes the total of <code>customer-7</code>, a row of the application's table <code>customer_total</code>, from the customer's orders, as the guide's example does, and two workers, A and B. The lease is 30 seconds. Step 1 is without the option; steps 2 to 4 are with it.</p>
+
+  <figure>
+    <svg viewBox="0 0 960 470" role="img" aria-label="Two workers, A on the left and B on the right, and the database between them: the item with its state, fence, attempts and lease end, and the application's row of the customer's total. Each worker lists the statements it sends, grouped by transaction; a message moves from the worker to the database for each, and the statements show whether they committed, were refused or were rolled back.">
+      <text class="head" x="16" y="38">Worker</text>
+      <rect class="box" x="16" y="50" width="264" height="400" rx="8"/>
+      <text class="name" x="32" y="78">A</text>
+      <text id="a-status" class="small" x="32" y="102"></text>
+      <path class="flow" d="M28 114 L268 114"/>
+      <g id="a-lines"></g>
+
+      <text class="head" x="680" y="38">Worker</text>
+      <rect class="box" x="680" y="50" width="264" height="400" rx="8"/>
+      <text class="name" x="696" y="78">B</text>
+      <text id="b-status" class="small" x="696" y="102"></text>
+      <path class="flow" d="M692 114 L932 114"/>
+      <g id="b-lines"></g>
+
+      <text class="head" x="340" y="38">Database</text>
+      <rect class="box" x="340" y="50" width="280" height="400" rx="10"/>
+      <text id="option" class="small" x="356" y="76"></text>
+      <text id="clock" class="mono" x="604" y="76" text-anchor="end"></text>
+
+      <text class="small" x="356" y="112">the item</text>
+      <path class="flow" d="M352 122 L608 122"/>
+      <text class="mono" x="356" y="146">customer-7</text>
+      <text id="item-state" x="356" y="170"></text>
+      <text id="item-fence" class="mono" x="356" y="194"></text>
+      <text id="item-until" class="mono" x="356" y="218"></text>
+      <text id="item-note" class="small" x="356" y="242"></text>
+
+      <text class="small" x="356" y="282">customer_total</text>
+      <path class="flow" d="M352 292 L608 292"/>
+      <text id="total" class="mono" x="356" y="316"></text>
+      <text id="total-note" class="small" x="356" y="340"></text>
+      <text id="orders" class="small" x="356" y="364"></text>
+
+      <text class="small" x="356" y="410">The outcome's write applies only to an item</text>
+      <text class="small" x="356" y="428">held with the claim's fence.</text>
+
+      <g id="ma" class="msg" opacity="0"><circle r="7"/></g>
+      <g id="mb" class="msg" opacity="0"><circle r="7"/></g>
+    </svg>
+    <div class="controls">
+      <button id="prev" type="button">← Back</button>
+      <button id="play" type="button">Pause</button>
+      <button id="next" type="button">Next →</button>
+      <span class="count" id="count"></span>
+    </div>
+    <div class="caption" id="caption" aria-live="polite"></div>
+  </figure>
+
+  <details>
+    <summary>All steps as text</summary>
+
+    <ol id="steps">
+      <li><b>Two transactions, without the option.</b> A claims <code>customer-7</code> with fence 1. The handler opens a connection and a transaction of its own: BEGIN, the UPDATE of the total to 120, COMMIT. A would then complete the item in a transaction of the store's own: BEGIN, the fenced DELETE with fence 1, COMMIT. But A's process dies between the two commits, before that BEGIN: the total is committed and the item is still held. Its lease ends, B claims it with fence 2, and the work runs again: B's handler writes 120 once more, and B's completion deletes the item. Held by <code>An_item_whose_lease_ended_is_claimed_again_as_its_next_attempt_with_a_new_fence</code>, the case of a worker that dies holding an item.</li>
+      <li><b>One transaction, with the option.</b> An order of <code>customer-7</code> changed, and the item waits again. A claims it with fence 1, and the worker begins the attempt's transaction: BEGIN, the handler's UPDATE of the total to 135, the worker's fenced DELETE with fence 1, COMMIT. Before the commit another connection sees neither the new total nor the item gone; after it, both. Finishing the item costs one statement in that transaction. Held by <code>A_completion_commits_with_the_handlers_write_and_another_connection_sees_neither_before</code> and <code>With_the_option_the_outcome_costs_one_statement_in_the_handlers_transaction_and_the_rest_what_it_costs_without_it</code>; that it needs no second connection or transaction is counted by the measurement program, in <a href="https://github.com/andrton/Moltaro.Work/blob/main/README.md#the-handlers-transaction">README's figures</a>.</li>
+      <li><b>A stale holder.</b> The item waits again. A claims it with fence 1 and begins its transaction. Then A's process pauses, or loses its network, so no heartbeat reaches the database, and its lease ends at 10:10:30. B claims the item with fence 2. A goes on: its UPDATE of the total to 150, then its fenced DELETE with fence 1, which finds no item held with that fence and deletes nothing. The write is refused, so A rolls its transaction back, its UPDATE with it, and the attempt ends <code>Refused</code>. B's transaction, its UPDATE and its fenced DELETE with fence 2, commits. Held by <code>A_result_of_a_holder_whose_lease_was_reclaimed_is_refused_and_rolled_back_with_the_handlers_write</code> and <code>Of_two_holders_of_one_item_only_the_current_one_completes_it</code>.</li>
+      <li><b>A handler that throws.</b> The item waits again. A claims it with fence 1; in its transaction the handler updates the total to 160 and then throws. The worker rolls the transaction back, so the total stays 150, and writes the retry in a transaction of the store's own: BEGIN, the fenced UPDATE that makes the item wait for its backoff with the handler's reason and the attempt counted, COMMIT. Held by <code>A_handler_that_throws_or_returns_null_after_its_write_has_it_rolled_back_and_its_failure_counted</code>.</li>
+    </ol>
+
+  </details>
+
+  <p>The cases are in <code>src/Moltaro.Work.TestSupport/Conformance</code>, in <code>HandlerTransactionConformance</code> and <code>ClaimsConformance</code>, and run in each provider's test project.</p>
+
+  <h2>What an application can rely on</h2>
+
+  <ul>
+    <li><b>The writes commit with the outcome.</b> The handler's writes in the transaction commit only together with the outcome of its attempt: a completion, a retry, a give-up, a defer, or the release after a stop.</li>
+    <li><b>A stale holder commits none of them.</b> A holder whose lease was reclaimed has its outcome refused by the fence, and its writes in the transaction are rolled back.</li>
+    <li><b>A failure rolls them back and counts.</b> A throw, a <code>null</code> result or a failed write of the outcome rolls the transaction back, and the attempt is written as a failure in a transaction of the store's own. A commit that fails leaves the item to its lease.</li>
+    <li><b>At least once.</b> The handler may run again for an item, after a lost lease, a crash before the commit or a stop, and its writes commit again with each attempt that ends in a retry or a defer. So a handler is idempotent, as without the option, and its effects outside the transaction may happen more than once.</li>
+    <li><b>What it saves.</b> Finishing an item costs one statement in the handler's transaction, with no second connection and no transaction of the store's own. <a href="https://github.com/andrton/Moltaro.Work/blob/main/README.md#the-handlers-transaction">README's figures</a> give the connections, begins, commits, statements and round trips per item with the option off and on, on each database.</li>
+    <li><b>While the handler keeps its rule.</b> It never ends the transaction itself, as <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#the-handlers-transaction">the guide</a> says, which also says when not to use the option: for long items, for effects outside the database, and for writes to another database.</li>
+  </ul>
+</main>
+<script>
+(function () {
+  // STEPS: 4
+  // Each step plays as a few frames. A frame names its step and what changed from the frame before it; the rest
+  // carries over. a and b: what each worker holds and the statements it sent, one line each, "  " at the start of a
+  // statement inside a transaction; the kind of a line is "" sent, "ok" committed or applied, "no" refused or rolled
+  // back, "undone" rolled back with its transaction, "h" the name of a transaction. send: the worker whose last line
+  // the frame sends to the database.
+  var OFF = "HandleInTransaction off";
+  var ON = "HandleInTransaction on";
+  var IDLE = { status: "holds nothing", lines: [] };
+
+  function held(fence, attempts, lease) {
+    return { state: ["held", "okt"], fence: "fence " + fence + " · attempts " + attempts, until: "lease ends " + lease, note: "" };
+  }
+  function waiting(fence, attempts, until) {
+    return { state: ["waiting", ""], fence: "fence " + fence + " · attempts " + attempts, until: until, note: "" };
+  }
+  var DELETED = { state: ["deleted", "small"], fence: "", until: "", note: "" };
+
+  var plan = [
+    // Step 1: two transactions, without the option.
+    { step: 0, option: OFF, clock: "10:00:00", a: IDLE, b: IDLE, item: waiting(0, 0, "due now"),
+      total: ["total 100", ""], orders: "orders of customer-7 sum to 120" },
+    { a: { status: "holds customer-7, fence 1", lines: [["claim: took it, fence 1", "ok"]] },
+      item: held(1, 1, "10:00:30"), send: "a" },
+    { a: { status: "holds customer-7, fence 1", lines: [["claim: took it, fence 1", "ok"],
+        ["the handler's own transaction", "h"], ["  BEGIN", ""], ["  UPDATE total = 120", ""]] },
+      total: ["total 100", "120 written by A, not committed"], send: "a" },
+    { a: { status: "holds customer-7, fence 1", lines: [["claim: took it, fence 1", "ok"],
+        ["the handler's own transaction", "h"], ["  BEGIN", "ok"], ["  UPDATE total = 120", "ok"], ["  COMMIT", "ok"]] },
+      total: ["total 120", ""], send: "a" },
+    { a: { status: "died", lines: [["claim: took it, fence 1", "ok"],
+        ["the handler's own transaction", "h"], ["  BEGIN", "ok"], ["  UPDATE total = 120", "ok"], ["  COMMIT", "ok"],
+        ["the process dies", "no"]] },
+      item: { note: "still held: no outcome was written" } },
+    { clock: "10:00:30", item: { until: "lease ended 10:00:30", untilClass: "mono not", note: "claimable again" } },
+    { clock: "10:00:31", b: { status: "holds customer-7, fence 2", lines: [["claim: took it, fence 2", "ok"]] },
+      item: held(2, 2, "10:01:01"), send: "b" },
+    { b: { status: "holds customer-7, fence 2", lines: [["claim: took it, fence 2", "ok"],
+        ["the handler's own transaction", "h"], ["  BEGIN", "ok"], ["  UPDATE total = 120", "ok"], ["  COMMIT", "ok"]] },
+      total: ["total 120", "written again by B: the work ran twice"], send: "b" },
+    { b: { status: "holds nothing", lines: [["claim: took it, fence 2", "ok"],
+        ["the handler's own transaction", "h"], ["  BEGIN", "ok"], ["  UPDATE total = 120", "ok"], ["  COMMIT", "ok"],
+        ["a transaction of the store's own", "h"], ["  BEGIN", "ok"], ["  DELETE item, fence 2", "ok"], ["  COMMIT", "ok"]] },
+      item: DELETED, send: "b" },
+
+    // Step 2: one transaction, with the option.
+    { step: 1, option: ON, clock: "10:05:00", a: IDLE, b: IDLE, item: waiting(0, 0, "due now"),
+      total: ["total 120", ""], orders: "orders of customer-7 sum to 135" },
+    { a: { status: "holds customer-7, fence 1", lines: [["claim: took it, fence 1", "ok"]] },
+      item: held(1, 1, "10:05:30"), send: "a" },
+    { a: { status: "holds customer-7, fence 1", lines: [["claim: took it, fence 1", "ok"],
+        ["the attempt's transaction", "h"], ["  BEGIN (worker)", ""], ["  UPDATE total = 135 (handler)", ""]] },
+      total: ["total 120", "135 written by A, not committed"], send: "a" },
+    { a: { status: "holds customer-7, fence 1", lines: [["claim: took it, fence 1", "ok"],
+        ["the attempt's transaction", "h"], ["  BEGIN (worker)", ""], ["  UPDATE total = 135 (handler)", ""],
+        ["  DELETE item, fence 1 (worker)", ""]] },
+      item: { note: "deleted by A, not committed" }, send: "a" },
+    { a: { status: "holds nothing", lines: [["claim: took it, fence 1", "ok"],
+        ["the attempt's transaction", "h"], ["  BEGIN (worker)", "ok"], ["  UPDATE total = 135 (handler)", "ok"],
+        ["  DELETE item, fence 1 (worker)", "ok"], ["  COMMIT (worker)", "ok"]] },
+      item: DELETED, total: ["total 135", "committed with the item's completion"], send: "a" },
+
+    // Step 3: a stale holder.
+    { step: 2, option: ON, clock: "10:10:00", a: IDLE, b: IDLE, item: waiting(0, 0, "due now"),
+      total: ["total 135", ""], orders: "orders of customer-7 sum to 150" },
+    { a: { status: "holds customer-7, fence 1", lines: [["claim: took it, fence 1", "ok"],
+        ["the attempt's transaction", "h"], ["  BEGIN", ""]] },
+      item: held(1, 1, "10:10:30"), send: "a" },
+    { clock: "10:10:30", a: { status: "paused", lines: [["claim: took it, fence 1", "ok"],
+        ["the attempt's transaction", "h"], ["  BEGIN", ""]] },
+      item: { until: "lease ended 10:10:30", untilClass: "mono not", note: "claimable again" } },
+    { clock: "10:10:31", b: { status: "holds customer-7, fence 2", lines: [["claim: took it, fence 2", "ok"]] },
+      item: held(2, 2, "10:11:01"), send: "b" },
+    { clock: "10:10:35", a: { status: "goes on, unaware", lines: [["claim: took it, fence 1", "ok"],
+        ["the attempt's transaction", "h"], ["  BEGIN", ""], ["  UPDATE total = 150", ""]] },
+      total: ["total 135", "150 written by A, not committed"], send: "a" },
+    { a: { status: "goes on, unaware", lines: [["claim: took it, fence 1", "ok"],
+        ["the attempt's transaction", "h"], ["  BEGIN", ""], ["  UPDATE total = 150", ""],
+        ["  DELETE item, fence 1: refused", "no"]] },
+      item: { note: "no item is held with fence 1" }, send: "a" },
+    { a: { status: "attempt Refused", lines: [["claim: took it, fence 1", "ok"],
+        ["the attempt's transaction", "h"], ["  BEGIN", "undone"], ["  UPDATE total = 150", "undone"],
+        ["  DELETE item, fence 1: refused", "no"], ["  ROLLBACK", "no"]] },
+      item: { note: "" }, total: ["total 135", "A's write rolled back"], send: "a" },
+    { clock: "10:10:40", b: { status: "holds customer-7, fence 2", lines: [["claim: took it, fence 2", "ok"],
+        ["the attempt's transaction", "h"], ["  BEGIN", ""], ["  UPDATE total = 150", ""], ["  DELETE item, fence 2", ""]] },
+      item: { note: "deleted by B, not committed" }, total: ["total 135", "150 written by B, not committed"], send: "b" },
+    { b: { status: "holds nothing", lines: [["claim: took it, fence 2", "ok"],
+        ["the attempt's transaction", "h"], ["  BEGIN", "ok"], ["  UPDATE total = 150", "ok"], ["  DELETE item, fence 2", "ok"],
+        ["  COMMIT", "ok"]] },
+      item: DELETED, total: ["total 150", "committed with B's completion"], send: "b" },
+
+    // Step 4: a handler that throws.
+    { step: 3, option: ON, clock: "10:15:00", a: IDLE, b: IDLE, item: waiting(0, 0, "due now"),
+      total: ["total 150", ""], orders: "orders of customer-7 sum to 160" },
+    { a: { status: "holds customer-7, fence 1", lines: [["claim: took it, fence 1", "ok"]] },
+      item: held(1, 1, "10:15:30"), send: "a" },
+    { a: { status: "holds customer-7, fence 1", lines: [["claim: took it, fence 1", "ok"],
+        ["the attempt's transaction", "h"], ["  BEGIN", ""], ["  UPDATE total = 160", ""]] },
+      total: ["total 150", "160 written by A, not committed"], send: "a" },
+    { a: { status: "holds customer-7, fence 1", lines: [["claim: took it, fence 1", "ok"],
+        ["the attempt's transaction", "h"], ["  BEGIN", ""], ["  UPDATE total = 160", ""], ["  the handler throws", "no"]] } },
+    { a: { status: "holds customer-7, fence 1", lines: [["claim: took it, fence 1", "ok"],
+        ["the attempt's transaction", "h"], ["  BEGIN", "undone"], ["  UPDATE total = 160", "undone"],
+        ["  the handler throws", "no"], ["  ROLLBACK", "no"]] },
+      total: ["total 150", "A's write rolled back"], send: "a" },
+    { a: { status: "holds nothing", lines: [["claim: took it, fence 1", "ok"],
+        ["the attempt's transaction", "h"], ["  BEGIN", "undone"], ["  UPDATE total = 160", "undone"],
+        ["  the handler throws", "no"], ["  ROLLBACK", "no"],
+        ["a transaction of the store's own", "h"], ["  BEGIN", "ok"], ["  UPDATE item: retry, fence 1", "ok"], ["  COMMIT", "ok"]] },
+      item: waiting(1, 1, "due after its backoff"), send: "a" }
+  ];
+
+  // Each frame in full: the plan's changes over the frame before, and its step, which the plan names only on a step's
+  // first frame. A change of the item that names no state changes only what it names.
+  var frames = [];
+  plan.forEach(function (change, index) {
+    var previous = index === 0 ? { item: {} } : frames[index - 1];
+    var frame = {};
+    Object.keys(previous).forEach(function (key) { frame[key] = previous[key]; });
+    frame.send = null;
+    Object.keys(change).forEach(function (key) { frame[key] = change[key]; });
+    if (change.item && !change.item.state) {
+      frame.item = {};
+      Object.keys(previous.item).forEach(function (key) { frame.item[key] = previous.item[key]; });
+      Object.keys(change.item).forEach(function (key) { frame.item[key] = change.item[key]; });
+    }
+    frame.first = change.step !== undefined;
+    frames.push(frame);
+  });
+
+  var $ = function (id) { return document.getElementById(id); };
+  var SVG = "http://www.w3.org/2000/svg";
+  var LINES = 12, TOP = 140, GAP = 25;
+  var COLUMN = { a: 32, b: 696 };
+  var FROM = { a: 272, b: 688 };
+  var TO = { a: 332, b: 628 };
+
+  // The text elements of each worker's lines, made once.
+  ["a", "b"].forEach(function (who) {
+    for (var n = 0; n < LINES; n++) {
+      var line = document.createElementNS(SVG, "text");
+      line.setAttribute("id", who + "-line-" + n);
+      line.setAttribute("y", TOP + n * GAP);
+      $(who + "-lines").appendChild(line);
+    }
+  });
+
+  var CLASS = { "": "mono", ok: "mono okt", no: "mono not", undone: "mono undone", h: "small" };
+
+  function worker(who, w) {
+    $(who + "-status").textContent = w.status;
+    for (var n = 0; n < LINES; n++) {
+      var el = $(who + "-line-" + n);
+      var line = w.lines[n];
+      if (!line) { el.textContent = ""; continue; }
+      var inside = line[0].indexOf("  ") === 0;
+      el.textContent = inside ? line[0].slice(2) : line[0];
+      el.setAttribute("x", COLUMN[who] + (inside ? 14 : 0));
+      el.setAttribute("class", CLASS[line[1]]);
+    }
+  }
+
+  function place(el, xy) { el.style.transform = "translate(" + xy[0] + "px," + xy[1] + "px)"; }
+
+  // The message of the frame's last line travels from its worker to the database when the figure moves forward to
+  // it; otherwise it is shown where it arrived, or hidden.
+  function message(f, forward) {
+    ["a", "b"].forEach(function (who) {
+      var el = $("m" + who);
+      if (f.send !== who) { el.setAttribute("opacity", 0); return; }
+      var lines = f[who].lines;
+      var last = lines[lines.length - 1];
+      var y = TOP + (lines.length - 1) * GAP - 4;
+      el.querySelector("circle").setAttribute("class", last[1] === "ok" ? "ok" : last[1] === "no" ? "no" : "tip");
+      el.style.transition = "none";
+      place(el, forward ? [FROM[who], y] : [TO[who], y]);
+      el.getBoundingClientRect();
+      el.style.transition = "";
+      el.setAttribute("opacity", 1);
+      place(el, [TO[who], y]);
+    });
+  }
+
+  function show(at, forward) {
+    var f = frames[at];
+    $("option").textContent = f.option;
+    $("clock").textContent = "now " + f.clock;
+    worker("a", f.a);
+    worker("b", f.b);
+    $("item-state").textContent = f.item.state[0];
+    $("item-state").setAttribute("class", f.item.state[1]);
+    $("item-fence").textContent = f.item.fence;
+    $("item-until").textContent = f.item.until;
+    $("item-until").setAttribute("class", f.item.untilClass || "mono");
+    $("item-note").textContent = f.item.note;
+    $("item-note").setAttribute("class", f.item.note.indexOf("not committed") > 0 ? "small markt" : "small");
+    $("total").textContent = "customer-7   " + f.total[0];
+    $("total-note").textContent = f.total[1];
+    $("total-note").setAttribute("class", f.total[1].indexOf("not committed") > 0 ? "small markt" : "small");
+    $("orders").textContent = f.orders;
+    message(f, forward);
+  }
+
+  // Plays the figure on its own, one frame every two seconds and a longer pause at the end of each step, and stops at
+  // the last. Back and Next play the frames of the step before or after and stop at its end; Play goes on from there
+  // to the last step. The caption of a step is its item of "All steps as text".
+  var captions = document.querySelectorAll("details ol li");
+  var count = captions.length;
+  var at = 0, timer = null, throughAll = true, FRAME_MS = 2000, STEP_END_MS = 6000;
+
+  function lastOfStep(i) { return i === frames.length - 1 || frames[i + 1].first; }
+  function firstOf(step) {
+    for (var i = 0; i < frames.length; i++) { if (frames[i].first && frames[i].step === step) { return i; } }
+    return 0;
+  }
+
+  // The caption is aria-live, so it is written only when the step changes, not on each frame of a step.
+  var captioned = -1;
+
+  function render(forward) {
+    var step = frames[at].step;
+    show(at, forward);
+    if (step !== captioned) {
+      $("caption").innerHTML = captions[step].innerHTML;
+      captioned = step;
+    }
+    $("count").textContent = "Step " + (step + 1) + " of " + count;
+    $("prev").disabled = step === 0;
+    $("next").disabled = step === count - 1;
+  }
+
+  function stop() { clearTimeout(timer); timer = null; $("play").textContent = "Play"; }
+
+  function tick() {
+    if (at === frames.length - 1 || (lastOfStep(at) && !throughAll)) { stop(); return; }
+    at++;
+    render(true);
+    schedule();
+  }
+
+  function schedule() { timer = setTimeout(tick, lastOfStep(at) ? STEP_END_MS : FRAME_MS); }
+
+  function play() { $("play").textContent = "Pause"; schedule(); }
+
+  function playStep(step) {
+    stop();
+    at = firstOf(step);
+    throughAll = false;
+    render(false);
+    play();
+  }
+
+  $("prev").onclick = function () { playStep(frames[at].step - 1); };
+  $("next").onclick = function () { playStep(frames[at].step + 1); };
+  $("play").onclick = function () {
+    if (timer) { stop(); return; }
+    throughAll = true;
+    if (at === frames.length - 1) { at = 0; render(false); }
+    play();
+  };
+
+  render(false);
+  play();
+})();
+</script>
+</body>
+</html>

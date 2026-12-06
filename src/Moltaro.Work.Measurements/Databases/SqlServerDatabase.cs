@@ -1,5 +1,6 @@
 using System.Data.Common;
 using Microsoft.Data.SqlClient;
+using Moltaro.Work.Measurements.Counting;
 using Moltaro.Work.SqlServer;
 
 namespace Moltaro.Work.Measurements.Databases;
@@ -21,6 +22,12 @@ internal sealed class SqlServerDatabase : MeasuredDatabase
 
     public override string Driver => "Microsoft.Data.SqlClient " + VersionOf(typeof(SqlConnection));
 
+    // SqlClient sends the begin of a transaction as a request of its own, as it sends the commit.
+    public override bool SendsBeginAlone => true;
+
+    // SqlClient marks the next request of a pooled connection to reset it, and sends nothing of its own for the reset.
+    public override bool ResetsWhenOpened => false;
+
     public static async Task<MeasuredDatabase> CreateAsync(string serverConnectionString, CancellationToken cancellationToken)
     {
         string name = NewName;
@@ -41,9 +48,14 @@ internal sealed class SqlServerDatabase : MeasuredDatabase
         return new SqlServerDatabase(dataSource, serverConnectionString, name);
     }
 
-    public override IWorkStore CreateStore()
+    public override IWorkStore CreateStore(DbDataSource dataSource)
     {
-        return new SqlServerWorkStore(DataSource);
+        return new SqlServerWorkStore(dataSource);
+    }
+
+    public override IDisposable CountCommands(Counter commands)
+    {
+        return new SqlClientCommandObserver(commands);
     }
 
     // The first line of @@VERSION, which names the release and its update, and whether the metadata of tempdb is
