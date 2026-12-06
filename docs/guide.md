@@ -353,7 +353,11 @@ the transaction may happen more than once.
 **When to use it:** for short, frequent items whose work is writes to the store's database, for
 which a transaction of the handler's own beside the one in which the worker writes the outcome
 costs more than the work. Finishing an item then costs one statement in the handler's
-transaction, and no second connection or transaction.
+transaction, and no second connection or transaction. [Performance](../README.md#performance)
+gives the connections, round trips, statements and commits per item with the option off and
+on, on each database, and
+[How a handler's writes commit with its item](explanations/handler-transaction.md) shows the
+transaction step by step.
 
 **When not to use it:**
 

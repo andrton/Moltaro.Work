@@ -10,18 +10,20 @@ The documents of Moltaro.Work, in the order to read them:
    second enqueue does and what remains after success.
 4. [How an item is claimed, leased and fenced](explanations/claim-lease-fence.md).
 5. [How a worker wakes without polling](explanations/waking.md).
-6. [How the library is built](explanations/architecture.md): the packages and what each
+6. [How a handler's writes commit with its item](explanations/handler-transaction.md): one
+   transaction for the handler's writes and the outcome of its attempt.
+7. [How the library is built](explanations/architecture.md): the packages and what each
    depends on.
-7. [Storage](storage.md): the provider contract, what the schemas of PostgreSQL, SQL Server
+8. [Storage](storage.md): the provider contract, what the schemas of PostgreSQL, SQL Server
    and MySQL mean, and what each database needs.
-8. [The concept](concept.md): where the library comes from, its shapes and rules, providers,
+9. [The concept](concept.md): where the library comes from, its shapes and rules, providers,
    decisions D1–D17, non-goals and quality bar. It is the authority for what the library
    guarantees.
 
 Each explanation is also a self-contained HTML page, which GitHub Pages serves and which opens
-from disk in a browser; its Markdown form links it. The pages of the shapes, of claims and of
-waking are animated, and that of how the library is built shows its figure. GitHub itself shows
-an HTML file as its source.
+from disk in a browser; its Markdown form links it. The pages of the shapes, of claims, of
+waking and of the handler's transaction are animated, and that of how the library is built
+shows its figure. GitHub itself shows an HTML file as its source.
 
 [`images/`](images) holds the pictures that the documents show.
 

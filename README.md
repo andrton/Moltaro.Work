@@ -411,7 +411,7 @@ A provider brings the core, and the core brings Moltaro.Signals.
   non-goals and quality bar.
 - [Storage](docs/storage.md): the provider contract and what the schemas of PostgreSQL, SQL
   Server and MySQL mean, with what each database needs.
-- Explanations, each in Markdown and as a page that GitHub Pages serves, the first three
+- Explanations, each in Markdown and as a page that GitHub Pages serves, the first four
   animated:
   - The three shapes: [Markdown](docs/explanations/shapes.md),
     [page](https://andrton.github.io/Moltaro.Work/explanations/shapes.html)
@@ -420,6 +420,9 @@ A provider brings the core, and the core brings Moltaro.Signals.
     [page](https://andrton.github.io/Moltaro.Work/explanations/claim-lease-fence.html)
   - How a worker wakes without polling: [Markdown](docs/explanations/waking.md),
     [page](https://andrton.github.io/Moltaro.Work/explanations/waking.html)
+  - How a handler's writes commit with its item:
+    [Markdown](docs/explanations/handler-transaction.md),
+    [page](https://andrton.github.io/Moltaro.Work/explanations/handler-transaction.html)
   - How the library is built: [Markdown](docs/explanations/architecture.md),
     [page](https://andrton.github.io/Moltaro.Work/explanations/architecture.html)
 - [Documentation index](docs/README.md): the documents in the order to read them.
