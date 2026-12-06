@@ -322,9 +322,9 @@ public sealed class WorkWorker
     /// first, as many as it has free lanes: at the time its last look said the next report may be taken, within the
     /// idle bound, and on a lane that frees once a report is due. Reports and items share the lanes, and while both are
     /// due they take turns on each lane once the worker knows of the report, so that neither waits for more than one
-    /// call of the other per lane: it knows of the report of its own give-up, of one its look found and of one due when
-    /// a claim of it was sent, so a report due when it starts or left by another worker takes its turn on the first lane
-    /// that an attempt frees after its next claim or look. A lane that an attempt frees takes due reports first,
+    /// call of the other per lane: it knows of the report of its own give-up, of one its look found and of one that a
+    /// claim of its own found due, so a report due when it starts or left by another worker takes its turn on the first
+    /// lane that an attempt frees after its next claim or look. A lane that an attempt frees takes due reports first,
     /// such as that of a give-up of its own, and after a take that filled its free lanes the next lane that an attempt
     /// frees takes again. A lane that a report frees gives an item the first chance: it claims when the last claim
     /// found more, and otherwise looks first, and it takes only once that claim left a lane free or that look found

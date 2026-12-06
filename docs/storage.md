@@ -213,14 +213,16 @@ costs. A worker sends no statement while it waits; an idle one looks once per id
 - **A due time learned before its scope became held**, in a scoped queue, costs a claim and a look
   at that time, or one hand-on while the worker holds the other item of that scope with no lane free.
 - **A due time that a claim found.** Each claim reads, without a lock, two index entries more: the
-  first waiting item after its now and the first of the queue's pending reports; a scoped claim
-  also reads each later waiting item of a held scope that falls due before the first item of a free
+  first waiting item after its now and the first of the queue's pending reports; a scoped claim also
+  reads each later waiting item of a held scope that falls due before the first item of a free
   scope, with a seek of the scope rows for each. A worker whose claim fills its lanes hands that due
-  time on once, at that time, while no lane is free: a set, no statement. An item that waits behind
-  a due item of its scope that the claim did not take, because a transaction locks that item,
-  another claim takes it or it lies beyond the claim's count, is counted: its time costs one
-  hand-on, and the woken worker a claim and a look that find nothing, besides what that due item
-  costs already. The next claim does not count it again, because it is due then.
+  time on once, at that time, while no lane is free: a set, no statement. When another worker took
+  the item first, that wake costs the woken worker a claim and a look that find nothing, at most
+  once per busy worker that found that time. An item that waits behind a due item of its scope that
+  the claim did not take, because a transaction locks that item, another claim takes it or it lies
+  beyond the claim's count, is counted: its time costs one hand-on, and the woken worker a claim and
+  a look that find nothing, besides what that due item costs already. The next claim does not count
+  it again, because it is due then.
 - **A stop.** A stopping worker claims nothing, so it hands on, once, what its last writes made
   claimable and a due time that it knows, such as that of a delayed item whose wake reached only
   it. A hand-on for nothing costs another worker a claim and a look, once per stop; a worker that
@@ -243,12 +245,16 @@ costs. A worker sends no statement while it waits; an idle one looks once per id
   its own, wakes at that report's lease end unless a later look comes first; once that report was
   completed, the wake costs a take and a look. A take that finds nothing at once after a look that
   said a report was due, because a transaction locks that report, is followed by a look; when that
-  look says the same, the worker waits for its signal or its idle bound, not for that report, also
-  when its claims find a report due, so a report locked by an open transaction costs no statement
-  until the idle bound. Stale reports, which requeues and revivals leave behind while reports keep
-  failing, are deleted by takes, at most the free lanes per take, and a take that finds only stale
-  ones returns nothing: such a backlog drains at about the free lanes per idle bound and delays the
-  live reports behind it.
+  look says the same, the worker waits for its signal or its idle bound, not for that report, so a
+  report locked by an open transaction costs an idle worker no statement until its idle bound.
+  While a transaction keeps a due report locked, each claim says it is due, so a worker whose claims
+  keep filling its lanes sends a take that finds nothing on each lane that an attempt frees, until
+  that transaction ends. A report that a claim said was due and that another worker took first costs
+  one such take. Stale reports, which requeues and revivals leave behind while reports keep failing,
+  are deleted by takes, at most the free lanes per take, and a take that finds only stale ones
+  returns nothing: such a backlog drains at about the free lanes per idle bound in a queue whose
+  workers wait, and with a take on each lane that an attempt frees in one whose claims keep the
+  lanes full, and delays the live reports behind it.
 - **Deletes.** After a full batch and the look that follows it, the next comes at that look's
   expiry, after a claim due at the same time. After a delete that took fewer than its batch, none
   included, the next comes no sooner than an idle bound after the look that followed it: the rows
@@ -560,8 +566,8 @@ and, once it committed, leaves its item out with a warning instead of failing wi
   the right CREATE TEMPORARY TABLES; without it they fail with error 1044.
 - **The claim's now.** Each statement of a command has its own `UTC_TIMESTAMP(6)`, so the claim's
   lock statement writes its now into each candidate it records in the temporary table, and the
-  command's last `SELECT` reads that now from there for the next due time and the due report: an
-  item that falls due between the two statements is claimable by the one or counted by the other.
+  command's last `SELECT` reads that now from there for the next due time and the due report: each
+  item is due at the lock statement's now, and so claimable by it, or counted by the last `SELECT`.
   The command uses no user variable, which MySqlConnector refuses unless the connection string sets
   `AllowUserVariables`. A claim that locked nothing takes its last statement's own now, and a look
   follows it, because it took fewer than its count.

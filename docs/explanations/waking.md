@@ -11,9 +11,9 @@ database, and most also by a case of the conformance suite, which runs on each d
 
 ## The idea
 
-> A worker waits for its queue's signal, or until the earliest time its last look or claim
-> said something becomes claimable, has a report to take or expires, and never longer than its
-> idle bound. While it waits it sends no statement.
+> A worker waits for its queue's signal, or until the earliest time it knows at which
+> something becomes claimable, has a report to take or expires, and never longer than its idle
+> bound. While it waits it sends no statement.
 
 A commit and its `WakeAsync` set the queue's signal, so new work starts at once. A due time
 the worker learned from its last look or claim wakes it at that time. The idle bound, one
@@ -32,7 +32,8 @@ wait for the idle bound.
   lanes, each for a lease, and runs the handler's `HandleDeadAsync` for each on a lane.
 - **Claim.** One statement that takes as many due items as the worker has free lanes, and
   says whether more is claimable, how long until the next waiting item falls due, and whether a
-  report is due.
+  report is due. The worker adds that time to its own now after the answer, so that no hand-on
+  comes before the item falls due.
 - **Wait state.** What the worker remembers between passes: the time of its last look, the
   times that look or a claim found, and a few marks that the steps below name. Each step of
   the worker's loop changes it by one transition of the internal type `WaitState`, which takes
@@ -199,7 +200,8 @@ in `src/Moltaro.Work.TestSupport/Conformance` and run on each database.
 - **A due item starts at its due time.** A worker with a free lane claims it then; a worker
   without one hands it on to a worker that waits, also a due time that only its claim found or
   that only it knows, such as that of its own retry or defer, and a worker that stops hands on a
-  due time that it knows.
+  due time that it knows; one that only a worker that crashed knew waits for another worker's
+  idle bound.
 - **A dead holder costs at most an idle bound after its lease.** A look finds the ended lease
   at once, and the next look comes at the latest an idle bound after the last.
 - **Expired items are deleted in bounded batches,** at their expiry or at most an idle bound

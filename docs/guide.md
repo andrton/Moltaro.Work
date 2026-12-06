@@ -285,8 +285,8 @@ heartbeat renews, and pass its token on; a call cut off at its token is a failur
   both are due, once the worker knows of the report, they take turns on each lane, so neither waits
   for more than one call of the other per lane. A lane that an attempt frees takes due reports
   first, at most as many as there are free lanes; one that a report frees gives an item the first
-  chance. The worker knows of the report of its own give-up, of one its look found and of one due
-  when a claim of it was sent; the [limitations](#limitations) say when a report waits for a lane,
+  chance. The worker knows of the report of its own give-up, of one its look found and of one that
+  a claim of its own found due; the [limitations](#limitations) say when a report waits for a lane,
   and how reports whose calls run to the end of their lease slow the queue.
 - **When none comes:** a coalescing item that its give-up revived, because an enqueue came while it
   was held, is not dead and gets no report; nor does an item that was requeued or revived before
@@ -738,9 +738,12 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **No read API:** an application reads the tables with its own SQL, read only.
   [Reading the tables](storage.md#reading-the-tables).
 - **A lost wake costs up to an idle bound:** without a reachable signal host, or without
-  `WorkTransaction.WakeAsync` after a commit, new items start at the workers' idle bound,
-  unless a process that reaches the host wakes their queues with `WorkClient.WakeAsync`.
-  [Waking a queue without an enqueue](#waking-a-queue-without-an-enqueue).
+  `WorkTransaction.WakeAsync` after a commit, items start at the workers' idle bound,
+  unless a process that reaches the host wakes their queues with `WorkClient.WakeAsync`; a lost
+  hand-on of a busy worker costs the same. A due time that only a worker that crashed knew, such
+  as that of its own retry, waits for another worker's idle bound.
+  [Waking a queue without an enqueue](#waking-a-queue-without-an-enqueue),
+  [How a worker wakes](explanations/waking.md).
 - **No limit to deferring:** an item whose handler keeps deferring waits forever, is never dead
   and writes no log line; the counter `moltaro.work.deferrals` shows it, and a handler that
   needs a bound keeps one in its own data and gives the item up.
@@ -759,10 +762,10 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   [Reporting a dead item](#reporting-a-dead-item).
 - **A report can come late:** it waits for a free lane of a worker of its queue, taking turns with
   due items, and for a worker at all, and a report that fails is taken again once per lease,
-  without a backoff or a limit.
+  without a backoff or a limit. A report is not handed on: one that only a busy worker knows of,
+  such as one due when that worker started or one that another worker left, waits for a lane of
+  that worker, or for another worker's look at its idle bound.
   [Reporting a dead item](#reporting-a-dead-item).
-- **A report that only a busy worker's claim found waits for a lane of that worker,** or for
-  another worker's look at its idle bound. [Reporting a dead item](#reporting-a-dead-item).
 - **A hanging report slows its queue:** a report whose call runs to the end of its lease holds a
   lane for a lease at each turn, so while as many such reports as the worker has lanes keep failing,
   the worker runs about one item per lease per lane.
@@ -772,8 +775,10 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   `HandleDeadAsync`, or has a method that does not implement it, is reported to the default, which
   does nothing. [Reporting a dead item](#reporting-a-dead-item).
 - **A backlog of stale reports drains slowly:** requeues and revivals that come while reports keep
-  failing leave stale reports behind, which the takes delete at about the free lanes per idle bound,
-  and the live reports behind them wait. [What waiting costs](storage.md#what-waiting-costs).
+  failing leave stale reports behind, which the takes delete at about the free lanes per idle bound
+  in a queue whose workers wait, and with a take on each lane that an attempt frees in one whose
+  claims keep the lanes full, and the live reports behind them wait.
+  [What waiting costs](storage.md#what-waiting-costs).
 - **Limits that the schema fixes:** a queue name is at most 100 characters, a key and a scope
   at most 200, and a key or a scope does not end with a space, because SQL Server ignores
   trailing spaces when it compares. [The schema](storage.md#the-schema-version-2).

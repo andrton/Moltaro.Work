@@ -14,13 +14,14 @@ namespace Moltaro.Work;
 /// </param>
 /// <param name="UntilDue">
 /// The time from the database's now of the claim until the earliest waiting item of the queue that was not due at that
-/// now falls due, by the database's clock; <see langword="null"/> when the queue has no such item. Longer than zero. It
-/// never counts an item that was due at that now: one that the claim took, one beyond its count, which
-/// <paramref name="MoreClaimable"/> then says, or one that another transaction locks, whose end wakes a worker; nor
-/// the end of a lease. In a scoped queue it leaves out a waiting item whose scope is held once the claim ended, the
-/// scopes that this claim took included, as <see cref="WorkNextDue.UntilClaimable"/> does. An item that waits behind
-/// an earlier item of its scope is counted, so the time may come before that item can be claimed. It is read without
-/// a lock and waits for no transaction, and another claim or write may change the queue at once.
+/// now falls due, by the database's clock; <see langword="null"/> when the queue has no such item. Longer than zero,
+/// and rounded up: never shorter than that time. It never counts an item that was due at that now: one that the claim
+/// took, one beyond its count, which <paramref name="MoreClaimable"/> then says, or one that another transaction locks,
+/// whose commit wakes a worker, the idle bound covering a rollback; nor the end of a lease. In a scoped queue it leaves
+/// out a waiting item whose scope is held once the claim ended, the scopes that this claim took included, as
+/// <see cref="WorkNextDue.UntilClaimable"/> does. An item that waits behind an earlier item of its scope is counted, so
+/// the time may come before that item can be claimed. It is read without a lock and waits for no transaction, and
+/// another claim or write may change the queue at once.
 /// </param>
 /// <param name="ReportDue">
 /// Whether a pending report of a dead item of the queue was due at the database's now of the claim, a stale one and

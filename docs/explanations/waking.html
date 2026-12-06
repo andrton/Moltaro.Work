@@ -76,7 +76,7 @@
 
   <h2>The idea</h2>
 
-  <blockquote>A worker waits for its queue's signal, or until the earliest time its last look or claim said something becomes claimable, has a report to take or expires, and never longer than its idle bound. While it waits it sends no statement.</blockquote>
+  <blockquote>A worker waits for its queue's signal, or until the earliest time it knows at which something becomes claimable, has a report to take or expires, and never longer than its idle bound. While it waits it sends no statement.</blockquote>
 
   <p>A commit and its <code>WakeAsync</code> set the queue's signal, so new work starts at once. A due time the worker learned from its last look or claim wakes it at that time. The idle bound, one minute by default, covers what neither tells it: a wake lost with a process that died, or a holder that died with its lease. An application may also wake a queue without an enqueue, with <code>WorkClient.WakeAsync</code>, so that work that another process committed without a wake does not wait for the idle bound.</p>
 
@@ -85,7 +85,7 @@
   <ul>
     <li><b>Look.</b> One statement that asks the database how long until the queue next has an item to claim, how long until its next report of a dead item may be taken, and how long until an item expires. The worker adds each to its own now after the look. The idle bound counts from the last look.</li>
     <li><b>Take.</b> One round trip that takes as many due reports of dead items as the worker has free lanes, each for a lease, and runs the handler's <code>HandleDeadAsync</code> for each on a lane.</li>
-    <li><b>Claim.</b> One statement that takes as many due items as the worker has free lanes, and says whether more is claimable, how long until the next waiting item falls due, and whether a report is due.</li>
+    <li><b>Claim.</b> One statement that takes as many due items as the worker has free lanes, and says whether more is claimable, how long until the next waiting item falls due, and whether a report is due. The worker adds that time to its own now after the answer, so that no hand-on comes before the item falls due.</li>
     <li><b>Wait state.</b> What the worker remembers between passes: the time of its last look, the times that look or a claim found, and a few marks that the steps below name. Each step of the worker's loop changes it by one transition of the internal type <code>WaitState</code>, which takes the time as input and is tested without a database.</li>
     <li><b>Deadline.</b> What ends a wait when no signal comes first, with its kind: <i>Claimable</i>, to claim; <i>IdleBound</i>, to look; <i>HandOn</i>, to set the queue's signal for another worker; <i>Expired</i>, to delete a batch of expired items; and <i>Report</i>, to take due reports, only while a lane is free. <code>GetDeadline</code> chooses it.</li>
     <li><b>Lanes.</b> The attempts and reports a worker runs at once. While a lane is free the worker waits for its signal with the deadline; while none is free it waits for an attempt or a report to end, with a timer for the deadline, and leaves the signal to another worker.</li>
@@ -96,7 +96,7 @@
   <p>The steps follow worker 1, with one lane and an idle bound of one minute, and worker 2, a second worker of the same queue. Times are by worker 1's clock.</p>
 
   <figure>
-    <svg viewBox="0 0 900 500" role="img" aria-label="An application, worker 1 with one lane and worker 2, the database with the queue's items, and the wait state of worker 1: its last look, the claimable time and the expiry that look found, the time before which no delete comes, the report time, its three marks, and the deadline of its wait with its kind. A message moves to the database for each statement, and a signal moves from the application or from worker 1 to a worker.">
+    <svg viewBox="0 0 900 500" role="img" aria-label="An application, worker 1 with one lane and worker 2, the database with the queue's items, and the wait state of worker 1: its last look, the claimable time that look or a claim found, the expiry that look found, the time before which no delete comes, the report time, its three marks, and the deadline of its wait with its kind. A message moves to the database for each statement, and a signal moves from the application or from worker 1 to a worker.">
       <defs>
         <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
           <path class="tip" d="M0 0 L10 5 L0 10 z"/>
@@ -202,7 +202,7 @@
   <ul>
     <li><b>No statement while nothing is due.</b> An idle worker looks once per idle bound and sends nothing between; the few bounded exceptions are in <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md#what-waiting-costs">What waiting costs</a>.</li>
     <li><b>New work starts within a wake-up.</b> A commit followed by <code>WakeAsync</code> starts a free lane at once. Without the wake, the item starts at the latest after an idle bound.</li>
-    <li><b>A due item starts at its due time.</b> A worker with a free lane claims it then; a worker without one hands it on to a worker that waits, also a due time that only its claim found or that only it knows, such as that of its own retry or defer, and a worker that stops hands on a due time that it knows.</li>
+    <li><b>A due item starts at its due time.</b> A worker with a free lane claims it then; a worker without one hands it on to a worker that waits, also a due time that only its claim found or that only it knows, such as that of its own retry or defer, and a worker that stops hands on a due time that it knows; one that only a worker that crashed knew waits for another worker's idle bound.</li>
     <li><b>A dead holder costs at most an idle bound after its lease.</b> A look finds the ended lease at once, and the next look comes at the latest an idle bound after the last.</li>
     <li><b>Expired items are deleted in bounded batches,</b> at their expiry or at most an idle bound later, also by a worker whose lanes are busy.</li>
     <li><b>A dead item is reported without polling.</b> A worker takes the report of its own give-up on the lane it freed, and a report that its look found at that time, or at most an idle bound later, once a lane is free; a report that failed is taken again once per lease. Reports and items share the lanes: while both are due they take turns on each lane, so neither waits for more than one call of the other per lane once the worker knows of the report; one that only a busy worker's claim found waits for a lane of that worker, or for another worker's look at its idle bound.</li>
@@ -241,7 +241,7 @@
     { now: "10:02:00", app: "commits three items; wakes once", lane: BUSY + "invoice-11", waits: "waits for its attempt's end",
       sent: ["sent: a claim, which found more,", "then a signal for another worker"], w2: "woken: claimed invoice-12",
       items: ["invoice-11 held by worker 1", "invoice-12 held by worker 2", "invoice-13 waits for a lane"],
-      st: ["10:01:45", "", "", "", "no", "no", "", "no"], dl: ["none", "while the lane is busy"], tr: "none; the worker hands on",
+      st: ["10:01:45", "", "", "", "no", "no", "", "no"], dl: ["none", "while the lane is busy"], tr: "Claimed; the worker hands on",
       appmsg: "commit", sig: "handon", w1msg: "claim" },
     { now: "10:05:00", app: "a transaction keeps invoice-3 locked", lane: FREE, waits: "waits for its signal until 10:06:00",
       sent: ["sent: a look, a claim that took nothing,", "and a look"], w2: "waits for its signal",
