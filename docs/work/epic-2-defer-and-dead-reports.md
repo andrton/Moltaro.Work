@@ -128,7 +128,7 @@ reviewed alone. The architect's review comes before the release, so that a refac
 | --- | --- | --- | --- |
 | S1 | Defer | Full | Done: three review rounds; the breaker's failure is a stated limitation and open question Q12 |
 | S2 | Schema version 2 and its upgrade | Full | Done: three review rounds; on MySQL a late 0.1 apply can leave row 1 beside row 2, which is stated |
-| S3 | The report of dead items | Full | Not started |
+| S3 | The report of dead items | Full | Done: three review rounds. Round 2 found that failing reports could hold every lane, so reports and items now take turns on a lane. A lane that an attempt frees takes due reports first, and one that a report frees claims first, which replaces "before it claims" in the brief below. A report the worker learned of from no look waits up to an idle bound; this is stated and noted with Q12 |
 | S3R | The architect's list after S3, only if an entry is taken | Refactoring | — |
 | S4 | The release of 0.2.0 | Light | Not started |
 
