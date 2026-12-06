@@ -51,8 +51,9 @@ to 4 are with it.
    opens a connection and a transaction of its own: BEGIN, the UPDATE of the total to 120,
    COMMIT. A would then complete the item in a transaction of the store's own: BEGIN, the
    fenced DELETE with fence 1, COMMIT. But A's process dies between the two commits, before
-   that BEGIN: the total is committed and the item is still held. Its lease ends, B claims it with fence 2, and the work
-   runs again: B's handler writes 120 once more, and B's completion deletes the item. Held by
+   that BEGIN: the total is committed and the item is still held. Its lease ends, B claims it
+   with fence 2, and the work runs again: B's handler writes 120 once more, and B's completion
+   deletes the item. Held by
    `An_item_whose_lease_ended_is_claimed_again_as_its_next_attempt_with_a_new_fence`, the case of
    a worker that dies holding an item.
 2. **One transaction, with the option.** An order of `customer-7` changed, and the item waits
@@ -99,8 +100,8 @@ and `ClaimsConformance`, and run in each provider's test project.
   transaction may happen more than once.
 - **What it saves.** Finishing an item costs one statement in the handler's transaction, with no
   second connection and no transaction of the store's own.
-  [README's figures](../README.md#the-handlers-transaction) give the connections, begins, commits, statements and round trips per item with the option off and
-  on, on each database.
+  [README's figures](../README.md#the-handlers-transaction) give the connections, begins,
+  commits, statements and round trips per item with the option off and on, on each database.
 - **While the handler keeps its rule.** It never ends the transaction itself, as
   [the guide](../guide.md#the-handlers-transaction) says, which also says when not to use the
   option: for long items, for effects outside the database, and for writes to another database.
