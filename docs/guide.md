@@ -587,7 +587,7 @@ The result is the `SignalSetResult` of Moltaro.Signals' set:
 - `Applied` with `Groups` 1 or more: the host applied the set, and a worker of the queue
   listens somewhere in the deployment. It counts every group with a member on the queue's key
   and on its ancestors `moltaro.work` and `moltaro`, so a member of the application's own there
-  makes it more than 1;
+  adds to the count, also while no worker listens;
 - `Applied` with `Groups` 0: no worker of the queue listens; a worker that starts later does a
   full pass and finds the work;
 - `Unavailable`: the host did not confirm the set, because the client was not connected, or
