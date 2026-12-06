@@ -231,7 +231,12 @@ public sealed class HandOutWorkStore : IWorkStore
         return Task.FromResult(result);
     }
 
-    public Task<bool> CompleteAsync(WorkClaim claim, CancellationToken cancellationToken)
+    public Task<DbTransaction> BeginTransactionAsync(CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("The handler's transaction is not implemented yet.");
+    }
+
+    public Task<bool> CompleteAsync(DbTransaction? transaction, WorkClaim claim, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _completions);
 
@@ -243,7 +248,12 @@ public sealed class HandOutWorkStore : IWorkStore
         return Task.FromResult(!RefusesWrites);
     }
 
-    public Task<bool> RetryAsync(WorkClaim claim, TimeSpan delay, string reason, CancellationToken cancellationToken)
+    public Task<bool> RetryAsync(
+        DbTransaction? transaction,
+        WorkClaim claim,
+        TimeSpan delay,
+        string reason,
+        CancellationToken cancellationToken)
     {
         AddReason(reason);
 
@@ -251,7 +261,7 @@ public sealed class HandOutWorkStore : IWorkStore
     }
 
     // The item becomes dead, so its report is pending; a give-up whose result is lost has committed that first.
-    public Task<bool> GiveUpAsync(WorkClaim claim, string reason, CancellationToken cancellationToken)
+    public Task<bool> GiveUpAsync(DbTransaction? transaction, WorkClaim claim, string reason, CancellationToken cancellationToken)
     {
         AddReason(reason);
 
@@ -270,7 +280,7 @@ public sealed class HandOutWorkStore : IWorkStore
         return Task.FromResult(true);
     }
 
-    public Task<bool> ReleaseAsync(WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
+    public Task<bool> ReleaseAsync(DbTransaction? transaction, WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
     {
         return Task.FromResult(!RefusesWrites);
     }

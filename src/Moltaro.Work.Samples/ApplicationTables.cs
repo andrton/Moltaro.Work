@@ -35,10 +35,17 @@ internal static class ApplicationTables
 
         // The run record of each export to a partner, which 13 writes: running, done or failed, with the reason of a
         // failed one.
-        await using NpgsqlCommand runs = dataSource.CreateCommand(
+        await using (NpgsqlCommand runs = dataSource.CreateCommand(
             "CREATE TABLE IF NOT EXISTS sample_run (item_id bigint PRIMARY KEY, partner varchar(100) NOT NULL, "
-            + "state varchar(20) NOT NULL, reason text NULL)");
+            + "state varchar(20) NOT NULL, reason text NULL)"))
+        {
+            await runs.ExecuteNonQueryAsync(cancellationToken);
+        }
 
-        await runs.ExecuteNonQueryAsync(cancellationToken);
+        // The total of each customer's orders, which 14 writes.
+        await using NpgsqlCommand totals = dataSource.CreateCommand(
+            "CREATE TABLE IF NOT EXISTS sample_customer_total (customer varchar(100) PRIMARY KEY, total numeric(12, 2) NOT NULL)");
+
+        await totals.ExecuteNonQueryAsync(cancellationToken);
     }
 }

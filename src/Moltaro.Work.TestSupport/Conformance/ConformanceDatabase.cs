@@ -175,7 +175,7 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     {
         WorkEnqueueResult enqueued = await EnqueueCommittedAsync(store, queue, key, null, cancellationToken);
         WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 1, Lease, cancellationToken)).Claims);
-        Assert.True(await store.GiveUpAsync(claim, "The item is gone.", cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, claim, "The item is gone.", cancellationToken));
 
         return enqueued;
     }
@@ -263,11 +263,11 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     {
         return write switch
         {
-            "complete" => store.CompleteAsync(claim, cancellationToken),
-            "retry" => store.RetryAsync(claim, TimeSpan.FromSeconds(10), "The invoice was locked.", cancellationToken),
-            "give-up" => store.GiveUpAsync(claim, "The invoice is gone.", cancellationToken),
-            "defer" => store.ReleaseAsync(claim, TimeSpan.FromSeconds(10), cancellationToken),
-            _ => store.ReleaseAsync(claim, TimeSpan.Zero, cancellationToken),
+            "complete" => store.CompleteAsync(null, claim, cancellationToken),
+            "retry" => store.RetryAsync(null, claim, TimeSpan.FromSeconds(10), "The invoice was locked.", cancellationToken),
+            "give-up" => store.GiveUpAsync(null, claim, "The invoice is gone.", cancellationToken),
+            "defer" => store.ReleaseAsync(null, claim, TimeSpan.FromSeconds(10), cancellationToken),
+            _ => store.ReleaseAsync(null, claim, TimeSpan.Zero, cancellationToken),
         };
     }
 

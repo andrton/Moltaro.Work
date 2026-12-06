@@ -278,7 +278,13 @@ public sealed class SqlServerWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
-    public Task<bool> CompleteAsync(WorkClaim claim, CancellationToken cancellationToken)
+    public Task<DbTransaction> BeginTransactionAsync(CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("The handler's transaction is not implemented yet.");
+    }
+
+    /// <inheritdoc/>
+    public Task<bool> CompleteAsync(DbTransaction? transaction, WorkClaim claim, CancellationToken cancellationToken)
     {
         string sql = claim.Item.Queue.Shape switch
         {
@@ -287,11 +293,16 @@ public sealed class SqlServerWorkStore : IWorkStore
             _ => FinishRunSql,
         };
 
-        return WriteHeldAsync(sql, claim, [], cancellationToken);
+        return WriteHeldAsync(transaction, sql, claim, [], cancellationToken);
     }
 
     /// <inheritdoc/>
-    public Task<bool> RetryAsync(WorkClaim claim, TimeSpan delay, string reason, CancellationToken cancellationToken)
+    public Task<bool> RetryAsync(
+        DbTransaction? transaction,
+        WorkClaim claim,
+        TimeSpan delay,
+        string reason,
+        CancellationToken cancellationToken)
     {
         SqlParameter[] parameters =
         [
@@ -299,11 +310,11 @@ public sealed class SqlServerWorkStore : IWorkStore
             new SqlParameter("@reason", SqlDbType.NVarChar, ReasonLength) { Value = reason },
         ];
 
-        return WriteHeldAsync(RetrySql, claim, parameters, cancellationToken);
+        return WriteHeldAsync(transaction, RetrySql, claim, parameters, cancellationToken);
     }
 
     /// <inheritdoc/>
-    public Task<bool> GiveUpAsync(WorkClaim claim, string reason, CancellationToken cancellationToken)
+    public Task<bool> GiveUpAsync(DbTransaction? transaction, WorkClaim claim, string reason, CancellationToken cancellationToken)
     {
         SqlParameter[] parameters =
         [
@@ -311,13 +322,13 @@ public sealed class SqlServerWorkStore : IWorkStore
             new SqlParameter("@coalescing", SqlDbType.Bit) { Value = claim.Item.Queue.Shape == WorkShapeEnum.Coalescing },
         ];
 
-        return WriteHeldAsync(GiveUpSql, claim, parameters, cancellationToken);
+        return WriteHeldAsync(transaction, GiveUpSql, claim, parameters, cancellationToken);
     }
 
     /// <inheritdoc/>
-    public Task<bool> ReleaseAsync(WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
+    public Task<bool> ReleaseAsync(DbTransaction? transaction, WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
     {
-        return WriteHeldAsync(ReleaseSql, claim, DurationParameters("delay", delay), cancellationToken);
+        return WriteHeldAsync(transaction, ReleaseSql, claim, DurationParameters("delay", delay), cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -1201,13 +1212,27 @@ public sealed class SqlServerWorkStore : IWorkStore
 
     // A fenced write of one batch, as EndingHold or CompleteCoalescingSql makes it, in a transaction of the store's
     // own: true when the batch changed the row of the item held with the claim's fence, false when there is none and
-    // nothing was written.
+    // nothing was written. A given transaction is checked by the call, outside an async body, as EnqueueAsync checks
+    // its own; a write in it is not implemented yet.
     private Task<bool> WriteHeldAsync(
+        DbTransaction? transaction,
         string sql,
         WorkClaim claim,
         SqlParameter[] parameters,
         CancellationToken cancellationToken)
     {
+        if (transaction is not null)
+        {
+            if (transaction is not SqlTransaction || transaction.Connection is not SqlConnection)
+            {
+                throw new ArgumentException(
+                    "The transaction's connection is not one of Microsoft.Data.SqlClient: the SQL Server store writes only on SQL Server.",
+                    nameof(transaction));
+            }
+
+            throw new NotSupportedException("The handler's transaction is not implemented yet.");
+        }
+
         return InOwnTransactionAsync(
             async (connection, transaction) =>
             {

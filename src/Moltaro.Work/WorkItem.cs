@@ -4,8 +4,10 @@ namespace Moltaro.Work;
 /// An item as one claim took it: what a handler gets for its attempt.
 /// </summary>
 /// <remarks>
-/// A provider creates it from a row of its table; an application reads it. It does not change after its constructor,
-/// and every member may be called from any thread at any time.
+/// A provider creates it from a row of its table; an application reads it. In a queue whose
+/// <see cref="WorkQueue.HandleInTransaction"/> is on, the handler gets a copy that carries the attempt's
+/// <see cref="Transaction"/>. It does not change after its constructor, and every member may be called from any thread
+/// at any time.
 /// </remarks>
 public sealed class WorkItem
 {
@@ -21,12 +23,24 @@ public sealed class WorkItem
     /// <see langword="null"/> for a coalescing item.
     /// </param>
     /// <param name="attempt">The number of this attempt; at least 1.</param>
+    /// <param name="transaction">
+    /// The attempt's transaction, which <see cref="Transaction"/> returns; <see langword="null"/> by default. A provider
+    /// passes none, the worker passes the attempt's, and an application may pass one of its own to test its handler.
+    /// Not checked.
+    /// </param>
     /// <remarks>
     /// Nothing else is checked, because a provider creates it from a row that the enqueue checked.
     /// </remarks>
     /// <exception cref="ArgumentNullException"><paramref name="queue"/> is <see langword="null"/>.</exception>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="id"/> or <paramref name="attempt"/> is below 1.</exception>
-    public WorkItem(WorkQueue queue, long id, string? key, string? scope, string? payload, int attempt)
+    public WorkItem(
+        WorkQueue queue,
+        long id,
+        string? key,
+        string? scope,
+        string? payload,
+        int attempt,
+        WorkTransaction? transaction = null)
     {
         ArgumentNullException.ThrowIfNull(queue);
         ArgumentOutOfRangeException.ThrowIfLessThan(id, 1);
@@ -38,6 +52,7 @@ public sealed class WorkItem
         Scope = scope;
         Payload = payload;
         Attempt = attempt;
+        Transaction = transaction;
     }
 
     /// <summary>
@@ -74,4 +89,27 @@ public sealed class WorkItem
     /// zero when the item is revived, requeued, or made waiting again by an enqueue while it was held.
     /// </summary>
     public int Attempt { get; }
+
+    /// <summary>
+    /// The transaction of this attempt, in a queue whose <see cref="WorkQueue.HandleInTransaction"/> is on: open, at
+    /// READ COMMITTED, on a connection of the store's own. <see langword="null"/> in a queue without the option, and in
+    /// an item that no handler got for an attempt, such as that of <see cref="WorkWorker.AttemptEnded"/> or of
+    /// <see cref="IWorkHandler.HandleDeadAsync"/>.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// The handler writes in it through <see cref="WorkTransaction.Connection"/> and
+    /// <see cref="WorkTransaction.DbTransaction"/>, and enqueues through it, last. The worker writes the attempt's
+    /// outcome in it after the handler returned, as its last statement, and commits it: the handler's writes in it
+    /// commit only together with the outcome of its attempt.
+    /// </para>
+    /// <para>
+    /// The handler never ends it: no commit, rollback or dispose, and, on MySQL, no statement that commits implicitly,
+    /// such as DDL or <c>LOCK TABLES</c>. After a database error of its own statements it throws; on PostgreSQL and SQL
+    /// Server it may instead recover through a savepoint of its own, while on MySQL a deadlock has already rolled the
+    /// transaction back. It does not change its isolation, use it once its task has completed, or call
+    /// <see cref="WorkTransaction.WakeAsync"/>: the worker wakes the queues enqueued into after its commit.
+    /// </para>
+    /// </remarks>
+    public WorkTransaction? Transaction { get; }
 }

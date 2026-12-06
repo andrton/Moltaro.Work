@@ -246,7 +246,7 @@ public abstract class DeadReportsConformance
 
         foreach (WorkClaim claim in await ConformanceDatabase.ClaimBatchAsync(store, queue, batch, cancellationToken))
         {
-            Assert.True(await store.GiveUpAsync(claim, "The invoice is gone.", cancellationToken));
+            Assert.True(await store.GiveUpAsync(null, claim, "The invoice is gone.", cancellationToken));
         }
 
         List<WorkDeadReport>[] takers = await Task.WhenAll(
@@ -269,7 +269,7 @@ public abstract class DeadReportsConformance
         WorkEnqueueResult marked = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
         Assert.Equal(WorkEnqueueStatusEnum.Coalesced, marked.Status);
 
-        Assert.True(await store.GiveUpAsync(given, "The invoice is gone.", cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, given, "The invoice is gone.", cancellationToken));
 
         Assert.Null((await store.GetNextDueAsync(queue, cancellationToken)).UntilReport);
         Assert.Empty(await TakeAsync(store, queue, cancellationToken));
@@ -287,7 +287,7 @@ public abstract class DeadReportsConformance
         IWorkStore store = _database.CreateStore();
         await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
         WorkClaim first = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
-        Assert.True(await store.GiveUpAsync(first, "The invoice is gone.", cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, first, "The invoice is gone.", cancellationToken));
         WorkDeadReport firstReport = Assert.Single(await TakeAsync(store, queue, cancellationToken));
         Assert.Equal(first.Fence, firstReport.Fence);
 
@@ -300,7 +300,7 @@ public abstract class DeadReportsConformance
 
         WorkClaim second = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.Equal(first.Item.Id, second.Item.Id);
-        Assert.True(await store.GiveUpAsync(second, "The invoice is gone again.", cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, second, "The invoice is gone again.", cancellationToken));
 
         Assert.False(await store.CompleteReportAsync(firstReport, cancellationToken));
         Assert.Equal(1, await CountReportsAsync(first.Item.Id, cancellationToken));
@@ -325,7 +325,7 @@ public abstract class DeadReportsConformance
         IWorkStore store = _database.CreateStore();
         await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
         WorkClaim first = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
-        Assert.True(await store.GiveUpAsync(first, "The invoice is gone.", cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, first, "The invoice is gone.", cancellationToken));
         Assert.Equal(WorkRequeueStatusEnum.Requeued, await store.RequeueAsync(queue, first.Item.Id, cancellationToken));
         WorkClaim second = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Task<bool> givenUp;
@@ -335,7 +335,7 @@ public abstract class DeadReportsConformance
             await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
             await ExecuteOnReportAsync(transaction, "UPDATE moltaro_work_report SET fence = fence WHERE item_id = @item_id", first.Item.Id, cancellationToken);
 
-            givenUp = store.GiveUpAsync(second, "The invoice is gone again.", cancellationToken);
+            givenUp = store.GiveUpAsync(null, second, "The invoice is gone again.", cancellationToken);
             await _database.WaitUntilBlockedAsync(connection, cancellationToken);
             Assert.False(givenUp.IsCompleted);
 
@@ -496,7 +496,7 @@ public abstract class DeadReportsConformance
         double giveUp = await ConformanceDatabase.CountPerItemAsync(
             statements,
             claims,
-            claim => store.GiveUpAsync(claim, "The invoice is gone.", cancellationToken));
+            claim => store.GiveUpAsync(null, claim, "The invoice is gone.", cancellationToken));
 
         int beforeTake = statements.Value;
         IReadOnlyList<WorkDeadReport> taken = await store.TakeReportsAsync(queue, batch / 2, ConformanceDatabase.Lease, cancellationToken);
@@ -589,7 +589,7 @@ public abstract class DeadReportsConformance
         await _database.EnqueueCommittedAsync(store, queue, "invoice-2", "customer-7", cancellationToken);
         WorkClaim first = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.Equal("invoice-1", first.Item.Key);
-        Assert.True(await store.GiveUpAsync(first, "The invoice is gone.", cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, first, "The invoice is gone.", cancellationToken));
 
         WorkDeadReport report = Assert.Single(await TakeAsync(store, queue, cancellationToken));
 

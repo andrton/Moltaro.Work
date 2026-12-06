@@ -69,22 +69,32 @@ internal sealed class RecordingWorkStore : IWorkStore
         throw NotExpected();
     }
 
-    public Task<bool> CompleteAsync(WorkClaim claim, CancellationToken cancellationToken)
+    public Task<DbTransaction> BeginTransactionAsync(CancellationToken cancellationToken)
     {
         throw NotExpected();
     }
 
-    public Task<bool> RetryAsync(WorkClaim claim, TimeSpan delay, string reason, CancellationToken cancellationToken)
+    public Task<bool> CompleteAsync(DbTransaction? transaction, WorkClaim claim, CancellationToken cancellationToken)
     {
         throw NotExpected();
     }
 
-    public Task<bool> GiveUpAsync(WorkClaim claim, string reason, CancellationToken cancellationToken)
+    public Task<bool> RetryAsync(
+        DbTransaction? transaction,
+        WorkClaim claim,
+        TimeSpan delay,
+        string reason,
+        CancellationToken cancellationToken)
     {
         throw NotExpected();
     }
 
-    public Task<bool> ReleaseAsync(WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
+    public Task<bool> GiveUpAsync(DbTransaction? transaction, WorkClaim claim, string reason, CancellationToken cancellationToken)
+    {
+        throw NotExpected();
+    }
+
+    public Task<bool> ReleaseAsync(DbTransaction? transaction, WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
     {
         throw NotExpected();
     }

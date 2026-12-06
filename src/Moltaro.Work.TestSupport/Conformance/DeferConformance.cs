@@ -38,7 +38,7 @@ public abstract class DeferConformance
         await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
         WorkClaim claim = await ClaimOneAsync(store, queue, cancellationToken);
 
-        Assert.True(await store.ReleaseAsync(claim, LongDelay, cancellationToken));
+        Assert.True(await store.ReleaseAsync(null, claim, LongDelay, cancellationToken));
         Assert.False(await ConformanceDatabase.ClaimsAnyAsync(store, queue, cancellationToken));
 
         await _database.AssertEndsAtItsWholeDurationAsync(
@@ -59,7 +59,7 @@ public abstract class DeferConformance
         await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
         WorkClaim claim = await ClaimOneAsync(store, queue, cancellationToken);
 
-        Assert.True(await store.ReleaseAsync(claim, delay, cancellationToken));
+        Assert.True(await store.ReleaseAsync(null, claim, delay, cancellationToken));
 
         await _database.AssertEndsAtItsWholeDurationAsync(
             queue,
@@ -79,19 +79,19 @@ public abstract class DeferConformance
         await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
         WorkClaim first = await ClaimOneAsync(store, queue, cancellationToken);
 
-        Assert.True(await store.ReleaseAsync(first, Delay, cancellationToken));
+        Assert.True(await store.ReleaseAsync(null, first, Delay, cancellationToken));
         await _database.MoveClockAsync(queue, Delay, cancellationToken);
         WorkClaim afterFirst = await ClaimOneAsync(store, queue, cancellationToken);
 
         Assert.Equal(first.Item.Id, afterFirst.Item.Id);
         Assert.Equal(1, afterFirst.Item.Attempt);
 
-        Assert.True(await store.RetryAsync(afterFirst, Delay, "The invoice was locked.", cancellationToken));
+        Assert.True(await store.RetryAsync(null, afterFirst, Delay, "The invoice was locked.", cancellationToken));
         await _database.MoveClockAsync(queue, Delay, cancellationToken);
         WorkClaim second = await ClaimOneAsync(store, queue, cancellationToken);
         Assert.Equal(2, second.Item.Attempt);
 
-        Assert.True(await store.ReleaseAsync(second, Delay, cancellationToken));
+        Assert.True(await store.ReleaseAsync(null, second, Delay, cancellationToken));
         await _database.MoveClockAsync(queue, Delay, cancellationToken);
         WorkClaim afterSecond = await ClaimOneAsync(store, queue, cancellationToken);
 
@@ -140,7 +140,7 @@ public abstract class DeferConformance
         WorkClaim first = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.Equal("invoice-1", first.Item.Key);
 
-        Assert.True(await store.ReleaseAsync(first, LongDelay, cancellationToken));
+        Assert.True(await store.ReleaseAsync(null, first, LongDelay, cancellationToken));
 
         WorkClaim next = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.Equal("invoice-2", next.Item.Key);
@@ -157,7 +157,7 @@ public abstract class DeferConformance
         IWorkStore store = _database.CreateStore();
         await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
         WorkClaim first = await ClaimOneAsync(store, queue, cancellationToken);
-        Assert.True(await store.ReleaseAsync(first, LongDelay, cancellationToken));
+        Assert.True(await store.ReleaseAsync(null, first, LongDelay, cancellationToken));
 
         WorkEnqueueResult atOnce = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
 
@@ -166,7 +166,7 @@ public abstract class DeferConformance
         Assert.Equal(first.Item.Id, second.Item.Id);
         Assert.Equal(1, second.Item.Attempt);
 
-        Assert.True(await store.ReleaseAsync(second, LongDelay, cancellationToken));
+        Assert.True(await store.ReleaseAsync(null, second, LongDelay, cancellationToken));
         WorkEnqueueResult later = await _database.EnqueueCommittedAsync(
             store,
             queue,
@@ -193,10 +193,10 @@ public abstract class DeferConformance
         IWorkStore store = _database.CreateStore();
         await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
         WorkClaim first = await ClaimOneAsync(store, queue, cancellationToken);
-        Assert.True(await store.RetryAsync(first, Delay, "The invoice was locked.", cancellationToken));
+        Assert.True(await store.RetryAsync(null, first, Delay, "The invoice was locked.", cancellationToken));
         await _database.MoveClockAsync(queue, Delay, cancellationToken);
         WorkClaim second = await ClaimOneAsync(store, queue, cancellationToken);
-        Assert.True(await store.ReleaseAsync(second, LongDelay, cancellationToken));
+        Assert.True(await store.ReleaseAsync(null, second, LongDelay, cancellationToken));
 
         WorkEnqueueResult enqueued = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
 
@@ -223,19 +223,19 @@ public abstract class DeferConformance
         WorkEnqueueResult marked = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
         Assert.Equal(WorkEnqueueStatusEnum.Coalesced, marked.Status);
 
-        Assert.True(await store.ReleaseAsync(first, Delay, cancellationToken));
+        Assert.True(await store.ReleaseAsync(null, first, Delay, cancellationToken));
         Assert.False(await ConformanceDatabase.ClaimsAnyAsync(store, queue, cancellationToken));
 
         await _database.MoveClockAsync(queue, Delay, cancellationToken);
         WorkClaim deferredRun = await ClaimOneAsync(store, queue, cancellationToken);
         Assert.Equal(first.Item.Id, deferredRun.Item.Id);
         Assert.Equal(1, deferredRun.Item.Attempt);
-        Assert.True(await store.CompleteAsync(deferredRun, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, deferredRun, cancellationToken));
 
         WorkClaim again = await ClaimOneAsync(store, queue, cancellationToken);
         Assert.Equal(first.Item.Id, again.Item.Id);
         Assert.Equal(1, again.Item.Attempt);
-        Assert.True(await store.CompleteAsync(again, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, again, cancellationToken));
 
         WorkEnqueueResult next = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
         Assert.Equal(WorkEnqueueStatusEnum.Added, next.Status);
@@ -254,11 +254,11 @@ public abstract class DeferConformance
         IWorkStore store = _database.CreateStore();
         await _database.EnqueueCommittedAsync(store, queue, "mail-7", null, cancellationToken);
         WorkClaim first = await ClaimOneAsync(store, queue, cancellationToken);
-        Assert.True(await store.RetryAsync(first, Delay, "The mail server was busy.", cancellationToken));
+        Assert.True(await store.RetryAsync(null, first, Delay, "The mail server was busy.", cancellationToken));
         await _database.MoveClockAsync(queue, Delay, cancellationToken);
         WorkClaim second = await ClaimOneAsync(store, queue, cancellationToken);
 
-        Assert.True(await store.ReleaseAsync(second, LongDelay, cancellationToken));
+        Assert.True(await store.ReleaseAsync(null, second, LongDelay, cancellationToken));
 
         WorkEnqueueResult enqueued = await _database.EnqueueCommittedAsync(store, queue, "mail-7", null, cancellationToken);
         Assert.Equal(WorkEnqueueStatusEnum.KeyActive, enqueued.Status);

@@ -89,6 +89,7 @@ public sealed class WorkQueue
         FinishedRetention = finishedRetention;
         DeadRetention = deadRetention;
         Scoped = options.Scoped;
+        HandleInTransaction = options.HandleInTransaction;
     }
 
     /// <summary>
@@ -137,4 +138,10 @@ public sealed class WorkQueue
     /// held.
     /// </summary>
     public bool Scoped { get; }
+
+    /// <summary>
+    /// Whether the worker runs the handler in a transaction of each attempt and writes the attempt's outcome in it, as
+    /// <see cref="WorkQueueOptions.HandleInTransaction"/> says.
+    /// </summary>
+    public bool HandleInTransaction { get; }
 }

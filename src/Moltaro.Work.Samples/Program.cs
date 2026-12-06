@@ -5,6 +5,7 @@ using Moltaro.Work.Samples.Deployment;
 using Moltaro.Work.Samples.EfCore;
 using Moltaro.Work.Samples.Enqueue;
 using Moltaro.Work.Samples.GenericHost;
+using Moltaro.Work.Samples.HandlerTransaction;
 using Moltaro.Work.Samples.LogsAndRuns;
 using Moltaro.Work.Samples.Metrics;
 using Moltaro.Work.Samples.Recurring;
@@ -80,3 +81,7 @@ await DeferringWork.RunAsync(connectionString, CancellationToken.None);
 Console.WriteLine();
 Console.WriteLine("== 13 Reporting dead items");
 await ReportingDeadItems.RunAsync(connectionString, CancellationToken.None);
+
+Console.WriteLine();
+Console.WriteLine("== 14 The handler's transaction");
+await WorkInOneTransaction.RunAsync(connectionString, CancellationToken.None);

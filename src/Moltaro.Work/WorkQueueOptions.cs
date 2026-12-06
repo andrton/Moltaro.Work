@@ -54,4 +54,15 @@ public sealed class WorkQueueOptions
     /// <see langword="false"/> by default.
     /// </summary>
     public bool Scoped { get; set; }
+
+    /// <summary>
+    /// Whether the worker runs the handler in a transaction that it opens on the store's database for each attempt, and
+    /// writes the attempt's outcome in it as its last statement before it commits: the handler's writes and the outcome
+    /// commit together or not at all, and a holder whose lease was reclaimed has its write refused and the transaction
+    /// rolled back. For short items whose work is writes to the store's database. <see langword="false"/> by default.
+    /// </summary>
+    /// <remarks>
+    /// The handler gets the transaction as <see cref="WorkItem.Transaction"/>, whose remarks say what it may do with it.
+    /// </remarks>
+    public bool HandleInTransaction { get; set; }
 }

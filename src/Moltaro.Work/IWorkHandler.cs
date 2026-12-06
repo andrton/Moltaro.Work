@@ -8,7 +8,9 @@ namespace Moltaro.Work;
 /// <para>
 /// A handler may run more than once for an item, for example when the lease of its attempt was lost after its effect.
 /// It is written to be idempotent: running it again for the same item does no harm. The library never lets two
-/// holders complete the same item, but it does not make the handler's effects exactly-once.
+/// holders complete the same item, but it does not make the handler's effects exactly-once. In a queue whose
+/// <see cref="WorkQueue.HandleInTransaction"/> is on, its writes in <see cref="WorkItem.Transaction"/> commit only
+/// together with the outcome of its attempt; its other effects, such as a mail it sends, may happen more than once.
 /// </para>
 /// <para>
 /// The handler reports the outcome of its attempt as a <see cref="WorkHandlerResult"/>:
@@ -21,6 +23,14 @@ namespace Moltaro.Work;
 /// its exception. Every reason is written with U+0000 and each unpaired surrogate replaced with U+FFFD, so that every
 /// provider stores it, and cut to at most 4000 characters, never inside a surrogate pair. The worker writes the item's
 /// outcome after the handler returned; the handler itself writes nothing of the item.
+/// </para>
+/// <para>
+/// Without <see cref="WorkQueue.HandleInTransaction"/> the outcome is written in a transaction of the store's own, and
+/// the handler's writes are its own business. With it, the handler writes in the attempt's transaction,
+/// <see cref="WorkItem.Transaction"/>, and the worker writes the outcome of a result as that transaction's last
+/// statement and commits it, so that the handler's writes and the outcome commit together or not at all. A failure,
+/// and a write of the outcome that fails, roll the transaction back first, and the failure is written in a transaction
+/// of the store's own.
 /// </para>
 /// <para>
 /// The worker may run several handlers at once, one per lane, so one handler object may be called from several

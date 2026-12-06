@@ -297,7 +297,7 @@ internal sealed class ProviderMeasurement
 
             foreach (WorkClaim held in claimed.Claims)
             {
-                await store.CompleteAsync(held, cancellationToken);
+                await store.CompleteAsync(null, held, cancellationToken);
             }
         }
 

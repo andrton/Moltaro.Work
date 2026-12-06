@@ -277,18 +277,29 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
-    public Task<bool> CompleteAsync(WorkClaim claim, CancellationToken cancellationToken)
+    public Task<DbTransaction> BeginTransactionAsync(CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("The handler's transaction is not implemented yet.");
+    }
+
+    /// <inheritdoc/>
+    public Task<bool> CompleteAsync(DbTransaction? transaction, WorkClaim claim, CancellationToken cancellationToken)
     {
         return claim.Item.Queue.Shape switch
         {
-            WorkShapeEnum.Coalescing => WriteHeldAsync(CompleteCoalescingSql, claim, [], cancellationToken),
-            WorkShapeEnum.Log => WriteHeldAsync(DeleteLogSql, claim, [], cancellationToken),
-            _ => WriteHeldAsync(FinishRunSql, claim, [], cancellationToken),
+            WorkShapeEnum.Coalescing => WriteHeldAsync(transaction, CompleteCoalescingSql, claim, [], cancellationToken),
+            WorkShapeEnum.Log => WriteHeldAsync(transaction, DeleteLogSql, claim, [], cancellationToken),
+            _ => WriteHeldAsync(transaction, FinishRunSql, claim, [], cancellationToken),
         };
     }
 
     /// <inheritdoc/>
-    public Task<bool> RetryAsync(WorkClaim claim, TimeSpan delay, string reason, CancellationToken cancellationToken)
+    public Task<bool> RetryAsync(
+        DbTransaction? transaction,
+        WorkClaim claim,
+        TimeSpan delay,
+        string reason,
+        CancellationToken cancellationToken)
     {
         NpgsqlParameter[] parameters =
         [
@@ -296,11 +307,11 @@ public sealed class PostgreSqlWorkStore : IWorkStore
             new NpgsqlParameter<string>("reason", reason),
         ];
 
-        return WriteHeldAsync(RetrySql, claim, parameters, cancellationToken);
+        return WriteHeldAsync(transaction, RetrySql, claim, parameters, cancellationToken);
     }
 
     /// <inheritdoc/>
-    public Task<bool> GiveUpAsync(WorkClaim claim, string reason, CancellationToken cancellationToken)
+    public Task<bool> GiveUpAsync(DbTransaction? transaction, WorkClaim claim, string reason, CancellationToken cancellationToken)
     {
         NpgsqlParameter[] parameters =
         [
@@ -308,15 +319,15 @@ public sealed class PostgreSqlWorkStore : IWorkStore
             new NpgsqlParameter<bool>("coalescing", claim.Item.Queue.Shape == WorkShapeEnum.Coalescing),
         ];
 
-        return WriteHeldAsync(GiveUpSql, claim, parameters, cancellationToken);
+        return WriteHeldAsync(transaction, GiveUpSql, claim, parameters, cancellationToken);
     }
 
     /// <inheritdoc/>
-    public Task<bool> ReleaseAsync(WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
+    public Task<bool> ReleaseAsync(DbTransaction? transaction, WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
     {
         NpgsqlParameter[] parameters = [new NpgsqlParameter<long>("delay", ToMicroseconds(delay))];
 
-        return WriteHeldAsync(ReleaseSql, claim, parameters, cancellationToken);
+        return WriteHeldAsync(transaction, ReleaseSql, claim, parameters, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -1094,13 +1105,27 @@ public sealed class PostgreSqlWorkStore : IWorkStore
 
     // A fenced write of one statement, as EndingHold or CompleteCoalescingSql makes it, in a transaction of the store's
     // own: true when the statement changed the row of the item held with the claim's fence, false when there is none and
-    // nothing was written.
+    // nothing was written. A given transaction is checked by the call, outside an async body, as EnqueueAsync checks
+    // its own; a write in it is not implemented yet.
     private Task<bool> WriteHeldAsync(
+        DbTransaction? transaction,
         string sql,
         WorkClaim claim,
         NpgsqlParameter[] parameters,
         CancellationToken cancellationToken)
     {
+        if (transaction is not null)
+        {
+            if (transaction is not NpgsqlTransaction || transaction.Connection is not NpgsqlConnection)
+            {
+                throw new ArgumentException(
+                    "The transaction's connection is not one of Npgsql: the PostgreSQL store writes only on PostgreSQL.",
+                    nameof(transaction));
+            }
+
+            throw new NotSupportedException("The handler's transaction is not implemented yet.");
+        }
+
         return InOwnTransactionAsync(
             async (connection, transaction) =>
             {

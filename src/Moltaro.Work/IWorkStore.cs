@@ -18,8 +18,10 @@ namespace Moltaro.Work;
 /// Every method may be called concurrently. The core calls it only with arguments it has checked, so an
 /// implementation checks only what the core cannot, such as the type of the transaction's connection
 /// (<see cref="ArgumentException"/>). <see cref="EnqueueAsync"/> runs on the connection of the caller's transaction,
-/// inside it; <see cref="ApplySchemaAsync"/> applies the schema as its provider states; every other method runs on a
-/// connection and in a transaction of its own, at the isolation the provider names.
+/// inside it; a fenced write that ends a hold runs in the transaction it is given, as a paragraph below says, or in one
+/// of its own; <see cref="BeginTransactionAsync"/> begins a transaction that the caller owns;
+/// <see cref="ApplySchemaAsync"/> applies the schema as its provider states; every other method runs on a connection
+/// and in a transaction of its own, at the isolation the provider names.
 /// </para>
 /// <para>
 /// A token that is already cancelled when a method is called gives a cancelled task, and nothing is written. A
@@ -34,6 +36,15 @@ namespace Moltaro.Work;
 /// neither list; every other fenced write waits for such a transaction and decides by the item as it left it, so a
 /// claim with the current fence is never refused for a lock. A write that ends a hold also ends the hold of the item's
 /// scope.
+/// </para>
+/// <para>
+/// A write that ends a hold, <see cref="CompleteAsync"/>, <see cref="RetryAsync"/>, <see cref="GiveUpAsync"/> or
+/// <see cref="ReleaseAsync"/>, takes a transaction first: one that <see cref="BeginTransactionAsync"/> of the same store
+/// began, in which the write runs as its one command and which it leaves uncommitted; or <see langword="null"/> for a
+/// transaction of the store's own, which it commits. In a given transaction it fails, sending at most its one command
+/// and changing no row, when the session is no longer in a transaction. Nothing else differs: the fence, the wait for a
+/// transaction that locks the item's row, the effect on the item, one command, and the database's now of the
+/// statement, not of the transaction's start.
 /// </para>
 /// <para>
 /// A failure of the database is reported by the task, as the driver's <see cref="DbException"/>.
@@ -193,8 +204,26 @@ public interface IWorkStore
     Task<WorkHeartbeatResult> HeartbeatAsync(IReadOnlyList<WorkClaim> claims, TimeSpan lease, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Opens a connection of the store's own and begins a transaction on it at READ COMMITTED, for an attempt of a queue
+    /// whose <see cref="WorkQueue.HandleInTransaction"/> is on.
+    /// </summary>
+    /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
+    /// <returns>The transaction, open on its open connection.</returns>
+    /// <remarks>
+    /// The caller owns both: it commits the transaction or disposes it uncommitted, which rolls it back, and then
+    /// disposes the connection. It sends nothing but the driver's begin. A fenced write that ends a hold runs in it when
+    /// it is given it, as the remarks of <see cref="IWorkStore"/> say.
+    /// </remarks>
+    Task<DbTransaction> BeginTransactionAsync(CancellationToken cancellationToken);
+
+    /// <summary>
     /// Completes a claimed item after its handler succeeded.
     /// </summary>
+    /// <param name="transaction">
+    /// A transaction that <see cref="BeginTransactionAsync"/> of this store began, which the write leaves uncommitted; or
+    /// <see langword="null"/> for a transaction of the store's own, which it commits; as the remarks of
+    /// <see cref="IWorkStore"/> say.
+    /// </param>
     /// <param name="claim">The claim of the item.</param>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
     /// <returns>
@@ -213,11 +242,19 @@ public interface IWorkStore
     /// is never refused for such a lock.
     /// </para>
     /// </remarks>
-    Task<bool> CompleteAsync(WorkClaim claim, CancellationToken cancellationToken);
+    /// <exception cref="ArgumentException">
+    /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database.
+    /// </exception>
+    Task<bool> CompleteAsync(DbTransaction? transaction, WorkClaim claim, CancellationToken cancellationToken);
 
     /// <summary>
     /// Makes a claimed item waiting again after a delay, for a failed attempt or a requested retry.
     /// </summary>
+    /// <param name="transaction">
+    /// A transaction that <see cref="BeginTransactionAsync"/> of this store began, which the write leaves uncommitted; or
+    /// <see langword="null"/> for a transaction of the store's own, which it commits; as the remarks of
+    /// <see cref="IWorkStore"/> say.
+    /// </param>
     /// <param name="claim">The claim of the item.</param>
     /// <param name="delay">The delay, counted from the database's now.</param>
     /// <param name="reason">The reason kept with the item; at most 4000 characters.</param>
@@ -230,11 +267,24 @@ public interface IWorkStore
     /// The item is due at the database's now plus <paramref name="delay"/> and keeps its attempts. A mark to run again
     /// stays for the next attempt.
     /// </remarks>
-    Task<bool> RetryAsync(WorkClaim claim, TimeSpan delay, string reason, CancellationToken cancellationToken);
+    /// <exception cref="ArgumentException">
+    /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database.
+    /// </exception>
+    Task<bool> RetryAsync(
+        DbTransaction? transaction,
+        WorkClaim claim,
+        TimeSpan delay,
+        string reason,
+        CancellationToken cancellationToken);
 
     /// <summary>
     /// Gives up a claimed item: it is dead, with its reason.
     /// </summary>
+    /// <param name="transaction">
+    /// A transaction that <see cref="BeginTransactionAsync"/> of this store began, which the write leaves uncommitted; or
+    /// <see langword="null"/> for a transaction of the store's own, which it commits; as the remarks of
+    /// <see cref="IWorkStore"/> say.
+    /// </param>
     /// <param name="claim">The claim of the item.</param>
     /// <param name="reason">The reason kept with the item; at most 4000 characters.</param>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
@@ -255,12 +305,20 @@ public interface IWorkStore
     /// coalescing item gets none. It is one statement, with its report or without one.
     /// </para>
     /// </remarks>
-    Task<bool> GiveUpAsync(WorkClaim claim, string reason, CancellationToken cancellationToken);
+    /// <exception cref="ArgumentException">
+    /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database.
+    /// </exception>
+    Task<bool> GiveUpAsync(DbTransaction? transaction, WorkClaim claim, string reason, CancellationToken cancellationToken);
 
     /// <summary>
     /// Releases a claimed item: it is waiting again, due <paramref name="delay"/> after the database's now, with the
     /// attempts it had before the claim.
     /// </summary>
+    /// <param name="transaction">
+    /// A transaction that <see cref="BeginTransactionAsync"/> of this store began, which the write leaves uncommitted; or
+    /// <see langword="null"/> for a transaction of the store's own, which it commits; as the remarks of
+    /// <see cref="IWorkStore"/> say.
+    /// </param>
     /// <param name="claim">The claim of the item.</param>
     /// <param name="delay">
     /// How long after the database's now the item is due again. The worker passes zero when its stop ended the
@@ -275,7 +333,10 @@ public interface IWorkStore
     /// The attempt of the claim is given back, because the stop or the handler's defer, not a failure of the item,
     /// ended it. A mark to run again and the reason stay, and the lease and the hold of the item's scope end.
     /// </remarks>
-    Task<bool> ReleaseAsync(WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken);
+    /// <exception cref="ArgumentException">
+    /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database.
+    /// </exception>
+    Task<bool> ReleaseAsync(DbTransaction? transaction, WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken);
 
     /// <summary>
     /// Puts a dead item back: it is waiting at the database's now, with its attempts at zero.

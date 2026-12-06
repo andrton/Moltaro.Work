@@ -45,7 +45,7 @@ public abstract class ScopesConformance
         WorkClaim first = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.Empty((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
-        Assert.True(await store.CompleteAsync(first, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, first, cancellationToken));
         WorkClaim second = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
         Assert.NotEqual(first.Item.Id, second.Item.Id);
@@ -135,7 +135,7 @@ public abstract class ScopesConformance
                 foreach (WorkClaim claim in batch)
                 {
                     held.TryRemove(claim.Item.Scope!, out _);
-                    Assert.True(await claimer.CompleteAsync(claim, cancellationToken));
+                    Assert.True(await claimer.CompleteAsync(null, claim, cancellationToken));
                     completedIds.Enqueue(claim.Item.Id);
                 }
             }
@@ -282,7 +282,7 @@ public abstract class ScopesConformance
         WorkClaim first = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.Equal("invoice-1", first.Item.Key);
 
-        Assert.True(await store.RetryAsync(first, TimeSpan.FromSeconds(10), "The import was locked.", cancellationToken));
+        Assert.True(await store.RetryAsync(null, first, TimeSpan.FromSeconds(10), "The import was locked.", cancellationToken));
         WorkClaim next = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.Equal("invoice-2", next.Item.Key);
 
@@ -290,7 +290,7 @@ public abstract class ScopesConformance
         await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(10), cancellationToken);
         Assert.Empty((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
 
-        Assert.True(await store.CompleteAsync(next, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, next, cancellationToken));
         WorkClaim retried = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.Equal(first.Item.Id, retried.Item.Id);
         Assert.Equal(2, retried.Item.Attempt);
@@ -455,7 +455,7 @@ public abstract class ScopesConformance
         WorkEnqueueResult marked = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", "customer-7", cancellationToken);
         Assert.Equal(WorkEnqueueStatusEnum.Coalesced, marked.Status);
 
-        Assert.True(await store.CompleteAsync(first, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, first, cancellationToken));
 
         Assert.Empty(await ReadScopeRowsAsync(queue, cancellationToken));
         WorkClaim again = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
@@ -476,7 +476,7 @@ public abstract class ScopesConformance
         WorkEnqueueResult marked = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", "customer-7", cancellationToken);
         Assert.Equal(WorkEnqueueStatusEnum.Coalesced, marked.Status);
 
-        Assert.True(await store.GiveUpAsync(given, "The invoice is gone.", cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, given, "The invoice is gone.", cancellationToken));
 
         Assert.Empty(await ReadScopeRowsAsync(queue, cancellationToken));
         WorkClaim revived = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
@@ -506,7 +506,7 @@ public abstract class ScopesConformance
 
         Assert.Equal([("customer-7", current.Item.Id)], await ReadScopeRowsAsync(queue, cancellationToken));
         Assert.Empty((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
-        Assert.True(await store.CompleteAsync(current, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, current, cancellationToken));
     }
 
     // The waiting item of the held scope is due at once, the item of the other scope in 30 seconds. The next claimable
@@ -527,7 +527,7 @@ public abstract class ScopesConformance
         TimeSpan? untilClaimable = (await store.GetNextDueAsync(queue, cancellationToken)).UntilClaimable;
         Assert.InRange(untilClaimable!.Value, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(30));
 
-        Assert.True(await store.CompleteAsync(held, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, held, cancellationToken));
         Assert.Equal(TimeSpan.Zero, (await store.GetNextDueAsync(queue, cancellationToken)).UntilClaimable);
     }
 
@@ -584,7 +584,7 @@ public abstract class ScopesConformance
         Assert.Equal(added.ItemId, coalesced.ItemId);
         WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 10, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.Equal("customer-7", claim.Item.Scope);
-        Assert.True(await store.GiveUpAsync(claim, "The invoice is gone.", cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, claim, "The invoice is gone.", cancellationToken));
 
         WorkEnqueueResult revived = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", "customer-8", cancellationToken);
         Assert.Equal(WorkEnqueueStatusEnum.Added, revived.Status);
@@ -858,19 +858,19 @@ public abstract class ScopesConformance
         double complete = await ConformanceDatabase.CountPerItemAsync(
             statements,
             await ClaimScopedBatchAsync(statements, claimStatements, store, queue, batch, cancellationToken),
-            claim => store.CompleteAsync(claim, cancellationToken));
+            claim => store.CompleteAsync(null, claim, cancellationToken));
         double retry = await ConformanceDatabase.CountPerItemAsync(
             statements,
             await ClaimScopedBatchAsync(statements, claimStatements, store, queue, batch, cancellationToken),
-            claim => store.RetryAsync(claim, TimeSpan.FromSeconds(10), "The import was locked.", cancellationToken));
+            claim => store.RetryAsync(null, claim, TimeSpan.FromSeconds(10), "The import was locked.", cancellationToken));
         double release = await ConformanceDatabase.CountPerItemAsync(
             statements,
             await ClaimScopedBatchAsync(statements, claimStatements, store, queue, batch, cancellationToken),
-            claim => store.ReleaseAsync(claim, TimeSpan.Zero, cancellationToken));
+            claim => store.ReleaseAsync(null, claim, TimeSpan.Zero, cancellationToken));
         double giveUp = await ConformanceDatabase.CountPerItemAsync(
             statements,
             await ClaimScopedBatchAsync(statements, claimStatements, store, queue, batch, cancellationToken),
-            claim => store.GiveUpAsync(claim, "The file is gone.", cancellationToken));
+            claim => store.GiveUpAsync(null, claim, "The file is gone.", cancellationToken));
 
         Assert.Equal([1, 1, 1, 1], claimStatements);
         Assert.Equal(1, complete);

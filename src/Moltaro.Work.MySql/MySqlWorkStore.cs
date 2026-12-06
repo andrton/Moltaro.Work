@@ -302,7 +302,13 @@ public sealed class MySqlWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
-    public Task<bool> CompleteAsync(WorkClaim claim, CancellationToken cancellationToken)
+    public Task<DbTransaction> BeginTransactionAsync(CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("The handler's transaction is not implemented yet.");
+    }
+
+    /// <inheritdoc/>
+    public Task<bool> CompleteAsync(DbTransaction? transaction, WorkClaim claim, CancellationToken cancellationToken)
     {
         string write = claim.Item.Queue.Shape switch
         {
@@ -311,11 +317,16 @@ public sealed class MySqlWorkStore : IWorkStore
             _ => FinishRun,
         };
 
-        return WriteHeldAsync(write, claim, [], cancellationToken);
+        return WriteHeldAsync(transaction, write, claim, [], cancellationToken);
     }
 
     /// <inheritdoc/>
-    public Task<bool> RetryAsync(WorkClaim claim, TimeSpan delay, string reason, CancellationToken cancellationToken)
+    public Task<bool> RetryAsync(
+        DbTransaction? transaction,
+        WorkClaim claim,
+        TimeSpan delay,
+        string reason,
+        CancellationToken cancellationToken)
     {
         MySqlParameter[] parameters =
         [
@@ -323,11 +334,11 @@ public sealed class MySqlWorkStore : IWorkStore
             new MySqlParameter("@reason", MySqlDbType.Text) { Value = reason },
         ];
 
-        return WriteHeldAsync(Retry, claim, parameters, cancellationToken);
+        return WriteHeldAsync(transaction, Retry, claim, parameters, cancellationToken);
     }
 
     /// <inheritdoc/>
-    public Task<bool> GiveUpAsync(WorkClaim claim, string reason, CancellationToken cancellationToken)
+    public Task<bool> GiveUpAsync(DbTransaction? transaction, WorkClaim claim, string reason, CancellationToken cancellationToken)
     {
         MySqlParameter[] parameters =
         [
@@ -335,15 +346,15 @@ public sealed class MySqlWorkStore : IWorkStore
             new MySqlParameter("@coalescing", MySqlDbType.Bool) { Value = claim.Item.Queue.Shape == WorkShapeEnum.Coalescing },
         ];
 
-        return WriteHeldAsync(GiveUp, claim, parameters, cancellationToken);
+        return WriteHeldAsync(transaction, GiveUp, claim, parameters, cancellationToken);
     }
 
     /// <inheritdoc/>
-    public Task<bool> ReleaseAsync(WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
+    public Task<bool> ReleaseAsync(DbTransaction? transaction, WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
     {
         MySqlParameter[] parameters = [new MySqlParameter("@delay", MySqlDbType.Int64) { Value = ToMicroseconds(delay) }];
 
-        return WriteHeldAsync(Release, claim, parameters, cancellationToken);
+        return WriteHeldAsync(transaction, Release, claim, parameters, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -1332,12 +1343,28 @@ public sealed class MySqlWorkStore : IWorkStore
     // committed version: the fence and the mark are those that a waiting enqueue left, and an item that is not held with
     // the claim's fence is left unrecorded, so the write and the deletes of the key's rows and the scope row change
     // nothing.
+    //
+    // A given transaction is checked by the call, outside an async body, as EnqueueAsync checks its own; a write in it
+    // is not implemented yet.
     private Task<bool> WriteHeldAsync(
+        DbTransaction? transaction,
         string write,
         WorkClaim claim,
         MySqlParameter[] parameters,
         CancellationToken cancellationToken)
     {
+        if (transaction is not null)
+        {
+            if (transaction is not MySqlTransaction || transaction.Connection is not MySqlConnection)
+            {
+                throw new ArgumentException(
+                    "The transaction's connection is not one of MySqlConnector: the MySQL store writes only on MySQL.",
+                    nameof(transaction));
+            }
+
+            throw new NotSupportedException("The handler's transaction is not implemented yet.");
+        }
+
         string sql = EndingHold(claim.Item.Key is null ? LockHeldSql : LockHeldThroughKeySql, write);
 
         return InOwnTransactionAsync(

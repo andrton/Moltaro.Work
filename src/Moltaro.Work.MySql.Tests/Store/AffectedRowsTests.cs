@@ -42,7 +42,7 @@ public sealed class AffectedRowsTests : IClassFixture<MySqlDatabase>
 
         // The coalescing item is dead, then revived by an enqueue of its key.
         WorkClaim given = Assert.Single((await store.ClaimAsync(invoices, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
-        Assert.True(await store.GiveUpAsync(given, "The invoice is gone.", cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, given, "The invoice is gone.", cancellationToken));
         Assert.Equal(new WorkEnqueueResult(WorkEnqueueStatusEnum.Added, added.ItemId), await EnqueueAsync(dataSource, store, invoices, "invoice-7", cancellationToken));
 
         // The first claim of the revived item is reclaimed after its lease ended: its write is refused, the current one's is
@@ -50,12 +50,12 @@ public sealed class AffectedRowsTests : IClassFixture<MySqlDatabase>
         WorkClaim reclaimed = Assert.Single((await store.ClaimAsync(invoices, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
         await _database.MoveClockAsync(invoices, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
         WorkClaim current = Assert.Single((await store.ClaimAsync(invoices, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
-        Assert.False(await store.CompleteAsync(reclaimed, cancellationToken));
-        Assert.True(await store.CompleteAsync(current, cancellationToken));
+        Assert.False(await store.CompleteAsync(null, reclaimed, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, current, cancellationToken));
 
         // The run is dead, requeued once, and not dead for a second requeue.
         WorkClaim failed = Assert.Single((await store.ClaimAsync(imports, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
-        Assert.True(await store.GiveUpAsync(failed, "The file is gone.", cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, failed, "The file is gone.", cancellationToken));
         Assert.Equal(WorkRequeueStatusEnum.Requeued, await store.RequeueAsync(imports, run.ItemId, cancellationToken));
         Assert.Equal(WorkRequeueStatusEnum.NotDead, await store.RequeueAsync(imports, run.ItemId, cancellationToken));
     }

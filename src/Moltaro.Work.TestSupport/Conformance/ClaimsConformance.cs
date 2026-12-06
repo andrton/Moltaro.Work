@@ -243,7 +243,7 @@ public abstract class ClaimsConformance
 
         Assert.Equal(WorkEnqueueStatusEnum.Coalesced, (await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken)).Status);
         Assert.Equal(WorkEnqueueStatusEnum.Coalesced, (await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken)).Status);
-        Assert.True(await store.CompleteAsync(first, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, first, cancellationToken));
 
         WorkClaim again = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.Equal(first.Item.Id, again.Item.Id);
@@ -251,7 +251,7 @@ public abstract class ClaimsConformance
         Assert.True(again.Fence > first.Fence);
 
         // Once more, not once per enqueue: after the second completion the item is deleted, and the key adds a new one.
-        Assert.True(await store.CompleteAsync(again, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, again, cancellationToken));
         WorkEnqueueResult next = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
         Assert.Equal(WorkEnqueueStatusEnum.Added, next.Status);
         Assert.NotEqual(first.Item.Id, next.ItemId);
@@ -326,7 +326,7 @@ public abstract class ClaimsConformance
         (WorkClaim reclaimed, WorkClaim current) = await ClaimTwiceAsync(store, queue, cancellationToken);
 
         Assert.Same(reclaimed, Assert.Single((await store.HeartbeatAsync([reclaimed], ConformanceDatabase.Lease, cancellationToken)).Refused));
-        Assert.False(await store.CompleteAsync(reclaimed, cancellationToken));
+        Assert.False(await store.CompleteAsync(null, reclaimed, cancellationToken));
 
         // The refusals wrote nothing: the item is still held with the current fence.
         WorkHeartbeatResult heartbeat = await store.HeartbeatAsync([current], ConformanceDatabase.Lease, cancellationToken);
@@ -343,7 +343,7 @@ public abstract class ClaimsConformance
         IWorkStore store = _database.CreateStore();
         await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
         WorkClaim claim = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
-        Assert.True(await store.CompleteAsync(claim, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, claim, cancellationToken));
 
         WorkHeartbeatResult heartbeat = await store.HeartbeatAsync([claim], ConformanceDatabase.Lease, cancellationToken);
 
@@ -376,8 +376,8 @@ public abstract class ClaimsConformance
         IWorkStore store = _database.CreateStore();
         (WorkClaim reclaimed, WorkClaim current) = await ClaimTwiceAsync(store, queue, cancellationToken);
 
-        Assert.False(await store.CompleteAsync(reclaimed, cancellationToken));
-        Assert.True(await store.CompleteAsync(current, cancellationToken));
+        Assert.False(await store.CompleteAsync(null, reclaimed, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, current, cancellationToken));
 
         // The completed coalescing item is deleted, not merely held.
         await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
@@ -401,7 +401,7 @@ public abstract class ClaimsConformance
             await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
             await store.EnqueueAsync(transaction, queue, "invoice-7", null, null, null, cancellationToken);
 
-            completion = store.CompleteAsync(claim, cancellationToken);
+            completion = store.CompleteAsync(null, claim, cancellationToken);
             await _database.WaitUntilBlockedAsync(connection, cancellationToken);
             Assert.False(completion.IsCompleted);
             await transaction.CommitAsync(cancellationToken);
@@ -429,7 +429,7 @@ public abstract class ClaimsConformance
             await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
             await store.EnqueueAsync(transaction, queue, "invoice-7", null, null, null, cancellationToken);
 
-            completion = store.CompleteAsync(claim, cancellationToken);
+            completion = store.CompleteAsync(null, claim, cancellationToken);
             await _database.WaitUntilBlockedAsync(connection, cancellationToken);
             Assert.False(completion.IsCompleted);
             await transaction.RollbackAsync(cancellationToken);
@@ -459,7 +459,7 @@ public abstract class ClaimsConformance
             await store.EnqueueAsync(transaction, queue, "invoice-7", null, null, null, cancellationToken);
             using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 
-            Task<bool> completion = store.CompleteAsync(claim, cancellation.Token);
+            Task<bool> completion = store.CompleteAsync(null, claim, cancellation.Token);
             await _database.WaitUntilBlockedAsync(connection, cancellationToken);
             await cancellation.CancelAsync();
 
@@ -468,7 +468,7 @@ public abstract class ClaimsConformance
             await transaction.RollbackAsync(cancellationToken);
         }
 
-        Assert.True(await store.CompleteAsync(claim, cancellationToken));
+        Assert.True(await store.CompleteAsync(null, claim, cancellationToken));
     }
 
     // The open transaction enqueues the key of one held item, as a caller's request does, and keeps its row locked while
@@ -590,7 +590,7 @@ public abstract class ClaimsConformance
         Assert.Null(held.OldestDueAge);
 
         // It is dead, and the other one is due 10 seconds ago.
-        Assert.True(await store.GiveUpAsync(claim, "The invoice is gone.", cancellationToken));
+        Assert.True(await store.GiveUpAsync(null, claim, "The invoice is gone.", cancellationToken));
         await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(40), cancellationToken);
         WorkNextDue dead = await store.GetNextDueAsync(queue, cancellationToken);
         Assert.Equal(1, dead.Depth);
@@ -621,10 +621,10 @@ public abstract class ClaimsConformance
             store.EnqueueAsync(transaction, queue, "invoice-8", null, null, null, cancelled),
             store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancelled),
             store.HeartbeatAsync([held], ConformanceDatabase.Lease, cancelled),
-            store.CompleteAsync(held, cancelled),
-            store.RetryAsync(held, TimeSpan.FromSeconds(10), "The export was locked.", cancelled),
-            store.GiveUpAsync(held, "The invoice is gone.", cancelled),
-            store.ReleaseAsync(held, TimeSpan.Zero, cancelled),
+            store.CompleteAsync(null, held, cancelled),
+            store.RetryAsync(null, held, TimeSpan.FromSeconds(10), "The export was locked.", cancelled),
+            store.GiveUpAsync(null, held, "The invoice is gone.", cancelled),
+            store.ReleaseAsync(null, held, TimeSpan.Zero, cancelled),
             store.RequeueAsync(queue, held.Item.Id, cancelled),
             store.GetNextDueAsync(queue, cancelled),
             store.DeleteExpiredAsync(queue, 10, cancelled),
@@ -671,7 +671,7 @@ public abstract class ClaimsConformance
 
         foreach (WorkClaim held in claims)
         {
-            Assert.True(await store.CompleteAsync(held, cancellationToken));
+            Assert.True(await store.CompleteAsync(null, held, cancellationToken));
         }
 
         int completion = statements.Value - claim - heartbeat;

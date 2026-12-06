@@ -143,7 +143,7 @@ internal sealed class WorkAttempt : IDisposable
 
     private async Task<WorkAttemptEndedEventArgs> CompleteAsync()
     {
-        bool completed = await _worker.Client.Store.CompleteAsync(Claim, CancellationToken.None).ConfigureAwait(false);
+        bool completed = await _worker.Client.Store.CompleteAsync(null, Claim, CancellationToken.None).ConfigureAwait(false);
 
         return Ended(completed ? WorkAttemptOutcomeEnum.Completed : WorkAttemptOutcomeEnum.Refused, reason: null, exception: null);
     }
@@ -153,7 +153,7 @@ internal sealed class WorkAttempt : IDisposable
     {
         WorkQueue queue = _worker.Queue;
         TimeSpan delay = AttemptPolicy.GetRetryDelay(Claim.Item.Attempt, queue.RetryDelay, queue.MaxRetryDelay);
-        bool retried = await _worker.Client.Store.RetryAsync(Claim, delay, reason, CancellationToken.None).ConfigureAwait(false);
+        bool retried = await _worker.Client.Store.RetryAsync(null, Claim, delay, reason, CancellationToken.None).ConfigureAwait(false);
 
         return retried
             ? Ended(WorkAttemptOutcomeEnum.Retried, reason, failure, delay)
@@ -162,7 +162,7 @@ internal sealed class WorkAttempt : IDisposable
 
     private async Task<WorkAttemptEndedEventArgs> GiveUpAsync(string reason, Exception? failure)
     {
-        bool givenUp = await _worker.Client.Store.GiveUpAsync(Claim, reason, CancellationToken.None).ConfigureAwait(false);
+        bool givenUp = await _worker.Client.Store.GiveUpAsync(null, Claim, reason, CancellationToken.None).ConfigureAwait(false);
 
         return givenUp
             ? Ended(WorkAttemptOutcomeEnum.Dead, reason, failure)
@@ -171,7 +171,7 @@ internal sealed class WorkAttempt : IDisposable
 
     private async Task<WorkAttemptEndedEventArgs> ReleaseAsync(Exception? failure)
     {
-        bool released = await _worker.Client.Store.ReleaseAsync(Claim, TimeSpan.Zero, CancellationToken.None).ConfigureAwait(false);
+        bool released = await _worker.Client.Store.ReleaseAsync(null, Claim, TimeSpan.Zero, CancellationToken.None).ConfigureAwait(false);
 
         return Ended(released ? WorkAttemptOutcomeEnum.Released : WorkAttemptOutcomeEnum.Refused, reason: null, failure);
     }
@@ -179,7 +179,7 @@ internal sealed class WorkAttempt : IDisposable
     // A defer is a release with the handler's delay, counted from the database's now; it writes no reason.
     private async Task<WorkAttemptEndedEventArgs> DeferAsync(TimeSpan delay)
     {
-        bool deferred = await _worker.Client.Store.ReleaseAsync(Claim, delay, CancellationToken.None).ConfigureAwait(false);
+        bool deferred = await _worker.Client.Store.ReleaseAsync(null, Claim, delay, CancellationToken.None).ConfigureAwait(false);
 
         return deferred
             ? Ended(WorkAttemptOutcomeEnum.Deferred, reason: null, exception: null, delay)

@@ -112,6 +112,11 @@ public sealed class WorkWorker
                 nameof(WorkWorkerOptions.HeartbeatInterval));
         }
 
+        if (queue.HandleInTransaction)
+        {
+            throw new NotSupportedException("The handler's transaction is not implemented yet.");
+        }
+
         Client = client;
         Handler = handler;
         Lanes = lanes;
@@ -155,13 +160,14 @@ public sealed class WorkWorker
     /// take of reports, a look or a delete of expired items, which the worker tries again after
     /// <see cref="WorkWorkerOptions.FailureDelay"/>; a heartbeat, which it tries again after
     /// <see cref="WorkWorkerOptions.FailureDelay"/> or <see cref="WorkWorkerOptions.HeartbeatInterval"/>, whichever is
-    /// shorter; a write of an outcome, which leaves its item to its lease, or a completion of a report, which leaves the
-    /// report to its lease; or a set of the queue's key that hands the signal on, which is not tried again, because the
-    /// idle bound covers it. Raised also once for every report of a dead item that failed, when the worker handles
-    /// that failure before its stop began, with that item in <see cref="WorkWorkerFailedEventArgs.Item"/>: its
-    /// <see cref="IWorkHandler.HandleDeadAsync"/> threw or returned a <see langword="null"/> task, and the report is
-    /// taken again after its lease; a failure that the worker handles once the stop began raises nothing. That raise
-    /// does not delay the worker's passes.
+    /// shorter; a write of an outcome in a transaction of the store's own, or a commit of the transaction of an attempt
+    /// in a queue whose <see cref="WorkQueue.HandleInTransaction"/> is on, either of which leaves its item to its lease;
+    /// a completion of a report, which leaves the report to its lease; or a set of the queue's key that hands the signal
+    /// on, which is not tried again, because the idle bound covers it. Raised also once for every report of a dead item
+    /// that failed, when the worker handles that failure before its stop began, with that item in
+    /// <see cref="WorkWorkerFailedEventArgs.Item"/>: its <see cref="IWorkHandler.HandleDeadAsync"/> threw or returned a
+    /// <see langword="null"/> task, and the report is taken again after its lease; a failure that the worker handles
+    /// once the stop began raises nothing. That raise does not delay the worker's passes.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -194,8 +200,12 @@ public sealed class WorkWorker
     /// one threw, and a raise in which a subscriber threw ends the run as the remarks of <see cref="Failed"/> say.
     /// </para>
     /// <para>
-    /// A write of the outcome that fails with a database error raises <see cref="Failed"/>, not this event: the item is
-    /// left to its lease, and the next claim after its lease ended takes it again.
+    /// In a queue whose <see cref="WorkQueue.HandleInTransaction"/> is on, it is raised after the commit of the attempt's
+    /// transaction, or after its rollback when the fence refused the write. A write of the outcome in a transaction of
+    /// the store's own that fails with a database error, and a commit of an attempt's transaction that fails, raise
+    /// <see cref="Failed"/>, not this event: the item is left to its lease, and the next claim after its lease ended
+    /// takes it again. A write in the attempt's transaction that fails is a failure of the attempt, written in a
+    /// transaction of the store's own, as the remarks of <see cref="RunAsync"/> say.
     /// </para>
     /// </remarks>
     public event EventHandler<WorkAttemptEndedEventArgs>? AttemptEnded;
@@ -235,6 +245,22 @@ public sealed class WorkWorker
     /// applies, also after the timeout; a failure after the timeout is recorded as the timeout also when the stop
     /// releases the attempt, so the <see cref="WorkAttemptEndedEventArgs.Exception"/> of the release is then the
     /// <see cref="TimeoutException"/> as well.
+    /// </para>
+    /// <para>
+    /// In a queue whose <see cref="WorkQueue.HandleInTransaction"/> is on, the worker begins a transaction for each
+    /// attempt that runs the handler, through <see cref="IWorkStore.BeginTransactionAsync"/> with the handler's token,
+    /// and gives it to the handler as <see cref="WorkItem.Transaction"/>. After a result it writes the outcome, the same
+    /// write with the same arguments as without the option, as the transaction's last statement, without a token;
+    /// commits the transaction, without a token; and then wakes the queues that the handler enqueued into through it:
+    /// the handler's writes and the outcome commit together. A write that the fence refuses rolls the transaction back,
+    /// with the handler's writes, and wakes no queue. Whatever fails before the commit, the begin, a throw or a
+    /// <see langword="null"/> result of the handler, an enqueue in the transaction whose task failed, or the outcome's
+    /// write, rolls the transaction back first; the worker then writes the attempt as a failure in a transaction of the
+    /// store's own, with that exception: a retry, a give-up at the attempt limit, or a release after the stop began. A
+    /// write of the outcome that throws is thus a counted failure. A commit that fails raises <see cref="Failed"/> and
+    /// leaves the item to its lease: the worker cannot tell whether the commit happened, so it writes nothing more and
+    /// wakes no queue. A claim beyond the attempt limit gives its item up in a transaction of the store's own and begins
+    /// none.
     /// </para>
     /// <para>
     /// The token of a handler is cancelled when the stop begins, at the attempt's timeout, when the fence refuses a
