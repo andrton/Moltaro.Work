@@ -283,9 +283,11 @@ item is deleted after success, so only its waiting, held and dead rows are there
   return. `ApplySchemaAsync` applies the steps that the database lacks in one transaction, all or
   nothing; an application with a migration tool of its own applies each once with that tool
   instead. Of two calls at once that find a step missing, the CREATE TABLE of the later one waits
-  for the earlier one's transaction and then fails as a duplicate: the later call reads the version
-  again and applies the steps still missing, so one that loses to a call of 0.1 on an empty
-  database applies step 2. The tables are created in the connection's default schema, the first of
+  for the earlier one's transaction and then fails as a duplicate: of a key of the catalog (23505),
+  of the table (42P07) or, where the earlier one committed between the checks of the table's name
+  and of its row type's name, of that type (42710). The later call reads the version again and
+  applies the steps still missing, so one that loses to a call of 0.1 on an empty database applies
+  step 2. The tables are created in the connection's default schema, the first of
   its `search_path`, where the store looks for them.
 - **Isolation.** The store's own transactions run at READ COMMITTED, which it sets on each. The
   caller's transaction of an enqueue may run at any isolation.

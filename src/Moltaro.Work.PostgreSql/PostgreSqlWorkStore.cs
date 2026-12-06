@@ -1070,8 +1070,13 @@ public sealed class PostgreSqlWorkStore : IWorkStore
 
                 break;
             }
+            // The duplicate is a unique violation of the catalog, or a table that exists; or a type that exists, where the
+            // other call committed between CREATE TABLE's check of the table's name and its check of the name of the
+            // table's row type.
             catch (PostgresException exception)
-                when (exception.SqlState is PostgresErrorCodes.UniqueViolation or PostgresErrorCodes.DuplicateTable)
+                when (exception.SqlState is PostgresErrorCodes.UniqueViolation
+                    or PostgresErrorCodes.DuplicateTable
+                    or PostgresErrorCodes.DuplicateObject)
             {
                 // The other call's steps, once it committed.
                 int? reached;
