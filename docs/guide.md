@@ -285,9 +285,9 @@ heartbeat renews, and pass its token on; a call cut off at its token is a failur
   both are due, once the worker knows of the report, they take turns on each lane, so neither waits
   for more than one call of the other per lane. A lane that an attempt frees takes due reports
   first, at most as many as there are free lanes; one that a report frees gives an item the first
-  chance. The worker knows of the report of its own give-up and of one its look found; the
-  [limitations](#limitations) say when a report waits for a look, and how reports whose calls run
-  to the end of their lease slow the queue.
+  chance. The worker knows of the report of its own give-up, of one its look found and of one that
+  a claim of its own found due; the [limitations](#limitations) say when a report waits for a lane,
+  and how reports whose calls run to the end of their lease slow the queue.
 - **When none comes:** a coalescing item that its give-up revived, because an enqueue came while it
   was held, is not dead and gets no report; nor does an item that was requeued or revived before
   its report, or deleted by retention. A report may still come after a requeue that came meanwhile.
@@ -738,15 +738,11 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **No read API:** an application reads the tables with its own SQL, read only.
   [Reading the tables](storage.md#reading-the-tables).
 - **A lost wake costs up to an idle bound:** without a reachable signal host, or without
-  `WorkTransaction.WakeAsync` after a commit, new items start at the workers' idle bound,
-  unless a process that reaches the host wakes their queues with `WorkClient.WakeAsync`.
-  [Waking a queue without an enqueue](#waking-a-queue-without-an-enqueue).
-- **A due time can wait for an idle bound:** a worker remembers one claimable time, the
-  earliest it knows. When a claim at that time fills the lanes of the claiming worker, this
-  worker or, after this worker handed that time on, another one, a later due time that this
-  worker alone knows is handed on to no one: that of a retry or a defer it wrote, or of an item
-  whose wake reached only it. That item then starts when a lane of either worker frees, or at
-  the latest at another worker's idle bound.
+  `WorkTransaction.WakeAsync` after a commit, items start at the workers' idle bound,
+  unless a process that reaches the host wakes their queues with `WorkClient.WakeAsync`; a lost
+  hand-on of a busy worker costs the same. A due time that only a worker that crashed knew, such
+  as that of its own retry, waits for another worker's idle bound.
+  [Waking a queue without an enqueue](#waking-a-queue-without-an-enqueue),
   [How a worker wakes](explanations/waking.md).
 - **No limit to deferring:** an item whose handler keeps deferring waits forever, is never dead
   and writes no log line; the counter `moltaro.work.deferrals` shows it, and a handler that
@@ -766,11 +762,9 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   [Reporting a dead item](#reporting-a-dead-item).
 - **A report can come late:** it waits for a free lane of a worker of its queue, taking turns with
   due items, and for a worker at all, and a report that fails is taken again once per lease,
-  without a backoff or a limit.
-  [Reporting a dead item](#reporting-a-dead-item).
-- **A report that a worker learned of from no look waits for its next look:** one due when the
-  worker starts, or left by another worker's give-up or a dead holder, waits in a queue whose claims
-  keep filling the lanes until the worker's look at its idle bound, and then takes its turn.
+  without a backoff or a limit. A report is not handed on: one that only a busy worker knows of,
+  such as one due when that worker started or one that another worker left, waits for a lane of
+  that worker, or for another worker's look at its idle bound.
   [Reporting a dead item](#reporting-a-dead-item).
 - **A hanging report slows its queue:** a report whose call runs to the end of its lease holds a
   lane for a lease at each turn, so while as many such reports as the worker has lanes keep failing,
@@ -781,15 +775,18 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   `HandleDeadAsync`, or has a method that does not implement it, is reported to the default, which
   does nothing. [Reporting a dead item](#reporting-a-dead-item).
 - **A backlog of stale reports drains slowly:** requeues and revivals that come while reports keep
-  failing leave stale reports behind, which the takes delete at about the free lanes per idle bound,
-  and the live reports behind them wait. [What waiting costs](storage.md#what-waiting-costs).
+  failing leave stale reports behind, which the takes delete at about the free lanes per idle bound
+  in a queue whose workers wait, and with a take on each lane that an attempt frees in one whose
+  claims keep the lanes full, and the live reports behind them wait.
+  [What waiting costs](storage.md#what-waiting-costs).
 - **Limits that the schema fixes:** a queue name is at most 100 characters, a key and a scope
   at most 200, and a key or a scope does not end with a space, because SQL Server ignores
   trailing spaces when it compares. [The schema](storage.md#the-schema-version-2).
 - **The question for the next due time grows with the queue:** it counts the queue's waiting
   items, so its cost grows with them. [The provider contract](storage.md#the-provider-contract).
 - **A scoped claim reads past a crowded scope:** where many items of one scope fall due before
-  those of other scopes, a claim reads each of them.
+  those of other scopes, a claim reads each of them, and its next due time reads each later item
+  of a held scope that falls due before the first item of a free scope.
   [The provider contract](storage.md#the-provider-contract).
 - **Strict reads of the tables take locks:** on SQL Server a read at REPEATABLE READ or
   SERIALIZABLE, and on MySQL a read at SERIALIZABLE, in a transaction of the application, makes

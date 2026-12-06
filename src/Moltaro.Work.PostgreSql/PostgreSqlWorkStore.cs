@@ -205,9 +205,21 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 await using NpgsqlDataReader reader = await claim.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                 var claims = new List<WorkClaim>(count);
                 bool moreClaimable = false;
+                TimeSpan? untilDue = null;
+                bool reportDue = false;
 
+                // Every row carries the next due time and the due report; a claim that took nothing returns one row
+                // with no item.
                 while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
+                    untilDue = DurationOf(reader, 7);
+                    reportDue = reader.GetBoolean(8);
+
+                    if (reader.IsDBNull(0))
+                    {
+                        continue;
+                    }
+
                     var item = new WorkItem(
                         queue,
                         id: reader.GetInt64(0),
@@ -220,7 +232,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                     moreClaimable = reader.GetBoolean(6);
                 }
 
-                return new WorkClaimResult(claims, moreClaimable);
+                return new WorkClaimResult(claims, moreClaimable, untilDue, reportDue);
             },
             commitWithoutToken: false,
             cancellationToken);
@@ -633,6 +645,13 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // locked until the claim's transaction ends, a moment later. The rows it locked cannot change before the UPDATE,
     // which gives each taken item a new fence, counts its attempt and leases it from statement_timestamp(), the
     // database's now.
+    //
+    // From the same now and the statement's snapshot, without a lock, next_due reads the time until the earliest
+    // waiting item that is not due, an item with a scope too, as the claim takes it: microseconds rounded up, as the
+    // look's, from the first entry of the waiting index after now, so that no statistics make it read every entry. A
+    // due item that the claim did not take, beyond its count or locked by another transaction, is not counted. Beside
+    // it, whether the earliest pending report of the queue, one entry of its index on queue and due_at, is due. Its one
+    // row is joined to the claims, so a claim that takes nothing returns that row alone.
     private const string ClaimSql =
         """
         WITH lease_ended AS (
@@ -672,10 +691,31 @@ public sealed class PostgreSqlWorkStore : IWorkStore
             FROM taken
             WHERE item.id = taken.id
             RETURNING item.id, item.item_key, item.scope, item.payload, item.attempts, item.fence, taken.source, taken.claimable_at
+        ),
+        next_due AS (
+            SELECT
+                ceil(extract(epoch FROM (
+                    SELECT due_at
+                    FROM moltaro_work_item
+                    WHERE queue = @queue AND state = 1 AND due_at > statement_timestamp()
+                    ORDER BY due_at
+                    LIMIT 1
+                ) - statement_timestamp()) * 1000000)::bigint AS until_due,
+                coalesce((
+                    SELECT due_at
+                    FROM moltaro_work_report
+                    WHERE queue = @queue
+                    ORDER BY due_at
+                    LIMIT 1
+                ) <= statement_timestamp(), false) AS report_due
         )
-        SELECT id, item_key, scope, payload, attempts, fence, (SELECT count(*) FROM candidate) > @count AS more_claimable
-        FROM claimed
-        ORDER BY source, claimable_at, id
+        SELECT
+            claimed.id, claimed.item_key, claimed.scope, claimed.payload, claimed.attempts, claimed.fence,
+            (SELECT count(*) FROM candidate) > @count AS more_claimable,
+            next_due.until_due, next_due.report_due
+        FROM next_due
+        LEFT JOIN claimed ON true
+        ORDER BY claimed.source, claimed.claimable_at, claimed.id
         """;
 
     // The claim of a scoped queue, in one command, as ClaimSql with the scope rows (rule 10, D9). A held item whose
@@ -695,14 +735,21 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // of one scope fall due before those of other scopes, a claim reads each of them.
     //
     // JIT is off in the claim's transaction. The planner prices the walk as a part of the whole waiting range, a price
-    // that grows with the backlog and passes the thresholds of JIT where the backlog is large, while the walk reads a few
-    // entries; compiling it would take longer than running it.
+    // that grows with the backlog and passes the thresholds of JIT where the backlog is large, while the walk reads a
+    // few entries; compiling it would take longer than running it. The same holds for the read of next_due.
     //
     // The claim inserts the rows of the scopes it takes in the order of the scope, so that two claims never wait for
     // each other's rows in a cycle. A row that another claim inserted after this snapshot conflicts, once that claim
     // committed if it had not: DO NOTHING inserts no row, never a unique violation, and the item of that scope is not
     // taken. Only an item whose row was inserted, or that needs none, is claimed, so a claim that lost such a race took
     // fewer than it asked for and reports no more claimable work.
+    //
+    // next_due reads as ClaimSql's does, with the look's filter of the scopes: it leaves out a waiting item whose scope
+    // has a row, and one of a scope of taken, whose rows this statement's snapshot does not see; a held item claimed
+    // again has its row already, and an item whose row another claim inserted first belongs to a scope held by that
+    // claim. It counts an item that waits behind an earlier item of its scope, and reads each waiting item of a held
+    // scope that falls due before the first that passes. A scope row that a concurrent claim inserted after the
+    // snapshot is not seen, so its items may be counted, which costs one hand-on for nothing.
     private const string ClaimScopedSql =
         """
         SET LOCAL jit = off;
@@ -762,12 +809,39 @@ public sealed class PostgreSqlWorkStore : IWorkStore
             WHERE item.id = taken.id
                 AND (taken.source = 1 OR taken.scope IS NULL OR taken.id IN (SELECT item_id FROM held_scope))
             RETURNING item.id, item.item_key, item.scope, item.payload, item.attempts, item.fence, taken.source, taken.claimable_at
+        ),
+        next_due AS (
+            SELECT
+                ceil(extract(epoch FROM (
+                    SELECT due_at
+                    FROM moltaro_work_item AS item
+                    WHERE queue = @queue AND state = 1 AND due_at > statement_timestamp()
+                        AND (
+                            scope IS NULL
+                            OR NOT EXISTS (
+                                SELECT FROM moltaro_work_scope AS hold
+                                WHERE hold.queue = @queue AND hold.scope = item.scope)
+                            AND NOT EXISTS (
+                                SELECT FROM taken
+                                WHERE taken.scope = item.scope))
+                    ORDER BY due_at
+                    LIMIT 1
+                ) - statement_timestamp()) * 1000000)::bigint AS until_due,
+                coalesce((
+                    SELECT due_at
+                    FROM moltaro_work_report
+                    WHERE queue = @queue
+                    ORDER BY due_at
+                    LIMIT 1
+                ) <= statement_timestamp(), false) AS report_due
         )
         SELECT
-            id, item_key, scope, payload, attempts, fence,
-            (SELECT count(*) FROM candidate) > @count AND (SELECT count(*) FROM claimed) = @count AS more_claimable
-        FROM claimed
-        ORDER BY source, claimable_at, id
+            claimed.id, claimed.item_key, claimed.scope, claimed.payload, claimed.attempts, claimed.fence,
+            (SELECT count(*) FROM candidate) > @count AND (SELECT count(*) FROM claimed) = @count AS more_claimable,
+            next_due.until_due, next_due.report_due
+        FROM next_due
+        LEFT JOIN claimed ON true
+        ORDER BY claimed.source, claimed.claimable_at, claimed.id
         """;
 
     // The heartbeat of a batch, in one statement. It locks the rows of the claims it can, skipping those another
@@ -1192,8 +1266,8 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         return result;
     }
 
-    // A duration of NextDueSql, in microseconds: null where there is none, and zero where it is negative, a time that
-    // has passed.
+    // A duration of NextDueSql or of a claim, in microseconds: null where there is none, and zero where it is negative,
+    // a time that has passed.
     private static TimeSpan? DurationOf(NpgsqlDataReader reader, int ordinal)
     {
         if (reader.IsDBNull(ordinal))

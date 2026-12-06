@@ -88,18 +88,25 @@ A claim takes first the held items whose lease ended, by `lease_until`, then the
 `due_at` and `id`. It reports its claims, at most its count, and whether it found a claimable item
 beyond those it took. It knows that from its own statement: it reads one claimable item more than
 its count, skipping locked rows, and takes its count; the row it read and did not take stays locked
-until the claim's transaction ends. A heartbeat reports the claims it renewed and the claims it
-refused, whose item is not held with the claim's fence or is gone. It skips a row that another
-transaction locks, usually a caller's enqueue of its key, so that it delays no other claim, and
-reports that claim in neither list. A completion, a retry, a give-up and a release, unlike a
-heartbeat, wait for such a lock and decide by the item as that transaction left it: they keep or
-apply the mark of an enqueue that commits, and are never refused with the current fence. A delete of
-expired items, like a heartbeat, skips an item that another transaction locks, such as a requeue or an
-enqueue that revives a dead coalescing item, so that it waits for no transaction and deletes nothing
-that one may change: it deletes fewer, or none. It judges each item it locked by its state and
-`finished_at` as they are then. An enqueue of a log or run key that an uncommitted enqueue of
-another transaction added waits for that transaction, and a requeue of a dead log or run item waits
-in the same way: each reports `KeyActive` once that transaction committed.
+until the claim's transaction ends. In the same round trip it says, from its own now, how long until
+the queue's earliest waiting item that was not due then falls due, and whether a pending report of
+the queue was due then, a stale one included. It reads both without a lock and waits for no
+transaction: the first waiting item after its now, in the order of the due time, with the filter of
+the next claimable time, which in a scoped queue leaves out an item whose scope is held once the
+claim ended, the scopes that this claim took included; and the first of the queue's pending reports.
+It never counts a due item that it did not take, beyond its count or locked by another transaction,
+nor the end of a lease. A heartbeat reports the claims it renewed and the claims it refused, whose
+item is not held with the claim's fence or is gone. It skips a row that another transaction locks,
+usually a caller's enqueue of its key, so that it delays no other claim, and reports that claim in
+neither list. A completion, a retry, a give-up and a release, unlike a heartbeat, wait for such a
+lock and decide by the item as that transaction left it: they keep or apply the mark of an enqueue
+that commits, and are never refused with the current fence. A delete of expired items, like a
+heartbeat, skips an item that another transaction locks, such as a requeue or an enqueue that
+revives a dead coalescing item, so that it waits for no transaction and deletes nothing that one may
+change: it deletes fewer, or none. It judges each item it locked by its state and `finished_at` as
+they are then. An enqueue of a log or run key that an uncommitted enqueue of another transaction
+added waits for that transaction, and a requeue of a dead log or run item waits in the same way:
+each reports `KeyActive` once that transaction committed.
 
 In a scoped queue a claim takes at most one item per scope and none whose scope has a row: it leaves
 out the waiting items of a held scope, and all but the first of a free one, before it counts, so
@@ -115,8 +122,10 @@ takes them, and the next claimable time still counts the locked item, until that
 A claim of a scoped queue reads the due waiting items in the order of their due time until it has
 its count and one more, so it reads each due item it passes over, of a held scope or behind an
 earlier due item of its scope: where many items of one scope fall due before those of other scopes,
-a claim reads each of them. Its next claimable time reads the waiting items in the same order up to
-the first whose scope has no row, and its count of the waiting items, which the gauges report, still
+a claim reads each of them. The claim's next due time, and the next claimable time of
+`GetNextDueAsync`, read the waiting items in the same order up to the first whose scope has no row,
+so each reads each later waiting item of a held scope that falls due before the first item of a
+free scope; the next claimable time's count of the waiting items, which the gauges report, still
 grows with them. The measurement program, `src/Moltaro.Work.Measurements`, measures on each database
 one scoped claim of 20 over a backlog of 100,000 due items in 1,000 scopes and, where that claim
 takes 100 ms or less, the drain of 20,000 items of that backlog beside the drain of 20,000 items of
@@ -203,28 +212,49 @@ costs. A worker sends no statement while it waits; an idle one looks once per id
   and one look of one worker.
 - **A due time learned before its scope became held**, in a scoped queue, costs a claim and a look
   at that time, or one hand-on while the worker holds the other item of that scope with no lane free.
-- **Reports.** A worker with a free lane takes reports at the look's next report, and on a lane that
-  an attempt freed once that time is reached, before it claims; a take that does not fill the free
-  lanes is followed by a look. A take that fills them leaves that time, so that the next lane that
-  an attempt frees takes again, until a take takes fewer: at most one take that finds nothing
-  follows a take that filled the lanes. A lane that a report freed claims, when the last claim found
-  more, or looks, as a lane that an attempt freed does with no report due, and takes only after that
-  claim or that look, so that reports and items take turns on a lane while both are due and the
-  worker knows of the report, and a report's end costs no statement more than an attempt's. A report
-  that it learned of from no look, such as one due when it starts or left by another worker, waits
-  for its next look, which a worker whose claims keep filling its lanes sends at its idle bound. A
-  give-up of the worker is followed by a take, also for a coalescing item that its give-up revived,
-  which has no report: that take finds nothing, one take more than the end of another attempt costs.
-  A report that failed is taken again a lease after its take, once per lease, at the cost of a take
-  and a look. A worker whose look found a taken report, another worker's or its own, wakes at that
-  report's lease end unless a later look comes first; once that report was completed, the wake costs
-  a take and a look. A take that finds nothing at once after a look that said a report was due,
-  because a transaction locks that report, is followed by a look; when that look says the same, the
-  worker waits for its signal or its idle bound, not for that report, so a report locked by an open
-  transaction costs no statement until the idle bound. Stale reports, which requeues and revivals
-  leave behind while reports keep failing, are deleted by takes, at most the free lanes per take,
-  and a take that finds only stale ones returns nothing: such a backlog drains at about the free
-  lanes per idle bound and delays the live reports behind it.
+- **A due time that a claim found.** Each claim reads, without a lock, two index entries more: the
+  first waiting item after its now and the first of the queue's pending reports; a scoped claim also
+  reads each later waiting item of a held scope that falls due before the first item of a free
+  scope, with a seek of the scope rows for each. A worker whose claim fills its lanes hands that due
+  time on once, at that time, while no lane is free: a set, no statement. When another worker took
+  the item first, that wake costs the woken worker a claim and a look that find nothing, at most
+  once per busy worker that found that time. An item that waits behind a due item of its scope that
+  the claim did not take, because a transaction locks that item, another claim takes it or it lies
+  beyond the claim's count, is counted: its time costs one hand-on, and the woken worker a claim and
+  a look that find nothing, besides what that due item costs already. The next claim does not count
+  it again, because it is due then.
+- **A stop.** A stopping worker claims nothing, so it hands on, once, what its last writes made
+  claimable and a due time that it knows, such as that of a delayed item whose wake reached only
+  it. A hand-on for nothing costs another worker a claim and a look, once per stop; a worker that
+  ended no attempt since its last claim and knows no due time sets nothing.
+- **Reports.** A worker with a free lane takes reports at the look's next report, and on a lane
+  that an attempt freed once that time is reached or a claim found a report due, before it claims; a
+  take that does not fill the free lanes is followed by a look. A take that fills them leaves that
+  time, so that the next lane that an attempt frees takes again, until a take takes fewer: at most
+  one take that finds nothing follows a take that filled the lanes. A lane that a report freed
+  claims, when the last claim found more, or looks, as a lane that an attempt freed does with no
+  report due, and takes only after that claim or that look, so that reports and items take turns on
+  a lane while both are due and the worker knows of the report, and a report's end costs no
+  statement more than an attempt's. A report due when the worker starts, or left by another worker,
+  takes its turn on the next lane that an attempt frees after a claim or a look found it; one that
+  only a busy worker's claim found waits for a lane of that worker, or for another worker's look at
+  its idle bound. A give-up of the worker is followed by a take, also for a coalescing item that its
+  give-up revived, which has no report: that take finds nothing, one take more than the end of
+  another attempt costs. A report that failed is taken again a lease after its take, once per lease,
+  at the cost of a take and a look. A worker whose look found a taken report, another worker's or
+  its own, wakes at that report's lease end unless a later look comes first; once that report was
+  completed, the wake costs a take and a look. A take that finds nothing at once after a look that
+  said a report was due, because a transaction locks that report, is followed by a look; when that
+  look says the same, the worker waits for its signal or its idle bound, not for that report, so a
+  report locked by an open transaction costs an idle worker no statement until its idle bound.
+  While a transaction keeps a due report locked, each claim says it is due, so a worker whose claims
+  keep filling its lanes sends a take that finds nothing on each lane that an attempt frees, until
+  that transaction ends. A report that a claim said was due and that another worker took first costs
+  one such take. Stale reports, which requeues and revivals leave behind while reports keep failing,
+  are deleted by takes, at most the free lanes per take, and a take that finds only stale ones
+  returns nothing: such a backlog drains at about the free lanes per idle bound in a queue whose
+  workers wait, and with a take on each lane that an attempt frees in one whose claims keep the
+  lanes full, and delays the live reports behind it.
 - **Deletes.** After a full batch and the look that follows it, the next comes at that look's
   expiry, after a claim due at the same time. After a delete that took fewer than its batch, none
   included, the next comes no sooner than an idle bound after the look that followed it: the rows
@@ -534,6 +564,13 @@ and, once it committed, leaves its item out with a warning instead of failing wi
 - **Rights.** The store's own operations pass ids from one statement to the next through a
   temporary table of the session, so the database user needs, besides its rights on the tables,
   the right CREATE TEMPORARY TABLES; without it they fail with error 1044.
+- **The claim's now.** Each statement of a command has its own `UTC_TIMESTAMP(6)`, so the claim's
+  lock statement writes its now into each candidate it records in the temporary table, and the
+  command's last `SELECT` reads that now from there for the next due time and the due report: each
+  item is either due at the lock statement's now, and so claimable by it, or counted by the last `SELECT`.
+  The command uses no user variable, which MySqlConnector refuses unless the connection string sets
+  `AllowUserVariables`. A claim that locked nothing takes its last statement's own now, and a look
+  follows it, because it took fewer than its count.
 - **The active keys.** Two tables stand for the item table's `active_key`. A row of
   `moltaro_work_active_key` exists exactly while an item holds its key, and its primary key on
   `queue` and `item_key` is the one mechanism of one item per key. A row of

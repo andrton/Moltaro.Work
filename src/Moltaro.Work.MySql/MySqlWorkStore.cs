@@ -241,10 +241,12 @@ public sealed class MySqlWorkStore : IWorkStore
                 await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
                 await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
                 long found = reader.GetInt64(0);
+                TimeSpan? untilDue = DurationOf(reader, 1);
+                bool reportDue = reader.GetInt64(2) == 1;
 
-                // More is claimable when the claim locked an item beyond its count and took its count, so a scoped claim
-                // that lost a race for a scope reports none.
-                return new WorkClaimResult(claims, found > count && claims.Count == count);
+                // More is claimable when the claim locked an item beyond its count and took its count, so a scoped
+                // claim that lost a race for a scope reports none.
+                return new WorkClaimResult(claims, found > count && claims.Count == count, untilDue, reportDue);
             },
             commitWithoutToken: false,
             cancellationToken);
@@ -654,16 +656,17 @@ public sealed class MySqlWorkStore : IWorkStore
     // of the index, and each row it finds is locked through the primary key, skipping a row that another transaction
     // locks, and judged by its latest committed version. A locking read of the index range would lock the record after
     // the range, of another queue too, before it saw that the range had ended. The LIMIT of each source and the outer
-    // one count the rows locked, so the reading, and the locking, stops at the count and one more, whichever source they
-    // come from; MySQL reads the two parts of a UNION ALL one after the other and inserts the rows in that order. Every
-    // candidate is marked locked. Each locking EXISTS of the store is kept a dependent subquery, NO_SEMIJOIN, so that it
-    // runs for one row at a time in the order of the read: as a semijoin MySQL may plan a hash join that reads, and
-    // locks, the rows of the item table outside the range, of other queues too.
+    // one count the rows locked, so the reading, and the locking, stops at the count and one more, whichever source
+    // they come from; MySQL reads the two parts of a UNION ALL one after the other and inserts the rows in that order.
+    // Every candidate is marked locked. Each locking EXISTS of the store is kept a dependent subquery, NO_SEMIJOIN, so
+    // that it runs for one row at a time in the order of the read: as a semijoin MySQL may plan a hash join that reads,
+    // and locks, the rows of the item table outside the range, of other queues too. Each candidate records the
+    // statement's now in at, one instant for the whole statement, from which the claim's end reads the next due time.
     private const string LockClaimableSql =
         """
-        INSERT INTO moltaro_work_step (id, source, flag)
+        INSERT INTO moltaro_work_step (id, source, at, flag)
         (
-            SELECT ended.id, 1, 1
+            SELECT ended.id, 1, UTC_TIMESTAMP(6), 1
             FROM moltaro_work_item AS ended FORCE INDEX (moltaro_work_item_held)
             WHERE ended.queue = @queue AND ended.state = 2 AND ended.lease_until <= UTC_TIMESTAMP(6)
                 AND EXISTS (
@@ -676,7 +679,7 @@ public sealed class MySqlWorkStore : IWorkStore
         )
         UNION ALL
         (
-            SELECT due.id, 2, 1
+            SELECT due.id, 2, UTC_TIMESTAMP(6), 1
             FROM moltaro_work_item AS due FORCE INDEX (moltaro_work_item_waiting)
             WHERE due.queue = @queue AND due.state = 1 AND due.due_at <= UTC_TIMESTAMP(6)
                 AND EXISTS (
@@ -695,10 +698,21 @@ public sealed class MySqlWorkStore : IWorkStore
     private const string TakeSql = "UPDATE moltaro_work_step SET flag = 2 WHERE flag = 1 ORDER BY position LIMIT @count;";
 
     // The end of a claim. The rows it locked cannot change before the update, which gives each taken candidate that
-    // passes "taken" a new fence, counts its attempt and leases it from the database's now. Then the claims, in the order
-    // of their position: a taken candidate that the update left out is still waiting. Then, as a result set of its own,
-    // the number of the candidates it locked, from which the store tells whether more is claimable.
-    private static string Claimed(string taken)
+    // passes "taken" a new fence, counts its attempt and leases it from the database's now. Then the claims, in the
+    // order of their position: a taken candidate that the update left out is still waiting. Then, as a result set of
+    // its own, the number of the candidates it locked, from which the store tells whether more is claimable, the time
+    // until the queue's next waiting item falls due, and whether a report is due.
+    //
+    // Each statement has its own UTC_TIMESTAMP(6), so the last one reads the lock statement's now from at, through a
+    // derived table that reads the temporary table once (1137); a claim that locked nothing takes its own now, and is
+    // followed by a look, since it took fewer than its count. MySQL reads a derived table of one aggregated row as a
+    // constant table, so the scalar subquery's outer reference is a constant: it reads the forced waiting index as a
+    // range from that now, in the index's order, and stops at its first entry that passes waiting, also where no
+    // statistics know of the items due later. A due item that the claim did not take, beyond its count or locked by
+    // another transaction, is not counted. Beside it, whether the earliest pending report of the queue, one entry of
+    // its index on queue and due_at, is due at that now. These are consistent reads, which lock nothing, after the
+    // update and the scope rows of a scoped claim, so that they see the scopes this claim took.
+    private static string Claimed(string taken, string waiting)
     {
         return $"""
             UPDATE moltaro_work_step AS step
@@ -716,7 +730,28 @@ public sealed class MySqlWorkStore : IWorkStore
             WHERE step.flag = 2 AND item.state = 2
             ORDER BY step.position;
 
-            SELECT COUNT(*) FROM moltaro_work_step WHERE flag IS NOT NULL;
+            SELECT
+                claim.found,
+                TIMESTAMPDIFF(MICROSECOND, claim.now, (
+                    SELECT item.due_at
+                    FROM moltaro_work_item AS item FORCE INDEX (moltaro_work_item_waiting)
+                    WHERE item.queue = @queue AND item.state = 1 AND item.due_at > claim.now
+                        {waiting}
+                    ORDER BY item.due_at
+                    LIMIT 1
+                )) AS until_due,
+                COALESCE((
+                    SELECT report.due_at
+                    FROM moltaro_work_report AS report
+                    WHERE report.queue = @queue
+                    ORDER BY report.due_at
+                    LIMIT 1
+                ) <= claim.now, FALSE) AS report_due
+            FROM (
+                SELECT COUNT(*) AS found, COALESCE(MAX(at), UTC_TIMESTAMP(6)) AS now
+                FROM moltaro_work_step
+                WHERE flag IS NOT NULL
+            ) AS claim;
             """;
     }
 
@@ -726,7 +761,7 @@ public sealed class MySqlWorkStore : IWorkStore
         {Step}
         {LockClaimableSql}
         {TakeSql}
-        {Claimed("step.flag = 2")}
+        {Claimed("step.flag = 2", string.Empty)}
         """;
 
     // The candidates of a scoped claim, locked in one statement, as in LockClaimableSql, each with its scope (rule 10,
@@ -747,12 +782,12 @@ public sealed class MySqlWorkStore : IWorkStore
     // of its scope, and reads one entry, the scope's first, because its order is the whole prefix of the forced index;
     // ordered by due_at and id alone, MySQL sorts per row. The walk reads each due item it passes over, of a held scope
     // or behind an earlier item of its scope: where many items of one scope fall due before those of other scopes, a
-    // claim reads each of them.
+    // claim reads each of them. Each candidate records the statement's now in at, as in LockClaimableSql.
     private const string LockScopedClaimableSql =
         """
-        INSERT INTO moltaro_work_step (id, source, scope, flag)
+        INSERT INTO moltaro_work_step (id, source, scope, at, flag)
         (
-            SELECT ended.id, 1, ended.scope, 1
+            SELECT ended.id, 1, ended.scope, UTC_TIMESTAMP(6), 1
             FROM moltaro_work_item AS ended FORCE INDEX (moltaro_work_item_held)
             WHERE ended.queue = @queue AND ended.state = 2 AND ended.lease_until <= UTC_TIMESTAMP(6)
                 AND EXISTS (
@@ -765,7 +800,7 @@ public sealed class MySqlWorkStore : IWorkStore
         )
         UNION ALL
         (
-            SELECT due.id, 2, due.scope, 1
+            SELECT due.id, 2, due.scope, UTC_TIMESTAMP(6), 1
             FROM moltaro_work_item AS due FORCE INDEX (moltaro_work_item_waiting)
             WHERE due.queue = @queue AND due.state = 1 AND due.due_at <= UTC_TIMESTAMP(6)
                 AND (
@@ -822,15 +857,30 @@ public sealed class MySqlWorkStore : IWorkStore
                     WHERE hold.queue = @queue AND hold.scope = step.scope AND hold.item_id = step.id))
         """;
 
-    // The claim of a scoped queue, in one command, as ClaimSql with the scope rows: its candidates, the count it takes of
-    // them, the scope rows of those it takes, and its end.
+    // The waiting items whose due time a scoped claim counts, with the look's filter of the scopes: an item without a
+    // scope, and one whose scope has no row, the rows that this claim inserted included, a dependent subquery,
+    // NO_SEMIJOIN, so that no plan joins the scope rows of the whole queue. An item that waits behind an earlier item
+    // of its scope is counted, and the read passes each waiting item of a held scope that falls due before the first
+    // that passes.
+    private const string ScopedWaiting =
+        """
+        AND (
+            item.scope IS NULL
+            OR NOT EXISTS (
+                SELECT /*+ NO_SEMIJOIN() */ 1
+                FROM moltaro_work_scope AS hold
+                WHERE hold.queue = @queue AND hold.scope = item.scope))
+        """;
+
+    // The claim of a scoped queue, in one command, as ClaimSql with the scope rows: its candidates, the count it takes
+    // of them, the scope rows of those it takes, and its end.
     private static readonly string ClaimScopedSql =
         $"""
         {Step}
         {LockScopedClaimableSql}
         {TakeSql}
         {HoldScopesSql}
-        {Claimed(ScopedTaken)}
+        {Claimed(ScopedTaken, ScopedWaiting)}
         """;
 
     // The heartbeat of a batch, in one command. Each claim is a row of the temporary table, at its position in the
@@ -1641,8 +1691,8 @@ public sealed class MySqlWorkStore : IWorkStore
         }
     }
 
-    // A duration of NextDueSql, in microseconds: null where there is none, and zero where it is negative, a time that
-    // has passed.
+    // A duration of NextDueSql or of a claim, in microseconds: null where there is none, and zero where it is negative,
+    // a time that has passed.
     private static TimeSpan? DurationOf(MySqlDataReader reader, int ordinal)
     {
         if (reader.IsDBNull(ordinal))

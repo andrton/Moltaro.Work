@@ -6,11 +6,12 @@ namespace Moltaro.Work.TestSupport.Doubles;
 // records the transactions of its enqueues, the reasons of its retries and give-ups and each fenced write, and hands
 // out the claims a test gave it, each once; every fenced write succeeds, every heartbeat renews, and nothing falls due
 // later. A give-up makes its item dead and adds the item's pending report, due at the now of Clock, as a real give-up
-// does; AddReport adds one as a give-up of another process would. A take returns the due reports, the earliest first,
-// and moves each one's due time to the now of Clock plus its lease; a completion deletes the report while it has the
-// report's fence. A begin returns a FakeDbTransaction over a FakeDbConnection of its own, and Steps lists, in order,
-// each begin, each fenced write, and each commit and dispose of a begun transaction and of its connection, beside the
-// steps that a test adds. A test changes that with the properties below, each standing for what a real database does:
+// does; AddReport adds one as a give-up of another process would. A claim says a report is due when one is due by the
+// now of Clock, as a look's UntilReport of zero does. A take returns the due reports, the earliest first, and moves
+// each one's due time to the now of Clock plus its lease; a completion deletes the report while it has the report's
+// fence. A begin returns a FakeDbTransaction over a FakeDbConnection of its own, and Steps lists, in order, each begin,
+// each fenced write, and each commit and dispose of a begun transaction and of its connection, beside the steps that a
+// test adds. A test changes that with the properties below, each standing for what a real database does:
 // ClaimException, CompleteException, HeartbeatException and BeginException make that operation fail, as on an
 // unreachable database; EnqueueException makes an enqueue fail, as one that the database ended; GiveUpException has a
 // give-up commit and then fail, as one whose result was lost, and CommitException has each begun transaction do so at
@@ -20,6 +21,9 @@ namespace Moltaro.Work.TestSupport.Doubles;
 // write, as for a holder whose lease was reclaimed; Lock has every heartbeat neither renew nor refuse the claims of one
 // item, as when another transaction locks its row; HangNextHeartbeat has the next heartbeat wait until its token is
 // cancelled, as one that waits for a connection or a lock.
+//
+// UntilDue is what each claim says of the next due time, none by default; DuringClaim runs inside each claim before
+// its answer, as time passes while the claim's round trip is in flight.
 public sealed class HandOutWorkStore : IWorkStore
 {
     // Guards _claims, _enqueues, _reasons, _writes, _begun, _steps, _locked, _reports and _hangsNext, which the lanes of
@@ -77,6 +81,14 @@ public sealed class HandOutWorkStore : IWorkStore
     public Exception? DisposeException { get; set; }
 
     public bool RefusesWrites { get; set; }
+
+    // The time that each claim says until the queue's next waiting item falls due, from the claim's now by Clock; none
+    // by default, as nothing falls due later.
+    public TimeSpan? UntilDue { get; set; }
+
+    // Runs inside each claim after it read its now by Clock and before its answer, as time passes while a claim is in
+    // flight: a test advances its clock in it.
+    public Action? DuringClaim { get; set; }
 
     // The transactions of the enqueues so far, in order.
     public IReadOnlyList<DbTransaction> Enqueues
@@ -239,7 +251,8 @@ public sealed class HandOutWorkStore : IWorkStore
         }
     }
 
-    // More is claimable while claims are left to hand out, which a claim leaves only when it took its count.
+    // More is claimable while claims are left to hand out, which a claim leaves only when it took its count. The next
+    // due time is UntilDue, and a report is due once its due time is reached by the now of Clock.
     public Task<WorkClaimResult> ClaimAsync(
         WorkQueue queue,
         int count,
@@ -252,6 +265,8 @@ public sealed class HandOutWorkStore : IWorkStore
         }
 
         var claims = new List<WorkClaim>();
+        DateTimeOffset now = Clock.GetUtcNow();
+        WorkClaimResult result;
 
         lock (_lock)
         {
@@ -260,8 +275,17 @@ public sealed class HandOutWorkStore : IWorkStore
                 claims.Add(claim);
             }
 
-            return Task.FromResult(new WorkClaimResult(claims, MoreClaimable: _claims.Count > 0));
+            result = new WorkClaimResult(
+                claims,
+                MoreClaimable: _claims.Count > 0,
+                UntilDue,
+                ReportDue: _reports.Values.Any(pending => pending.DueAt <= now));
         }
+
+        // Outside the lock: a test's clock fires the timers that fall due as it advances.
+        DuringClaim?.Invoke();
+
+        return Task.FromResult(result);
     }
 
     public Task<WorkHeartbeatResult> HeartbeatAsync(

@@ -11,9 +11,9 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // enqueue moves its due time earlier only while its attempts are at zero, a mark to run again stays, a log or run key
 // stays active, and the reason stays as it was. Through a worker a defer is reported as Deferred and counted in
 // deferrals, not in retries; the worker sends no statement until the due time and claims the item then without a
-// signal, or hands it on once when no lane is free then; a defer after the stop began is written as a defer, and that
-// of a scoped item hands on once. That a holder whose lease was reclaimed cannot defer, and that a defer costs one
-// statement, RetriesConformance states with the other fenced writes.
+// signal, or hands it on once when no lane is free then, also when a look found an earlier item in its place; a defer
+// after the stop began is written as a defer, and that of a scoped item hands on once. That a holder whose lease was
+// reclaimed cannot defer, and that a defer costs one statement, RetriesConformance states with the other fenced writes.
 public abstract class DeferConformance
 {
     // The delay of a defer that a case moves the database's clock by, as the retries of the suite use theirs.
@@ -413,6 +413,90 @@ public abstract class DeferConformance
             await clock.WaitForTimersAsync(1, heartbeat + options.HeartbeatInterval, cancellationToken);
 
             Assert.Equal(wakes + 1, sets.Value);
+        }
+        finally
+        {
+            release.TrySetResult(WorkHandlerResult.Completed);
+        }
+    }
+
+    // The worker's first claim takes invoice-deferring, whose defer's due time the worker knows from its own write, and
+    // the look of the lane it frees finds the earlier due time of invoice-later in its place. The claim of
+    // invoice-later at that time fills the one lane and finds the defer's due time, which the busy worker hands on at
+    // that time. The member stands for another worker that has not looked since the defer: it is woken at the defer's
+    // due time with one set, and not before.
+    [Fact]
+    public async Task A_deferred_item_due_after_an_item_that_fills_the_one_lane_wakes_another_member_at_its_due_time_once()
+    {
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        var options = new WorkWorkerOptions { IdleBound = TimeSpan.FromHours(1) };
+        TimeSpan beat = options.HeartbeatInterval;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-deferring", null, cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-later", null, beat * 2, cancellationToken);
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        using var sets = new SignalSetCount(signals);
+        var client = new WorkClient(store, signals, clock);
+        var laterStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<WorkHandlerResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new DelegateHandler((item, _) =>
+        {
+            if (item.Key == "invoice-later")
+            {
+                laterStarted.TrySetResult();
+
+                return release.Task;
+            }
+
+            return Task.FromResult(WorkHandlerResult.Defer(beat * 4));
+        });
+        using ISignalSubscription other = signals.Subscribe("moltaro.work." + queue.Name, "moltaro.work");
+        Assert.Equal(SignalWaitResultEnum.Joined, await other.WaitAsync(null, cancellationToken));
+        Task<SignalWaitResultEnum> woken = other.WaitAsync(null, cancellationToken).AsTask();
+
+        await using var worker = ConformanceWorker.Start(client, queue, handler, options);
+
+        try
+        {
+            Assert.Equal(WorkAttemptOutcomeEnum.Deferred, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
+
+            // Both clocks move one heartbeat at a time: the free lane waits for invoice-later's due time.
+            for (int heartbeat = 1; heartbeat <= 2; heartbeat++)
+            {
+                await clock.WaitForTimerAsync(start + (beat * 2), cancellationToken);
+                Assert.False(woken.IsCompleted);
+
+                await _database.MoveClockAsync(queue, beat, cancellationToken);
+                clock.Advance(beat);
+            }
+
+            await laterStarted.Task.WaitAsync(cancellationToken);
+
+            // The heartbeats of invoice-later before the defer's due time hand nothing on.
+            for (int heartbeat = 3; heartbeat <= 4; heartbeat++)
+            {
+                await clock.WaitForTimersAsync(1, start + (beat * heartbeat), cancellationToken);
+                Assert.False(woken.IsCompleted);
+                Assert.Equal(0, sets.Value);
+
+                await _database.MoveClockAsync(queue, beat, cancellationToken);
+                clock.Advance(beat);
+            }
+
+            Assert.Equal(SignalWaitResultEnum.Signaled, await woken.WaitAsync(cancellationToken));
+            await sets.WaitForAsync(1, cancellationToken);
+            Assert.Equal(1, sets.Value);
+
+            // Once for that time: the next heartbeat of the busy worker sets the key no more.
+            await clock.WaitForTimersAsync(1, start + (beat * 5), cancellationToken);
+            clock.Advance(beat);
+            await clock.WaitForTimersAsync(1, start + (beat * 6), cancellationToken);
+
+            Assert.Equal(1, sets.Value);
         }
         finally
         {

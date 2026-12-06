@@ -10,8 +10,9 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // that locks an item delays its completion but no heartbeat, a completion that waits for such a transaction ends
 // cancelled when its token is cancelled and writes nothing (docs/storage.md, "Cancellation"), and the next claimable
 // time is the earliest due time or an ended lease, never a lease end to come; a look also counts the waiting items and
-// says since when the oldest due one is due. Every operation of the store called with a token that is already cancelled
-// ends cancelled and sends no statement.
+// says since when the oldest due one is due. A claim also says how long until the earliest waiting item that was not
+// due at its now falls due, counting no due item that a transaction locks and waiting for no lock. Every operation of
+// the store called with a token that is already cancelled ends cancelled and sends no statement.
 public abstract class ClaimsConformance
 {
     private readonly ConformanceDatabase _database;
@@ -213,6 +214,82 @@ public abstract class ClaimsConformance
         // Once the transaction ended, the item it locked is claimable.
         WorkClaim later = Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.Equal("invoice-2", later.Item.Key);
+    }
+
+    // The claim says the time from its own now, by the database's clock, and counts no item that was due then: neither
+    // the one it took nor one beyond its count, which MoreClaimable says, nor the end of a lease. The later item is
+    // enqueued first, so that the earliest due time, not the first row, is said. The claims hold their items for an
+    // hour, so that no move of the clock makes them claimable again.
+    [Fact]
+    public async Task A_claim_says_how_long_until_the_earliest_waiting_item_that_was_not_due_falls_due()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        TimeSpan lease = TimeSpan.FromHours(1);
+
+        WorkClaimResult empty = await store.ClaimAsync(queue, 5, lease, cancellationToken);
+        Assert.Empty(empty.Claims);
+        Assert.Null(empty.UntilDue);
+
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-a", null, cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-b", null, cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-d", null, TimeSpan.FromSeconds(60), cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-c", null, TimeSpan.FromSeconds(30), cancellationToken);
+
+        WorkClaimResult first = await store.ClaimAsync(queue, 1, lease, cancellationToken);
+        Assert.Equal("invoice-a", Assert.Single(first.Claims).Item.Key);
+        Assert.True(first.MoreClaimable);
+        Assert.InRange(first.UntilDue!.Value, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(30));
+
+        WorkClaimResult second = await store.ClaimAsync(queue, 5, lease, cancellationToken);
+        Assert.Equal("invoice-b", Assert.Single(second.Claims).Item.Key);
+        Assert.InRange(second.UntilDue!.Value, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(30));
+
+        await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(30), cancellationToken);
+        WorkClaimResult third = await store.ClaimAsync(queue, 5, lease, cancellationToken);
+        Assert.Equal("invoice-c", Assert.Single(third.Claims).Item.Key);
+        Assert.InRange(third.UntilDue!.Value, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(30));
+
+        await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(30), cancellationToken);
+        WorkClaimResult fourth = await store.ClaimAsync(queue, 5, lease, cancellationToken);
+        Assert.Equal("invoice-d", Assert.Single(fourth.Claims).Item.Key);
+        Assert.Null(fourth.UntilDue);
+
+        // Nothing waits, and the four items are held by claims whose leases run.
+        WorkClaimResult held = await store.ClaimAsync(queue, 5, lease, cancellationToken);
+        Assert.Empty(held.Claims);
+        Assert.Null(held.UntilDue);
+    }
+
+    // Each open transaction enqueues the key of an item, as a caller's request does, and keeps its row locked; the
+    // second enqueue's delay is longer than the item's, so the item stays due at its committed time. The due item that
+    // a transaction locks is not counted, because that transaction's end wakes a worker; the later one is, from its
+    // committed due time. The claim returns while both transactions are open.
+    [Fact]
+    public async Task A_claim_counts_no_due_item_that_an_open_transaction_locks_and_waits_for_no_lock()
+    {
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-a", null, cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-b", null, TimeSpan.FromSeconds(30), cancellationToken);
+
+        await using DbConnection lockingA = await _database.OpenConnectionAsync(cancellationToken);
+        await using DbTransaction transactionA = await lockingA.BeginTransactionAsync(cancellationToken);
+        await store.EnqueueAsync(transactionA, queue, "invoice-a", null, null, null, cancellationToken);
+        await using DbConnection lockingB = await _database.OpenConnectionAsync(cancellationToken);
+        await using DbTransaction transactionB = await lockingB.BeginTransactionAsync(cancellationToken);
+        await store.EnqueueAsync(transactionB, queue, "invoice-b", null, null, TimeSpan.FromSeconds(60), cancellationToken);
+
+        WorkClaimResult claimed = await store.ClaimAsync(queue, 5, ConformanceDatabase.Lease, cancellationToken);
+
+        Assert.Empty(claimed.Claims);
+        Assert.False(claimed.MoreClaimable);
+        Assert.InRange(claimed.UntilDue!.Value, TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(30));
+        await transactionA.RollbackAsync(cancellationToken);
+        await transactionB.RollbackAsync(cancellationToken);
     }
 
     [Fact]

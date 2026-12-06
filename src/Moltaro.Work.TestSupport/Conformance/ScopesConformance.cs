@@ -16,7 +16,8 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // an item keeps the scope of the enqueue that added it; a scope row exists exactly while an item of its scope is held
 // and names that item; and the next claimable time leaves out a waiting item whose scope is held, so that a worker
 // starts an item of another scope at its due time, sends no statement for an item behind a held scope, and starts the
-// next item of a scope once its hold ended.
+// next item of a scope once its hold ended. The next due time that a claim says leaves out a waiting item of a held
+// scope as well, the scopes that this claim took included.
 //
 // The scope rows are read with the same SQL in every provider, as an application reads the tables; the race
 // inserts its row with the same SQL as well.
@@ -314,6 +315,27 @@ public abstract class ScopesConformance
 
         Assert.Equal("invoice-taken", Assert.Single(claimed.Claims).Item.Key);
         Assert.False(claimed.MoreClaimable);
+    }
+
+    // customer-1 has x, due now, and y, due in 20 seconds; customer-2 is held by an earlier claim, and its item h
+    // waits, due in 10 seconds; customer-3 has z, due in 40 seconds. The claim takes x, and its next due time is z's:
+    // without the check of the held scopes it would be h's, and without the scopes that the claim took, y's.
+    [Fact]
+    public async Task A_scoped_claim_counts_no_item_of_a_held_scope_or_of_a_scope_it_took()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
+        IWorkStore store = _database.CreateStore();
+        await HoldScopeAsync(store, queue, "customer-2", cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-x", "customer-1", cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-y", "customer-1", TimeSpan.FromSeconds(20), cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-h", "customer-2", TimeSpan.FromSeconds(10), cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-z", "customer-3", TimeSpan.FromSeconds(40), cancellationToken);
+
+        WorkClaimResult claimed = await store.ClaimAsync(queue, 5, ConformanceDatabase.Lease, cancellationToken);
+
+        Assert.Equal("invoice-x", Assert.Single(claimed.Claims).Item.Key);
+        Assert.InRange(claimed.UntilDue!.Value, TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(40));
     }
 
     [Fact]

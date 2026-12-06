@@ -206,8 +206,21 @@ public sealed class SqlServerWorkStore : IWorkStore
                 var claims = new List<WorkClaim>(count);
                 bool moreClaimable = false;
 
+                TimeSpan? untilDue = null;
+                bool reportDue = false;
+
+                // Every row carries the next due time and the due report; a claim that took nothing returns one row
+                // with no item.
                 while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
+                    untilDue = DurationOf(reader, 7);
+                    reportDue = reader.GetBoolean(8);
+
+                    if (reader.IsDBNull(0))
+                    {
+                        continue;
+                    }
+
                     var item = new WorkItem(
                         queue,
                         id: reader.GetInt64(0),
@@ -220,7 +233,7 @@ public sealed class SqlServerWorkStore : IWorkStore
                     moreClaimable = reader.GetBoolean(6);
                 }
 
-                return new WorkClaimResult(claims, moreClaimable);
+                return new WorkClaimResult(claims, moreClaimable, untilDue, reportDue);
             },
             commitWithoutToken: false,
             cancellationToken);
@@ -646,7 +659,16 @@ public sealed class SqlServerWorkStore : IWorkStore
     // taken a new fence, counts its attempt and leases it from the database's now, through the primary key. More is
     // claimable when the claim read an item beyond its count and took its count, so a claim that lost a race for a
     // scope reports none. The row it read and did not take stays locked until its transaction ends, a moment later.
-    private static string Claimed(string taken)
+    //
+    // The last SELECT reads the claims from a derived table of one row, so that a claim that takes nothing returns that
+    // row alone and its two values are read once, not once per claim. From @now, as a read of the row versions that
+    // waits for no lock, until_due is the time until the earliest waiting item that is not due and passes waiting, read
+    // from the first entry of the filtered waiting index after @now, as the look reads it, so that no statistics make
+    // it read every entry; a due item that the claim did not take, beyond its count or locked by another transaction,
+    // is not counted. report_due says whether the earliest pending report of the queue, one entry of its index on queue
+    // and due_at, is due. It reads after the update and after the scope rows of a scoped claim, so that it sees the
+    // scopes this claim took. An item that commits between the statements of the batch comes with a wake of its own.
+    private static string Claimed(string taken, string waiting)
     {
         return $"""
             DECLARE @claimed TABLE (
@@ -672,9 +694,31 @@ public sealed class SqlServerWorkStore : IWorkStore
 
             DECLARE @taken int = @@ROWCOUNT;
 
-            SELECT id, item_key, scope, payload, attempts, fence, CAST(CASE WHEN @found > @count AND @taken = @count THEN 1 ELSE 0 END AS bit)
-            FROM @claimed
-            ORDER BY position;
+            SELECT
+                claimed.id, claimed.item_key, claimed.scope, claimed.payload, claimed.attempts, claimed.fence,
+                CAST(CASE WHEN @found > @count AND @taken = @count THEN 1 ELSE 0 END AS bit),
+                next_due.until_due, next_due.report_due
+            FROM (
+                SELECT
+                    DATEDIFF_BIG(
+                        microsecond,
+                        @now,
+                        (
+                            SELECT TOP (1) item.due_at
+                            FROM moltaro_work_item AS item WITH (INDEX (moltaro_work_item_waiting))
+                            WHERE item.queue = @queue AND item.state = 1 AND item.due_at > @now
+                                {waiting}
+                            ORDER BY item.due_at
+                        )) AS until_due,
+                    CAST(CASE WHEN (
+                        SELECT TOP (1) report.due_at
+                        FROM moltaro_work_report AS report
+                        WHERE report.queue = @queue
+                        ORDER BY report.due_at
+                    ) <= @now THEN 1 ELSE 0 END AS bit) AS report_due
+            ) AS next_due
+            LEFT JOIN @claimed AS claimed ON 1 = 1
+            ORDER BY claimed.position;
             """;
     }
 
@@ -700,7 +744,7 @@ public sealed class SqlServerWorkStore : IWorkStore
 
         DECLARE @found int = @ended + @@ROWCOUNT;
 
-        {Claimed("candidate.position <= @count")}
+        {Claimed("candidate.position <= @count", string.Empty)}
         """;
 
     // The claim of a scoped queue, in one batch, as ClaimSql with the scope rows (rule 10, D9). A held item whose lease
@@ -791,7 +835,7 @@ public sealed class SqlServerWorkStore : IWorkStore
             SET @next += 1;
         END;
 
-        {Claimed(ScopedTaken)}
+        {Claimed(ScopedTaken, ScopedWaiting)}
         """;
 
     // The candidates that a scoped claim takes: within its count, a held item whose lease ended, which its scope row
@@ -803,6 +847,20 @@ public sealed class SqlServerWorkStore : IWorkStore
                 candidate.source = 1
                 OR candidate.scope IS NULL
                 OR EXISTS (SELECT 1 FROM @hold AS hold WHERE hold.id = candidate.id AND hold.added = 1))
+        """;
+
+    // The waiting items whose due time a scoped claim counts, with the look's filter of the scopes: an item without a
+    // scope, and one whose scope has no row, the rows that this claim inserted included. An item that waits behind an
+    // earlier item of its scope is counted, and the read passes each waiting item of a held scope that falls due before
+    // the first that passes, each with a forced seek of the scope rows, as in ClaimScopedSql.
+    private const string ScopedWaiting =
+        """
+        AND (
+            item.scope IS NULL
+            OR NOT EXISTS (
+                SELECT 1
+                FROM moltaro_work_scope AS hold WITH (FORCESEEK)
+                WHERE hold.queue = @queue AND hold.scope = item.scope))
         """;
 
     // The heartbeat of a batch, in one batch of statements. It locks the rows of the claims it can through the primary
@@ -1517,8 +1575,8 @@ public sealed class SqlServerWorkStore : IWorkStore
         }
     }
 
-    // A duration of NextDueSql, in microseconds: null where there is none, and zero where it is negative, a time that
-    // has passed.
+    // A duration of NextDueSql or of a claim, in microseconds: null where there is none, and zero where it is negative,
+    // a time that has passed.
     private static TimeSpan? DurationOf(SqlDataReader reader, int ordinal)
     {
         if (reader.IsDBNull(ordinal))
