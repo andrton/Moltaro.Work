@@ -2,9 +2,10 @@ using Moltaro.Work.Policy;
 
 namespace Moltaro.Work;
 
-// The attempts on a worker's lanes and their leases. Every member runs on the worker's loop, or is awaited by it, so the
-// loop alone reads and changes the lanes, and it owns the attempts' token sources: an attempt is disposed when it is
-// taken out, never while a heartbeat may renew it.
+// The attempts and the reports of dead items on a worker's lanes, and the leases of the attempts. Every member runs on
+// the worker's loop, or is awaited by it, so the loop alone reads and changes the lanes, and it owns the token sources
+// of the attempts and the reports: each is disposed when it is taken out, never while a heartbeat may renew an attempt.
+// A report takes a lane as an attempt does; it has no heartbeat.
 internal sealed class WorkLanes
 {
     private readonly WorkWorker _worker;
@@ -14,9 +15,13 @@ internal sealed class WorkLanes
     // The run of each attempt on a lane, with its attempt. Start adds a run, and TakeEnded takes an ended one out.
     private readonly Dictionary<Task<WorkAttemptEndedEventArgs>, WorkAttempt> _running = [];
 
-    // The first end among the runs of _running, made again only when an attempt starts or an end is taken out, so that
-    // a wait registers no continuation on every run each time; null while no attempt runs.
-    private Task<Task<WorkAttemptEndedEventArgs>>? _firstEnd;
+    // The run of each report on a lane, with its report. StartReport adds a run, and TakeEndedReport takes an ended one
+    // out.
+    private readonly Dictionary<Task<Exception?>, WorkReport> _reports = [];
+
+    // The first end among the runs of _running and _reports, made again only when a run starts or an end is taken out,
+    // so that a wait registers no continuation on every run each time; null while no lane is busy.
+    private Task<Task>? _firstEnd;
 
     // When the last heartbeat began, by the client's clock, whether it sent a statement or not; null before the first.
     private DateTimeOffset? _lastHeartbeatAt;
@@ -35,8 +40,8 @@ internal sealed class WorkLanes
         _stoppingToken = stoppingToken;
     }
 
-    // The lanes that run no attempt.
-    public int Free => _worker.Lanes - _running.Count;
+    // The lanes that run neither an attempt nor a report.
+    public int Free => _worker.Lanes - _running.Count - _reports.Count;
 
     // When the next heartbeat is due, by the client's clock; null while no attempt runs. It is HeartbeatInterval after
     // the earliest renewal of the running attempts, or after the last heartbeat when that began later, so that an
@@ -76,23 +81,37 @@ internal sealed class WorkLanes
         var attempt = new WorkAttempt(_worker, claim, claimSentAt, _stoppingToken);
 
         _running.Add(Task.Run(attempt.RunAsync), attempt);
-        _firstEnd = Task.WhenAny(_running.Keys);
+        _firstEnd = FirstEnd();
     }
 
-    // Completes when an attempt has ended, as its RunAsync completed; TakeEnded then takes it out. Null while no attempt
-    // runs. It changes nothing of the lanes.
+    // Starts the report of a dead item on a free lane; takeSentAt is when its take was sent, and takenAt when the take
+    // had returned, by the client's clock. The report runs on the thread pool, so that no handler runs on the worker's
+    // loop.
+    public void StartReport(WorkDeadReport report, DateTimeOffset takeSentAt, DateTimeOffset takenAt)
+    {
+        var running = new WorkReport(_worker, report, takeSentAt, takenAt, _stoppingToken);
+
+        _reports.Add(Task.Run(running.RunAsync), running);
+        _firstEnd = FirstEnd();
+    }
+
+    // Completes when an attempt or a report has ended, as its RunAsync completed; TakeEnded or TakeEndedReport then
+    // takes it out, as ReportEnded tells. Null while no lane is busy. It changes nothing of the lanes.
     public Task? Ended => _firstEnd;
 
-    // Once Ended completed, takes the attempt whose run ended out of the lanes, its lane free again, disposes it, and
-    // returns that run for the loop to report. A run that ended cancelled, as when the store's write threw
+    // Once Ended completed, whether the run that ended is a report's.
+    public bool ReportEnded => _firstEnd!.Result is Task<Exception?>;
+
+    // Once Ended completed with an attempt's run, takes that attempt out of the lanes, its lane free again, disposes it,
+    // and returns its run for the loop to report. A run that ended cancelled, as when the store's write threw
     // OperationCanceledException without a cancellation of its own, has nothing written to report.
     public Task<WorkAttemptEndedEventArgs> TakeEnded()
     {
-        Task<WorkAttemptEndedEventArgs> ended = _firstEnd!.Result;
+        var ended = (Task<WorkAttemptEndedEventArgs>)_firstEnd!.Result;
 
         _running.Remove(ended, out WorkAttempt? attempt);
         attempt!.Dispose();
-        _firstEnd = _running.Count > 0 ? Task.WhenAny(_running.Keys) : null;
+        _firstEnd = FirstEnd();
 
         if (_running.Count == 0)
         {
@@ -101,6 +120,19 @@ internal sealed class WorkLanes
         }
 
         return ended;
+    }
+
+    // Once Ended completed with a report's run, takes that report out of the lanes, its lane free again, disposes it,
+    // and returns it with its run for the loop to report.
+    public (WorkReport Report, Task<Exception?> Run) TakeEndedReport()
+    {
+        var ended = (Task<Exception?>)_firstEnd!.Result;
+
+        _reports.Remove(ended, out WorkReport? report);
+        report!.Dispose();
+        _firstEnd = FirstEnd();
+
+        return (report, ended);
     }
 
     // One HeartbeatAsync for the attempts still renewed, which leaves out each lease whose end LeasePolicy gives as
@@ -161,5 +193,16 @@ internal sealed class WorkLanes
 
             throw;
         }
+    }
+
+    // The first end among the runs of the attempts and the reports; null while no lane is busy.
+    private Task<Task>? FirstEnd()
+    {
+        if (_running.Count + _reports.Count == 0)
+        {
+            return null;
+        }
+
+        return Task.WhenAny(_running.Keys.Concat<Task>(_reports.Keys));
     }
 }

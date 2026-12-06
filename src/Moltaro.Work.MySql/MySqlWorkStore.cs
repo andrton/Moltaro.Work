@@ -23,8 +23,10 @@ namespace Moltaro.Work.MySql;
 /// table only where it is missing and writes its version last, so a version proves the tables of its step: where the
 /// version is missing or earlier, <see cref="ApplySchemaAsync"/> runs the scripts after it as they are, which completes
 /// what a call, a script or a migration tool that failed halfway left. The version write of version 2 inserts 2 and
-/// deletes 1. A row 1 that a run of the script of version 1 inserts after that write changes nothing, because the store
-/// reads the highest version, and the next call of <see cref="ApplySchemaAsync"/> deletes it.
+/// deletes 1. A row 1 that a run of the script of version 1 inserts after that write, or that a step 2 stopped between
+/// its insert and its delete leaves, leaves this store reading the highest version, and the next call of
+/// <see cref="ApplySchemaAsync"/> deletes it. Until then a process of 0.1 that starts finds version 1 and runs on
+/// version 2, and the items it gives up get no report of a dead item.
 /// </para>
 /// <para>
 /// The transactions of its own operations run at READ COMMITTED, which it sets on each. The caller's transaction of
@@ -392,6 +394,7 @@ public sealed class MySqlWorkStore : IWorkStore
                 return new WorkNextDue(
                     UntilClaimable: untilClaimable,
                     UntilExpired: Earlier(DurationOf(reader, 2), DurationOf(reader, 3)),
+                    UntilReport: DurationOf(reader, 6),
                     Depth: reader.GetInt64(4),
                     OldestDueAge: DurationOf(reader, 5));
             },
@@ -418,16 +421,69 @@ public sealed class MySqlWorkStore : IWorkStore
             cancellationToken);
     }
 
+    /// <inheritdoc/>
+    public Task<IReadOnlyList<WorkDeadReport>> TakeReportsAsync(
+        WorkQueue queue,
+        int count,
+        TimeSpan lease,
+        CancellationToken cancellationToken)
+    {
+        return InOwnTransactionAsync<IReadOnlyList<WorkDeadReport>>(
+            async (connection, transaction) =>
+            {
+                await using var take = new MySqlCommand(TakeReportsSql, connection, transaction);
+                take.Parameters.Add(QueueParameter(queue));
+                take.Parameters.Add(new MySqlParameter("@count", MySqlDbType.Int32) { Value = count });
+                take.Parameters.Add(new MySqlParameter("@lease", MySqlDbType.Int64) { Value = ToMicroseconds(lease) });
+
+                await using MySqlDataReader reader = await take.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                var reports = new List<WorkDeadReport>(count);
+
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    var item = new WorkItem(
+                        queue,
+                        id: reader.GetInt64(0),
+                        key: reader.IsDBNull(1) ? null : reader.GetString(1),
+                        scope: reader.IsDBNull(2) ? null : reader.GetString(2),
+                        payload: reader.IsDBNull(3) ? null : reader.GetString(3),
+                        attempt: reader.GetInt32(4));
+
+                    reports.Add(new WorkDeadReport(item, reason: reader.GetString(5), fence: reader.GetInt64(6)));
+                }
+
+                return reports;
+            },
+            commitWithoutToken: false,
+            cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<bool> CompleteReportAsync(WorkDeadReport report, CancellationToken cancellationToken)
+    {
+        return InOwnTransactionAsync(
+            async (connection, transaction) =>
+            {
+                await using var complete = new MySqlCommand(CompleteReportSql, connection, transaction);
+                complete.Parameters.Add(new MySqlParameter("@item_id", MySqlDbType.Int64) { Value = report.Item.Id });
+                complete.Parameters.Add(new MySqlParameter("@fence", MySqlDbType.Int64) { Value = report.Fence });
+
+                return await complete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
+            },
+            commitWithoutToken: false,
+            cancellationToken);
+    }
+
     // The error of an insert of a primary key that another row holds: of the row of version 1 that another call of
     // ApplySchemaAsync, or a migration tool, inserted.
     private const int DuplicateEntry = 1062;
 
     // The temporary table of the session through which the statements of one operation of the store pass the items it
     // works on to each other: the claim's candidates, the heartbeat's claims, the item a fenced write holds, the dead item
-    // a requeue puts back, the expired items of a delete. A statement may read it once only (1137). MySQL creates it
-    // without committing the transaction, and a pooled connection whose application turned ConnectionReset off keeps it,
-    // so each command creates it where it is missing and empties it first. position orders its rows, in the order of
-    // their insert; flag marks a row as the operation decides it, as each statement says.
+    // a requeue puts back, the expired items of a delete, the reports a take locked. A statement may read it once only
+    // (1137). MySQL creates it without committing the transaction, and a pooled connection whose application turned
+    // ConnectionReset off keeps it, so each command creates it where it is missing and empties it first. position orders
+    // its rows, in the order of their insert; flag marks a row as the operation decides it, as each statement says.
     //
     // Every UPDATE and DELETE that joins it to another table, the item table, the scope table or a table of the active
     // keys, names it first and reads the other table through its primary key, moltaro_work_step STRAIGHT_JOIN <table>
@@ -883,6 +939,13 @@ public sealed class MySqlWorkStore : IWorkStore
     // enqueue of a dead item would revive it: waiting at the mark's due time, with its attempts at zero and the
     // reason kept. A log or run item never has a mark. MySQL assigns the columns of an update of several tables in no
     // promised order, so every assignment reads the record or its own column as it was.
+    //
+    // An item that became dead, one without a mark, gets its pending report in the same command, due at the database's
+    // now, with the claim's fence, which the update keeps; ON DUPLICATE KEY UPDATE replaces the stale report of an
+    // earlier death, and a revived item gets none. The insert comes after the item's row was locked, the lock order of
+    // docs/storage.md. It waits for a take that has locked the stale report, which reads the item as held and deletes the
+    // report; the insert then adds the report. No other transaction adds a report of the item, because a give-up of the
+    // item holds its row.
     private static readonly string GiveUp =
         $"""
         UPDATE moltaro_work_step AS step
@@ -894,6 +957,12 @@ public sealed class MySqlWorkStore : IWorkStore
             item.attempts = CASE WHEN step.at IS NULL THEN item.attempts ELSE 0 END,
             item.finished_at = CASE WHEN step.at IS NULL THEN UTC_TIMESTAMP(6) END,
             item.reason = @reason;
+
+        INSERT INTO moltaro_work_report (item_id, queue, fence, due_at)
+        SELECT id, @queue, @fence, UTC_TIMESTAMP(6)
+        FROM moltaro_work_step
+        WHERE at IS NULL
+        ON DUPLICATE KEY UPDATE fence = @fence, due_at = UTC_TIMESTAMP(6);
 
         {FreeKey("WHERE NOT @coalescing")}
         """;
@@ -1059,6 +1128,67 @@ public sealed class MySqlWorkStore : IWorkStore
     // The delete of a queue of logs or runs, whose ended items gave up their keys.
     private static readonly string DeleteExpiredWithPayloadSql = DeleteExpiredSql("", "");
 
+    // The take of a queue's due reports (rule 13), in one command, by the lock order of docs/storage.md. The first
+    // statement reads the due reports in the order of due_at and item_id through the index on queue and due_at by a
+    // consistent read, and locks each through the primary key, skipping a report that another transaction locks, a
+    // give-up that replaces it, another take or a completion, and judges it by its due_at as it is then; LIMIT counts the
+    // reports locked, which it records, and it locks no item. Each statement after it reads anew, at READ COMMITTED, so
+    // that no item is older than the report locked. The second marks a locked report live, flag 2, where its item is
+    // dead with its fence; it is an UPDATE of the temporary table alone, whose subquery MySQL reads as a consistent read,
+    // which locks no item, where a join of the item table in an update of several tables would lock the item's row and
+    // could wait for a give-up that waits for the report. Every other locked report is stale, its item requeued,
+    // revived, claimed again or deleted, and is deleted; a live report's due time moves to the database's now plus the
+    // lease. The live reports come back in the order of the lock, as their items were last claimed, with the items'
+    // reasons. The last read checks the item again: an item requeued or deleted after the mark leaves its report leased
+    // and not returned, and the take after the lease deletes it.
+    private static readonly string TakeReportsSql =
+        $"""
+        {Step}
+        INSERT INTO moltaro_work_step (id)
+        SELECT due.item_id
+        FROM moltaro_work_report AS due FORCE INDEX (moltaro_work_report_due)
+        WHERE due.queue = @queue AND due.due_at <= UTC_TIMESTAMP(6)
+            AND EXISTS (
+                SELECT /*+ NO_SEMIJOIN() */ 1
+                FROM moltaro_work_report AS report
+                WHERE report.item_id = due.item_id AND report.due_at <= UTC_TIMESTAMP(6)
+                FOR UPDATE SKIP LOCKED)
+        ORDER BY due.due_at, due.item_id
+        LIMIT @count;
+
+        UPDATE moltaro_work_step AS step
+        SET step.flag = (
+            SELECT 2
+            FROM moltaro_work_report AS report
+            JOIN moltaro_work_item AS item ON item.id = report.item_id
+            WHERE report.item_id = step.id AND item.state = 4 AND item.fence = report.fence);
+
+        DELETE report
+        FROM moltaro_work_step AS step
+        STRAIGHT_JOIN moltaro_work_report AS report FORCE INDEX (PRIMARY) ON report.item_id = step.id
+        WHERE step.flag IS NULL;
+
+        UPDATE moltaro_work_step AS step
+        STRAIGHT_JOIN moltaro_work_report AS report FORCE INDEX (PRIMARY) ON report.item_id = step.id
+        SET report.due_at = UTC_TIMESTAMP(6) + INTERVAL @lease MICROSECOND
+        WHERE step.flag = 2;
+
+        SELECT item.id, item.item_key, item.scope, item.payload, item.attempts, item.reason, report.fence
+        FROM moltaro_work_step AS step
+        JOIN moltaro_work_report AS report ON report.item_id = step.id
+        JOIN moltaro_work_item AS item ON item.id = step.id
+        WHERE step.flag = 2 AND item.state = 4 AND item.fence = report.fence
+        ORDER BY step.position;
+        """;
+
+    // The completion of a report: the row is deleted while it has the report's fence, in one statement that locks the
+    // report alone.
+    private const string CompleteReportSql =
+        """
+        DELETE FROM moltaro_work_report
+        WHERE item_id = @item_id AND fence = @fence
+        """;
+
     // The next due times of a queue, in one statement, as durations in microseconds from UTC_TIMESTAMP(6), one instant
     // within the statement; negative once the time has passed, and NULL where there is none. The store takes the earlier
     // of the pair of expiries. An item is claimable at once while a held item's lease has ended, and otherwise when the
@@ -1071,7 +1201,9 @@ public sealed class MySqlWorkStore : IWorkStore
     // waiting item, one with a scope as well, which a process that declared the queue scoped may have left and which
     // ClaimSql claims. The earliest finished and dead item are each read in order from the first entry of its range of
     // an index. For the gauges, the statement counts the queue's waiting items through the waiting index, whose time
-    // grows with them, and reads the earliest due one; the age is NULL when no waiting item is due.
+    // grows with them, and reads the earliest due one; the age is NULL when no waiting item is due. The next report is
+    // the earliest due_at of the queue's pending reports, read from the first entry of its range of the index on queue
+    // and due_at, a stale report included.
     private const string NextDueSql =
         """
         SELECT
@@ -1114,7 +1246,14 @@ public sealed class MySqlWorkStore : IWorkStore
                 WHERE queue = @queue AND state = 1 AND due_at <= UTC_TIMESTAMP(6)
                 ORDER BY due_at
                 LIMIT 1
-            ) AS oldest_due_age
+            ) AS oldest_due_age,
+            TIMESTAMPDIFF(MICROSECOND, UTC_TIMESTAMP(6), (
+                SELECT due_at
+                FROM moltaro_work_report
+                WHERE queue = @queue
+                ORDER BY due_at
+                LIMIT 1
+            )) AS until_report
         """;
 
     // Whether the connection's database, its default schema, has the version table.

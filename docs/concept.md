@@ -70,6 +70,7 @@ dashboard.
 | Fence | A token issued with each claim; every later write of that holder must present it |
 | Attempt | One claim of an item |
 | Dead item | An item given up after its last attempt, kept with its reason |
+| Report | The call of the queue's handler for a dead item, with the item and its reason: pending from the give-up that made the item dead until a call succeeds |
 | Retention | How long finished and dead items are kept before they are deleted |
 
 ### Shapes
@@ -130,6 +131,11 @@ dashboard.
     dead items, and deletion runs in bounded batches.
 12. **The database's clock decides.** Due times and lease ends are compared with the time of
     the database, so workers on machines with different clocks agree.
+13. **A dead item is reported.** The give-up that makes an item dead writes its pending report
+    in the same statement, and a worker of the queue calls the handler for it, on a lane beside
+    attempts. At least once: a report that fails, or whose worker dies, is called again after
+    its lease, until a call succeeds, the item is requeued or revived first, or retention
+    deletes it. A coalescing item that its give-up revives is not dead, and is not reported.
 
 Exactly-once execution, ordering across scopes and priorities are not provided.
 
@@ -139,8 +145,10 @@ A provider implements the store operations of the core for one database:
 - enqueue, including the coalescing upsert;
 - claim a batch;
 - heartbeat;
-- complete, retry, give up and release with a delay, all fenced;
+- complete, retry, give up and release with a delay, all fenced; a give-up that makes an
+  item dead writes its pending report;
 - requeue;
+- take the due reports of dead items, and complete a report;
 - the earliest due time;
 - apply the schema where it is missing or older;
 - check the database: the schema's version and the settings the provider needs;
@@ -196,6 +204,7 @@ the host stops.
 | D14 | Versions stay 0.x until a first production adopter runs on the library | Freedom to fix the design before promising compatibility |
 | D15 | Packages on nuget.org, published by GitHub Actions from a version tag through Trusted Publishing; releases are regular versions | Free, no token to restore, no stored secret |
 | D16 | KISS: the scope is durable background work; requests outside it are declined or noted as planned | The value is a small library a team can read and trust |
+| D17 | Every dead item is reported to its queue's handler, at least once, from a pending report that the give-up writes in the database; a worker takes due reports as it claims items, without a backoff, a limit or a read API of its own | An application learns of every dead item, also one that died without its handler or while no worker ran, and keeps its own records of failed work without reading the library's tables |
 
 ## 7. Non-goals and possible later work
 
@@ -253,6 +262,7 @@ which each provider's test project runs on its real database.
 | 10. Scope serializes | Conformance, `ScopesConformance`: no claim while an item of the scope is held, also under concurrent claimers |
 | 11. Nothing grows forever | Conformance, `RetentionConformance`: bounded batches, never an item that is not finished or dead; policy, `WaitDeadlineTests`: the wait includes the next expiry |
 | 12. The database's clock decides | The review of the SQL: every comparison of a due time or a lease end uses the database's time function, and no provider sends a time of the worker |
+| 13. A dead item is reported | Conformance, `DeadReportsConformance`: each way an item dies is reported with its reason, again after a failed call or a crash, never twice within a lease, never for a revived item, and a stale report is dropped; policy, `WaitDeadlineTests` and `WaitStateTests`: the wait includes the next report |
 
 **Performance targets.** A target that is exact is asserted by a test; a time is measured by a
 measurement program, never by a gating test:

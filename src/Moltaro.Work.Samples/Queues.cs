@@ -78,4 +78,10 @@ internal static class Queues
 
     // 12: one run per build of an application, which waits while an apply of the same application runs.
     public static readonly WorkQueue Builds = new("builds", WorkShapeEnum.Run);
+
+    // 13: one run per export to a partner, whose run record the application keeps; dead after two failed attempts.
+    public static readonly WorkQueue PartnerExports = new(
+        "partner-exports",
+        WorkShapeEnum.Run,
+        new WorkQueueOptions { AttemptLimit = 2, RetryDelay = TimeSpan.FromMilliseconds(200) });
 }

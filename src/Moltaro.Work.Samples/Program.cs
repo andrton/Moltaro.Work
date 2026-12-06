@@ -1,4 +1,5 @@
 using Moltaro.Work.Samples;
+using Moltaro.Work.Samples.DeadItems;
 using Moltaro.Work.Samples.Defer;
 using Moltaro.Work.Samples.Deployment;
 using Moltaro.Work.Samples.EfCore;
@@ -75,3 +76,7 @@ await CollectingMetrics.RunAsync(connectionString, CancellationToken.None);
 Console.WriteLine();
 Console.WriteLine("== 12 Deferring work");
 await DeferringWork.RunAsync(connectionString, CancellationToken.None);
+
+Console.WriteLine();
+Console.WriteLine("== 13 Reporting dead items");
+await ReportingDeadItems.RunAsync(connectionString, CancellationToken.None);

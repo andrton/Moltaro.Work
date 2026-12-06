@@ -192,12 +192,13 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
     }
 
     // The one operation of this project that moves the database's clock: every time of the queue's items, NULL staying
-    // NULL, is shifted back, by whole microseconds, as the store adds its durations. It runs at READ COMMITTED, whatever
-    // the server's default, so that it locks the queue's rows alone and no gap. The queue's items are read first by a
-    // consistent read, which locks nothing, and then updated through the primary key, which locks each row before its
-    // entries of the indexes, as the store's writes do: so the update waits for no row of another case's queue, and
-    // never deadlocks with a heartbeat or a write of the queue's own items, which a locking read of an index that
-    // begins with the queue, taking its entries before the rows, did.
+    // NULL, and the due time of each of its pending reports are shifted back, by whole microseconds, as the store adds
+    // its durations. It runs at READ COMMITTED, whatever the server's default, so that it locks the queue's rows alone
+    // and no gap. The queue's items and reports are read first by a consistent read, which locks nothing, and then
+    // updated through the primary key, which locks each row before its entries of the indexes, as the store's writes
+    // do: so the update waits for no row of another case's queue, and never deadlocks with a heartbeat or a write of the
+    // queue's own items, which a locking read of an index that begins with the queue, taking its entries before the
+    // rows, did.
     public override async Task MoveClockAsync(WorkQueue queue, TimeSpan by, CancellationToken cancellationToken)
     {
         await using MySqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
@@ -227,6 +228,34 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
                     claimed_at = claimed_at - INTERVAL @microseconds MICROSECOND,
                     finished_at = finished_at - INTERVAL @microseconds MICROSECOND
                 WHERE id IN ({string.Join(", ", ids.Select(id => id.ToString(CultureInfo.InvariantCulture)))})
+                """,
+                connection,
+                transaction);
+            command.Parameters.Add(new MySqlParameter("@microseconds", MySqlDbType.Int64) { Value = by.Ticks / TimeSpan.TicksPerMicrosecond });
+
+            await command.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        var reports = new List<long>();
+
+        await using (var read = new MySqlCommand("SELECT item_id FROM moltaro_work_report WHERE queue = @queue", connection, transaction))
+        {
+            read.Parameters.Add(new MySqlParameter("@queue", MySqlDbType.VarChar) { Value = queue.Name });
+            await using MySqlDataReader reader = await read.ExecuteReaderAsync(cancellationToken);
+
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                reports.Add(reader.GetInt64(0));
+            }
+        }
+
+        if (reports.Count > 0)
+        {
+            await using var command = new MySqlCommand(
+                $"""
+                UPDATE moltaro_work_report
+                SET due_at = due_at - INTERVAL @microseconds MICROSECOND
+                WHERE item_id IN ({string.Join(", ", reports.Select(id => id.ToString(CultureInfo.InvariantCulture)))})
                 """,
                 connection,
                 transaction);

@@ -15,6 +15,11 @@ namespace Moltaro.Work;
 /// dead item its <see cref="WorkQueue.DeadRetention"/>, whichever comes first: zero when one already has;
 /// <see langword="null"/> when there is none.
 /// </param>
+/// <param name="UntilReport">
+/// The time until the queue's next pending report of a dead item may be taken: zero when one is due;
+/// <see langword="null"/> when none is pending. A report is due from the give-up that added it, and again once the
+/// lease of its last take has ended.
+/// </param>
 /// <param name="Depth">
 /// The number of the queue's waiting items, due or not. Held, finished and dead items do not count.
 /// </param>
@@ -24,9 +29,15 @@ namespace Moltaro.Work;
 /// one whose scope is held included, and no held item whose lease has ended.
 /// </param>
 /// <remarks>
-/// The times are durations, not instants, so that no two clocks are compared: the worker adds the shorter of
-/// <paramref name="UntilClaimable"/> and <paramref name="UntilExpired"/>, bounded by its idle bound, to the now of its
-/// client's clock to find the deadline of its wait. <paramref name="Depth"/> and <paramref name="OldestDueAge"/> are
+/// The times are durations, not instants, so that no two clocks are compared: the worker adds the shortest of
+/// <paramref name="UntilClaimable"/>, <paramref name="UntilReport"/> and <paramref name="UntilExpired"/>, bounded by its
+/// idle bound, to the now of its client's clock to find the deadline of its wait; <paramref name="UntilReport"/> only
+/// while it has a free lane. <paramref name="Depth"/> and <paramref name="OldestDueAge"/> are
 /// what the gauges of <see cref="WorkMetrics"/> report.
 /// </remarks>
-public readonly record struct WorkNextDue(TimeSpan? UntilClaimable, TimeSpan? UntilExpired, long Depth, TimeSpan? OldestDueAge);
+public readonly record struct WorkNextDue(
+    TimeSpan? UntilClaimable,
+    TimeSpan? UntilExpired,
+    TimeSpan? UntilReport,
+    long Depth,
+    TimeSpan? OldestDueAge);

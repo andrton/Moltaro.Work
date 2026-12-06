@@ -106,6 +106,20 @@ internal sealed class RecordingWorkStore : IWorkStore
         throw NotExpected();
     }
 
+    public Task<IReadOnlyList<WorkDeadReport>> TakeReportsAsync(
+        WorkQueue queue,
+        int count,
+        TimeSpan lease,
+        CancellationToken cancellationToken)
+    {
+        throw NotExpected();
+    }
+
+    public Task<bool> CompleteReportAsync(WorkDeadReport report, CancellationToken cancellationToken)
+    {
+        throw NotExpected();
+    }
+
     private static InvalidOperationException NotExpected()
     {
         return new InvalidOperationException("No test reaches this operation of the store.");

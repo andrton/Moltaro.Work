@@ -12,7 +12,8 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // and the next expiry says when the next one is due. A worker deletes at that expiry without a signal, with a lane free
 // or none, and at most an idle bound late while its claims keep its lanes full; a delete behind a lock costs one delete
 // and one look per idle bound; the batches keep neither a due item nor a heartbeat waiting; and a busy worker hands on
-// an item that falls due during its pass, so that an idle member starts it at once.
+// an item that falls due during its pass, so that an idle member starts it at once. The dead items of a case of a
+// worker are reported before its worker starts, so that the worker takes no report.
 public abstract class RetentionConformance
 {
     private static readonly TimeSpan Retention = TimeSpan.FromHours(1);
@@ -284,6 +285,7 @@ public abstract class RetentionConformance
         IWorkStore store = _database.CreateStore();
         var sinceGiveUp = Stopwatch.StartNew();
         WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "invoice-7", cancellationToken);
+        await _database.CompleteReportsAsync(queue, cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -325,6 +327,7 @@ public abstract class RetentionConformance
         var statements = new StatementCount();
         IWorkStore store = _database.CreateStore(statements);
         WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "invoice-dead", cancellationToken);
+        await _database.CompleteReportsAsync(queue, cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -381,6 +384,7 @@ public abstract class RetentionConformance
             await _database.EnqueueCommittedAsync(store, queue, $"invoice-{invoice}", null, cancellationToken);
         }
 
+        await _database.CompleteReportsAsync(queue, cancellationToken);
         var clock = new FakeClock();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
         var client = new WorkClient(store, signals, clock);
@@ -445,6 +449,7 @@ public abstract class RetentionConformance
         IWorkStore store = _database.CreateStore(statements);
         WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "invoice-7", cancellationToken);
         await _database.MoveClockAsync(queue, Retention + TimeSpan.FromSeconds(1), cancellationToken);
+        await _database.CompleteReportsAsync(queue, cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -492,6 +497,7 @@ public abstract class RetentionConformance
         IWorkStore store = _database.CreateStore(statements);
         WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "invoice-7", cancellationToken);
         await _database.MoveClockAsync(queue, Retention + TimeSpan.FromSeconds(1), cancellationToken);
+        await _database.CompleteReportsAsync(queue, cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -532,6 +538,7 @@ public abstract class RetentionConformance
         var statements = new StatementCount();
         IWorkStore store = _database.CreateStore(statements);
         WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "invoice-dead", cancellationToken);
+        await _database.CompleteReportsAsync(queue, cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -609,6 +616,7 @@ public abstract class RetentionConformance
         IWorkStore store = _database.CreateStore(statements);
         WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "invoice-dead", cancellationToken);
         await _database.MoveClockAsync(queue, Retention + TimeSpan.FromSeconds(1), cancellationToken);
+        await _database.CompleteReportsAsync(queue, cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -676,6 +684,7 @@ public abstract class RetentionConformance
             }
         }
 
+        await _database.CompleteReportsAsync(queue, cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -758,6 +767,7 @@ public abstract class RetentionConformance
             }
         }
 
+        await _database.CompleteReportsAsync(queue, cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -832,6 +842,7 @@ public abstract class RetentionConformance
 
         // Enqueued after both died, so that it falls due a moment after they expire.
         await _database.EnqueueCommittedAsync(store, queue, "invoice-due", null, ShortRetention, cancellationToken);
+        await _database.CompleteReportsAsync(queue, cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -909,6 +920,7 @@ public abstract class RetentionConformance
 
         await _database.EnqueueCommittedAsync(store, queue, "invoice-long", null, cancellationToken);
         await _database.EnqueueCommittedAsync(store, queue, "invoice-due", null, TimeSpan.FromSeconds(45), cancellationToken);
+        await _database.CompleteReportsAsync(queue, cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);

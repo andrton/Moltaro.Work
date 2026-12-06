@@ -86,7 +86,7 @@
     <li><b>Claim.</b> A worker asks the store for a batch of claimable items: waiting items whose due time has come, and held items whose lease has ended, those first. Each item it takes becomes held, its fence and its attempts grow by one, and its lease ends a lease's length after the database's now. Two claims at once never take the same item.</li>
     <li><b>Fence.</b> A number of the item that grows by one with every claim and is never reset. The claim hands it to the holder, and with the item's id it names that one claim.</li>
     <li><b>Lease.</b> How long the item belongs to its holder. The holder keeps it with heartbeats while its handler runs. When it ends, the item is claimable again.</li>
-    <li><b>Fenced write.</b> A heartbeat, a completion, a retry, a give-up or a release, with which the worker also writes a handler's defer. It applies only to an item that is held with the fence that the write presents; otherwise it writes nothing and reports the refusal.</li>
+    <li><b>Fenced write.</b> A heartbeat, a completion, a retry, a give-up or a release, with which the worker also writes a handler's defer. It applies only to an item that is held with the fence that the write presents; otherwise it writes nothing and reports the refusal. A give-up that makes the item dead also writes, in the same statement, its pending report, with the fence of its claim: a worker of the queue takes it and calls the handler's <code>HandleDeadAsync</code>, as <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#reporting-a-dead-item">Reporting a dead item</a> says. A refused give-up writes no report.</li>
     <li><b>Scope row.</b> In a scoped queue, a claim also writes a row for the item's scope that names the held item. While that row exists, no other item of the scope is claimed.</li>
   </ul>
 
@@ -191,6 +191,7 @@
     <li><b>One holder at a time.</b> Two claims never take the same item, and two items of one scope are never held at once.</li>
     <li><b>A refused write changes nothing.</b> A holder whose lease was reclaimed cannot complete, retry, give up, release or defer the item; the store reports the refusal, and the worker reports it as <code>Refused</code>.</li>
     <li><b>At least once.</b> A handler may run again for an item, after a lost lease or a stop, so a handler is written to be idempotent.</li>
+    <li><b>Every death is reported by its fence.</b> The report of a dead item carries the fence of the claim that died, so a report whose item was requeued, revived or claimed again since is dropped by the next take, though a call already running runs to its end, and a later death of the item is reported on its own. An item that becomes dead at a claim beyond its attempt limit, after a lost lease, is reported too, without its handler having run.</li>
     <li><b>A dead holder costs at most a lease and an idle bound.</b> Its item is claimed by the next claim of any worker after its lease ended; <a href="waking.html">How a worker wakes without polling</a> says when that claim comes.</li>
     <li><b>No lock is held across a handler.</b> A claim and each write are short transactions of the store's own; between them the item is protected by its lease and its fence alone.</li>
   </ul>

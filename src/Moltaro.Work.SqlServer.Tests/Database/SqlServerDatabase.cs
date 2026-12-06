@@ -226,11 +226,12 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
     }
 
     // The one batch of this project that moves the database's clock: every time of the queue's items, NULL staying
-    // NULL, is shifted back. DATEADD takes an int, which holds the microseconds of about 35 minutes only, so the shift is
-    // given as whole seconds and the microseconds left over. The items of the queue are found on the statement's
-    // snapshot and updated through the primary key: no index begins with the queue alone, and an update that scanned the
-    // table would lock, and wait for, the rows of the other cases' queues, which their open transactions keep locked.
-    // The batch runs at READ COMMITTED, whatever the pooled connection last ran at, for a snapshot to read.
+    // NULL, and the due time of each of its pending reports are shifted back. DATEADD takes an int, which holds the
+    // microseconds of about 35 minutes only, so the shift is given as whole seconds and the microseconds left over. The
+    // items and the reports of the queue are found on the statement's snapshot and updated through the primary key: no
+    // index of the items begins with the queue alone, and an update that scanned a table would lock, and wait for, the
+    // rows of the other cases' queues, which their open transactions keep locked. The batch runs at READ COMMITTED,
+    // whatever the pooled connection last ran at, for a snapshot to read.
     public override async Task MoveClockAsync(WorkQueue queue, TimeSpan by, CancellationToken cancellationToken)
     {
         await using DbCommand command = DataSource.CreateCommand(
@@ -251,6 +252,16 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
                 finished_at = DATEADD(microsecond, -@microseconds, DATEADD(second, -@seconds, finished_at))
             FROM @moved AS moved
             JOIN moltaro_work_item AS item WITH (FORCESEEK) ON item.id = moved.id;
+
+            DECLARE @reports TABLE (item_id bigint PRIMARY KEY);
+
+            INSERT INTO @reports (item_id)
+            SELECT item_id FROM moltaro_work_report WHERE queue = @queue;
+
+            UPDATE report
+            SET due_at = DATEADD(microsecond, -@microseconds, DATEADD(second, -@seconds, due_at))
+            FROM @reports AS moved
+            JOIN moltaro_work_report AS report WITH (FORCESEEK) ON report.item_id = moved.item_id;
             """);
         command.Parameters.Add(new SqlParameter("@seconds", SqlDbType.Int) { Value = checked((int)(by.Ticks / TimeSpan.TicksPerSecond)) });
         command.Parameters.Add(new SqlParameter("@microseconds", SqlDbType.Int) { Value = (int)(by.Ticks % TimeSpan.TicksPerSecond / TimeSpan.TicksPerMicrosecond) });

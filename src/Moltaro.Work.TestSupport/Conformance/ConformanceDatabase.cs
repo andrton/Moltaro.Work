@@ -83,7 +83,8 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     }
 
     // Moves the database's clock forward for one queue, so that a test never waits for a due time, a lease end or a
-    // retention: one statement shifts every time of the queue's items back by "by".
+    // retention: every time of the queue's items, and the due time of each of its pending reports, is shifted back by
+    // "by".
     public abstract Task MoveClockAsync(WorkQueue queue, TimeSpan by, CancellationToken cancellationToken);
 
     // A queue of a name of its own, so that a test sees only its own items.
@@ -159,6 +160,29 @@ public abstract class ConformanceDatabase : IAsyncDisposable
         Assert.True(await store.GiveUpAsync(claim, "The item is gone.", cancellationToken));
 
         return enqueued;
+    }
+
+    // Takes and completes every pending report of the queue, through a store of its own whose statements count nowhere,
+    // as a worker that reported its dead items before the case started: a worker of the case then takes no report, so
+    // that a case of another area counts only its own statements.
+    public async Task CompleteReportsAsync(WorkQueue queue, CancellationToken cancellationToken)
+    {
+        IWorkStore store = CreateStore();
+
+        while (true)
+        {
+            IReadOnlyList<WorkDeadReport> reports = await store.TakeReportsAsync(queue, 10, Lease, cancellationToken);
+
+            if (reports.Count == 0)
+            {
+                return;
+            }
+
+            foreach (WorkDeadReport report in reports)
+            {
+                Assert.True(await store.CompleteReportAsync(report, cancellationToken));
+            }
+        }
     }
 
     // Enqueues an item through the client in a transaction of its own, commits it and wakes the workers, as an

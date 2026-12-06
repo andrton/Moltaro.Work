@@ -32,6 +32,11 @@ internal sealed class WorkWorkerService : BackgroundService
         new EventId(4, "FailedWorker"),
         "The worker of the queue {Queue} failed.");
 
+    private static readonly Action<ILogger, long, string, Exception?> FailedReport = LoggerMessage.Define<long, string>(
+        LogLevel.Warning,
+        new EventId(5, "FailedReport"),
+        "The report of the dead item {ItemId} of the queue {Queue} failed, and it is taken again after its lease.");
+
     private readonly WorkWorker _worker;
 
     private readonly ILogger _logger;
@@ -72,8 +77,16 @@ internal sealed class WorkWorkerService : BackgroundService
         }
     }
 
+    // A failure with an item is that of a report of a dead item; one without an item, that of a statement.
     private void WriteFailed(object? sender, WorkWorkerFailedEventArgs failed)
     {
-        FailedWorker(_logger, _worker.Queue.Name, failed.Exception);
+        if (failed.Item is null)
+        {
+            FailedWorker(_logger, _worker.Queue.Name, failed.Exception);
+        }
+        else
+        {
+            FailedReport(_logger, failed.Item.Id, failed.Item.Queue.Name, failed.Exception);
+        }
     }
 }

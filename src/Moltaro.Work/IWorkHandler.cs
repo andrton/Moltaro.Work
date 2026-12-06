@@ -1,7 +1,8 @@
 namespace Moltaro.Work;
 
 /// <summary>
-/// The application's code for the items of one queue, run by a <see cref="WorkWorker"/> for each item it claims.
+/// The application's code for the items of one queue, run by a <see cref="WorkWorker"/> for each item it claims, and
+/// for each of its items that becomes dead.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -25,6 +26,10 @@ namespace Moltaro.Work;
 /// The worker may run several handlers at once, one per lane, so one handler object may be called from several
 /// threads at once.
 /// </para>
+/// <para>
+/// An item that becomes dead is reported to <see cref="HandleDeadAsync"/>, at least once, whether its handler gave it
+/// up or the worker did without running the handler.
+/// </para>
 /// </remarks>
 public interface IWorkHandler
 {
@@ -46,4 +51,43 @@ public interface IWorkHandler
     /// </param>
     /// <returns>The outcome of the attempt.</returns>
     Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Reports a dead item: called for every item of the queue that becomes dead, given up by the handler, at the
+    /// attempt limit, or at a claim beyond it after a lost lease, without the handler.
+    /// </summary>
+    /// <param name="item">
+    /// The item as its last claim took it. For an item dead at a claim beyond the attempt limit, its
+    /// <see cref="WorkItem.Attempt"/> is that claim's number, the attempt limit plus one, and the handler did not run
+    /// for it.
+    /// </param>
+    /// <param name="reason">The reason the item was given up with, as the item keeps it.</param>
+    /// <param name="cancellationToken">
+    /// Cancelled when the worker's stop begins, and when the report's lease, <see cref="WorkWorkerOptions.LeaseDuration"/>
+    /// from its take, ends: a call that stops at its token and runs longer than the lease never completes, and one that
+    /// ignores its token may run beside the next taker's call for the same item.
+    /// </param>
+    /// <returns>A task that completes when the report is done.</returns>
+    /// <remarks>
+    /// <para>
+    /// At least once: it is called again, after the report's lease, until a call completes successfully, also after a
+    /// crash of the worker. It is written to be idempotent, like <see cref="HandleAsync"/>. It may come after a requeue
+    /// that came meanwhile. It never comes for a coalescing item that its give-up revived, and does not come once the
+    /// item was requeued or revived before its report, or deleted by retention.
+    /// </para>
+    /// <para>
+    /// A call that completes successfully is followed by the completion of the report, also one that completes after
+    /// the report's lease or after the worker's stop began. The completion deletes the report while it has the fence of
+    /// the death it reports, and is refused, writing nothing, when another taker has completed the report already or a
+    /// later death of the item replaced it.
+    /// </para>
+    /// <para>
+    /// It runs on a lane of the worker, beside attempts, and may run on several threads at once. An exception or a
+    /// <see langword="null"/> task is a failure, raised as <see cref="WorkWorker.Failed"/> with the item.
+    /// </para>
+    /// <para>
+    /// The default does nothing, so every dead item's report completes at once.
+    /// </para>
+    /// </remarks>
+    Task HandleDeadAsync(WorkItem item, string reason, CancellationToken cancellationToken) => Task.CompletedTask;
 }
