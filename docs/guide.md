@@ -531,24 +531,35 @@ at their idle bound, so a missing wake shows as a rising count. See [Metrics](#m
 
 `WorkClient.WakeAsync(queue)` sets a queue's signal, as the wake after a commit does, without
 an enqueue: one waiting worker of the queue, in any process that reaches the same signal host,
-claims what is claimable. It sends no statement to the database and never waits for a
-connection. A second call, or one for a queue without work, costs at most one claim and one
-look of one worker. Two cases need it.
+claims what is claimable. It sends no statement to the database. It never waits for its signal
+client to connect; on a connected client it waits for the host's answer, at most the client's
+`DeadPeerTimeout`. A second call, or one for a queue without work, costs at most one claim and
+one look of one worker. Two cases need it.
 
 **Work that another process committed.** A process that cannot wake the workers, such as a
 command-line tool that ends before its signal client could connect, or an isolated child
 process without a signal connection, enqueues and commits, and its wake reaches no worker. The
-process that started it wakes each queue it may have written to once it has ended, so that its
-items do not wait for the idle bound. Sample 15 does it for a tool's run:
+application that runs the tool, or the parent of the child process, wakes each queue the
+process may have written to once it has ended, so that its items do not wait for the idle bound.
+A tool started by hand, by no application, leaves its work to the workers' idle bound unless
+something wakes the queue. Sample 15 wakes the queue after a tool's run; an application that
+starts the tool as a process waits for its end first:
 
 ```csharp
+using Process tool = Process.Start("rebuild-index")!;
+await tool.WaitForExitAsync(token);
+
 SignalSetResult woken = await client.WakeAsync(Queues.AdminJobs, token);
 ```
 
 **A signal lost while the signal client was disconnected.** A wake that a process makes while
-its signal client is not connected reaches no host, then or later. When its client is connected
-again, `StateChanged` with `Connected`, the process wakes each queue it enqueues into. The
-workers do a full pass after a reconnect of their own, but not after one of this process alone:
+its signal client is not connected reaches no host, then or later. At every connection of its
+client, the first included, `StateChanged` with `Connected`, the process wakes each queue it
+enqueues into; at the first connection this is harmless, and it covers the wakes made before
+it. A worker's full pass after its own reconnect does not cover these wakes: it may come before
+this process reconnected, and it does not come at all when only this process lost its
+connection. A hosted application attaches the handler to the `SignalClient` that it resolves
+after `Build()` and before `Run()`, so that the handler sees the first connection:
 
 ```csharp
 signalClient.StateChanged += (_, changed) =>
@@ -559,7 +570,9 @@ signalClient.StateChanged += (_, changed) =>
     }
 };
 
-// The wakes after a reconnect; one that fails is covered by the workers' idle bound.
+// The wakes after a connection. The handler discards the task instead of awaiting it, because
+// Moltaro.Signals makes an exception of a handler an unhandled exception of the process; a wake
+// that fails is covered by the workers' idle bound.
 async Task WakeQueuesAsync()
 {
     foreach (WorkQueue queue in new[] { Queues.InvoiceTotals, Queues.MailOut })
@@ -571,8 +584,10 @@ async Task WakeQueuesAsync()
 
 The result is the `SignalSetResult` of Moltaro.Signals' set:
 
-- `Applied` with `Groups` 1: the host applied the set, and a worker of the queue listens
-  somewhere in the deployment;
+- `Applied` with `Groups` 1 or more: the host applied the set, and a worker of the queue
+  listens somewhere in the deployment. It counts every group with a member on the queue's key
+  and on its ancestors `moltaro.work` and `moltaro`, so a member of the application's own there
+  makes it more than 1;
 - `Applied` with `Groups` 0: no worker of the queue listens; a worker that starts later does a
   full pass and finds the work;
 - `Unavailable`: the host did not confirm the set, because the client was not connected, or
@@ -723,8 +738,8 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **No read API:** an application reads the tables with its own SQL, read only.
   [Reading the tables](storage.md#reading-the-tables).
 - **A lost wake costs up to an idle bound:** without a reachable signal host, or without
-  `WakeAsync` after a commit, new items start at the workers' idle bound, unless a process that
-  reaches the host wakes their queues with `WorkClient.WakeAsync`.
+  `WorkTransaction.WakeAsync` after a commit, new items start at the workers' idle bound,
+  unless a process that reaches the host wakes their queues with `WorkClient.WakeAsync`.
   [Waking a queue without an enqueue](#waking-a-queue-without-an-enqueue).
 - **A due time can wait for an idle bound:** a worker remembers one claimable time, the
   earliest it knows. When a claim at that time fills the lanes of the claiming worker, this

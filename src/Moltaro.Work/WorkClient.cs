@@ -27,7 +27,8 @@ public sealed class WorkClient
     /// <param name="store">The store of the provider of the application's database.</param>
     /// <param name="signals">
     /// The Moltaro.Signals client or in-process host through which <see cref="WorkTransaction.WakeAsync"/> sets the
-    /// signals of the queues of a committed transaction and workers wait for them.
+    /// signals of the queues of a committed transaction, <see cref="RequeueAsync"/> the signal of a requeued item's
+    /// queue and <see cref="WakeAsync"/> the signal of a queue without an enqueue, and workers wait for them.
     /// </param>
     /// <param name="timeProvider">
     /// The clock of the timers of the client's workers: their heartbeats, their failure delays and the deadlines of
