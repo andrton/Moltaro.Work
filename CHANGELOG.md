@@ -7,8 +7,8 @@ What changed for a user in each version of Moltaro.Work, newest first.
 
 Two features, on all three databases:
 
-- A handler can defer an item that cannot run yet: `WorkHandlerResult.Defer(delay)` makes it due again after the delay, with its attempt given back, so a defer is no failure and never makes the item dead. The new counter `moltaro.work.deferrals` counts each deferral. See [Deferring an item](https://github.com/andrton/Moltaro.Work/blob/v0.2.0/docs/guide.md#deferring-an-item).
-- Every item that becomes dead is reported to its handler's `HandleDeadAsync`, at least once, also one given up without running its handler after its worker crashed. A report that fails is taken again after its lease and raises `WorkWorker.Failed` with the item, and the hosting package writes the Warning `FailedReport`. See [Reporting a dead item](https://github.com/andrton/Moltaro.Work/blob/v0.2.0/docs/guide.md#reporting-a-dead-item).
+- A handler can defer an item that cannot run yet: `WorkHandlerResult.Defer(delay)`, whose delay `WorkHandlerResult.Delay` returns, makes it due again after the delay, with its attempt given back, so a defer is no failure and never makes the item dead. The new counter `moltaro.work.deferrals` counts each deferral. See [Deferring an item](https://github.com/andrton/Moltaro.Work/blob/v0.2.0/docs/guide.md#deferring-an-item).
+- Every item that becomes dead is reported to its handler's `HandleDeadAsync`, at least once, also one given up without running its handler after its worker crashed. A report that fails is taken again after its lease and raises `WorkWorker.Failed` with the item, and the hosting package writes the Warning `FailedReport`. [Reporting a dead item](https://github.com/andrton/Moltaro.Work/blob/v0.2.0/docs/guide.md#reporting-a-dead-item) says when no report comes.
 
 Changes of the public contract that an application of 0.1 may meet:
 
@@ -24,9 +24,9 @@ Schema version 2 adds one table, `moltaro_work_report`, the pending reports of d
 1. Bring the database to version 2: `ApplySchemaAsync` of the store of 0.2 does it, or a migration tool applies the script of version 2, which `GetSchemaScript(2)` returns. It may run while the processes of 0.1 work. Where another role applies the script, the application's role needs the same rights on `moltaro_work_report` as on `moltaro_work_item`.
 2. Deploy the processes of 0.2. An application that calls `ApplySchemaAsync` at its start makes both steps in one deployment.
 
-The supported versions are those of 0.1.1, unchanged: .NET 10; PostgreSQL 15, SQL Server 2019 or Azure SQL Database, and MySQL 8.4, or later; Npgsql 10.0.0, Microsoft.Data.SqlClient 6.1.1 with System.Security.Cryptography.Pkcs 10.0.13, MySqlConnector 2.6.1 and the Microsoft.Extensions abstractions 10.0.0, or later.
+The supported versions are those of 0.1.1, unchanged: .NET 10; PostgreSQL 15, SQL Server 2019 or Azure SQL Database, and MySQL 8.4, or later; Npgsql 10.0.0, Microsoft.Data.SqlClient 6.1.1 with System.Security.Cryptography.Pkcs 10.0.13, MySqlConnector 2.6.1 and the Microsoft.Extensions abstractions 10.0.0, or later; in a generic host, Moltaro.Signals.Hosting 0.1.0 needs Microsoft.Extensions.Hosting.Abstractions 10.0.15.
 
-What to know at the upgrade, as [Upgrading from 0.1](https://github.com/andrton/Moltaro.Work/blob/v0.2.0/docs/guide.md#upgrading-from-01) and the [limitations](https://github.com/andrton/Moltaro.Work/blob/v0.2.0/docs/guide.md#limitations) say: nothing brings a schema down, so a rollback goes to 0.2 or later; an item that a worker of 0.1 gives up during the rollout, and one that was dead before the upgrade, is never reported; on MySQL, a call of 0.1 beside the upgrade, or an upgrade stopped halfway, may let 0.1 start on version 2 until the next `ApplySchemaAsync` of 0.2.
+What to know at the upgrade, as [Upgrading from 0.1](https://github.com/andrton/Moltaro.Work/blob/v0.2.0/docs/guide.md#upgrading-from-01) and the [limitations](https://github.com/andrton/Moltaro.Work/blob/v0.2.0/docs/guide.md#limitations) say: nothing brings a schema down, so a rollback goes to 0.2 or later; an item that a worker of 0.1 gives up during the rollout, and one that was dead before the upgrade, are never reported; on MySQL, a call of 0.1 beside the upgrade, or an upgrade stopped halfway, may let 0.1 start on version 2 until the next `ApplySchemaAsync` of 0.2.
 
 ## 0.1.1
 

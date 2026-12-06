@@ -506,11 +506,11 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   `WakeAsync` after a commit, new items start at the workers' idle bound.
   [Deployment](#deployment).
 - **A due time can wait for an idle bound:** a worker remembers one claimable time, the
-  earliest it knows. When a claim at that time fills the lanes of the worker that makes it, the
-  worker's own claim or, after the worker handed that time on, another worker's, a later due time
-  that the worker alone knows is handed on to no one: that of a retry or a defer it wrote, or of
-  an item whose wake reached only it. That item then starts when a lane of the worker frees, or
-  at the latest at another worker's idle bound.
+  earliest it knows. When a claim at that time fills the lanes of the claiming worker, this
+  worker or, after this worker handed that time on, another one, a later due time that this
+  worker alone knows is handed on to no one: that of a retry or a defer it wrote, or of an item
+  whose wake reached only it. That item then starts when a lane of either worker frees, or at
+  the latest at another worker's idle bound.
   [How a worker wakes](explanations/waking.md).
 - **No limit to deferring:** an item whose handler keeps deferring waits forever, is never dead
   and writes no log line; the counter `moltaro.work.deferrals` shows it, and a handler that

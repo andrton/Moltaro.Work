@@ -50,7 +50,9 @@ list, however often its prices change, and its handler reads the list's current 
 handler may run more than once for an item, so it is idempotent. Besides `Completed` it can
 return `WorkHandlerResult.Retry(reason)`, `WorkHandlerResult.GiveUp(reason)` or
 `WorkHandlerResult.Defer(delay)`, and its optional `HandleDeadAsync` is called for each item that
-becomes dead. This one, from a sample, stops the application once its item ran:
+becomes dead, with the exceptions that the guide's
+[Reporting a dead item](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#reporting-a-dead-item)
+names. This one, from a sample, stops the application once its item ran:
 
 ```csharp
 internal static class Queues

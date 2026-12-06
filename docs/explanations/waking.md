@@ -94,11 +94,11 @@ second worker of the same queue. Times are by worker 1's clock.
    time, 10:06:20, becomes the claimable time when it is earlier than the one known
    (`DueAgain`), also when the freed lane claims at once, without a look. A handler's defer
    brings the due time of its delay the same way. A worker remembers one claimable time, the
-   earliest it knows. When a claim at that time fills the lanes of the worker that makes it, the
-   worker's own claim or, after the worker handed that time on, another worker's, a later due
-   time that the worker alone knows is handed on to no one: that of a retry or a defer it wrote,
-   or of an item whose wake reached only it. That item then starts when a lane of the worker
-   frees, or at the latest at another worker's idle bound, a
+   earliest it knows. When a claim at that time fills the lanes of the claiming worker, this
+   worker or, after this worker handed that time on, another one, a later due time that this
+   worker alone knows is handed on to no one: that of a retry or a defer it wrote, or of an item
+   whose wake reached only it. That item then starts when a lane of either worker frees, or at
+   the latest at another worker's idle bound, a
    [limitation](../guide.md#limitations). Held by
    `WaitStateTests.After_a_retry_or_a_defer_the_claimable_time_is_the_earlier_of_its_due_time_and_the_one_the_look_found`,
    `RetriesConformance.A_failed_item_starts_again_after_its_backoff_by_the_database_clock_without_a_signal`,

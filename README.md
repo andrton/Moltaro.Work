@@ -111,8 +111,8 @@ internal static class Queues
 Write the handler of its items. It may run more than once for an item, so it is idempotent.
 Besides `Completed` it can return `WorkHandlerResult.Retry(reason)`,
 `WorkHandlerResult.GiveUp(reason)` or `WorkHandlerResult.Defer(delay)`, and its optional
-`HandleDeadAsync` is called for each item that becomes dead, as [the guide](docs/guide.md#handlers)
-says. The container creates it for every item, so it takes
+`HandleDeadAsync` is called for each item that becomes dead, with the exceptions that
+[the guide](docs/guide.md#reporting-a-dead-item) names. The container creates it for every item, so it takes
 the application's services in its constructor; this one takes the application's lifetime and
 stops the application, because the sample ends there:
 
