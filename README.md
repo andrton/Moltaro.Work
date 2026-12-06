@@ -18,8 +18,9 @@ TCP whose host runs in one of your processes.
 ## Status
 
 Version 0.2.0; the [changelog](CHANGELOG.md) says what changed in each version. The handler's
-transaction, below, is on `main` and comes with the next version. Versions stay 0.x until a
-first production adopter runs on the library, so the API may still change.
+transaction and the wake without an enqueue, below, are on `main` and come with the next
+version. Versions stay 0.x until a first production adopter runs on the library, so the API
+may still change.
 
 It runs on .NET 10 with one of three databases:
 
@@ -34,6 +35,8 @@ database an application can:
   version 2;
 - enqueue coalescing, log and run items in the transaction of its business write, and wake
   the workers after the commit;
+- wake the workers of a queue without an enqueue, for work that another process committed
+  without a wake that reached them, or after its signal client was disconnected;
 - run workers, in a .NET generic host or without one, each with several handlers at once;
 - have a handler write in a transaction that the worker begins for its attempt, so that its
   writes in that transaction commit only together with the outcome of its attempt, under the
@@ -282,6 +285,7 @@ order. `dotnet run --project Moltaro.Work.Samples`, from `src`, runs them all on
 | [`12-Defer`](src/Moltaro.Work.Samples/12-Defer) | A build deferred while an apply of the same application runs, completed at its first attempt |
 | [`13-DeadItems`](src/Moltaro.Work.Samples/13-DeadItems) | Dead exports reported to `HandleDeadAsync`, which marks their run records failed: one given up by its handler, one failed until its attempt limit |
 | [`14-HandlerTransaction`](src/Moltaro.Work.Samples/14-HandlerTransaction) | A customer's total written through EF Core in the handler's transaction: rolled back with a failed attempt, committed with the completion of the next |
+| [`15-WakeWithoutEnqueue`](src/Moltaro.Work.Samples/15-WakeWithoutEnqueue) | A command-line tool's run whose wake reached no worker, started at once by the application's `WakeAsync` of its queue |
 
 ## Performance
 

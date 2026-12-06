@@ -129,7 +129,7 @@ public abstract class WorkerConformance
     // Rule 2, a wake without an enqueue: the item is committed through a client whose signals are not connected, so
     // its wake reaches nobody and the idle worker would find the item only at its idle bound of an hour. Another
     // client over the worker's signals wakes the queue.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_item_whose_wake_reached_nobody_starts_after_another_clients_wake_of_its_queue_without_moving_a_clock()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();

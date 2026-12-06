@@ -158,7 +158,7 @@ public sealed class WorkClient
     {
         ArgumentNullException.ThrowIfNull(queue);
 
-        throw new NotSupportedException("A wake without an enqueue is not implemented yet.");
+        return SetSignalAsync(queue, cancellationToken);
     }
 
     /// <summary>
@@ -204,6 +204,14 @@ public sealed class WorkClient
         }
 
         return RequeueAndWakeAsync(queue, itemId, cancellationToken);
+    }
+
+    // An async method, so that every failure of the set, ObjectDisposedException included, which the signals throw by
+    // the call, is reported by the task. A token that is already cancelled gives a cancelled task of the signals, and
+    // nothing is set.
+    private async Task<SignalSetResult> SetSignalAsync(WorkQueue queue, CancellationToken cancellationToken)
+    {
+        return await Signals.SetAsync(queue.SignalKey, cancellationToken).ConfigureAwait(false);
     }
 
     // The store's requeue completes with its status once its transaction committed, also when the token was cancelled

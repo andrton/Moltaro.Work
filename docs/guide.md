@@ -527,6 +527,58 @@ but only at their idle bound, `WorkWorkerOptions.IdleBound`, one minute by defau
 The metric `moltaro.work.idle_claims` shows it: it counts the items that workers found only
 at their idle bound, so a missing wake shows as a rising count. See [Metrics](#metrics).
 
+### Waking a queue without an enqueue
+
+`WorkClient.WakeAsync(queue)` sets a queue's signal, as the wake after a commit does, without
+an enqueue: one waiting worker of the queue, in any process that reaches the same signal host,
+claims what is claimable. It sends no statement to the database and never waits for a
+connection. A second call, or one for a queue without work, costs at most one claim and one
+look of one worker. Two cases need it.
+
+**Work that another process committed.** A process that cannot wake the workers, such as a
+command-line tool that ends before its signal client could connect, or an isolated child
+process without a signal connection, enqueues and commits, and its wake reaches no worker. The
+process that started it wakes each queue it may have written to once it has ended, so that its
+items do not wait for the idle bound. Sample 15 does it for a tool's run:
+
+```csharp
+SignalSetResult woken = await client.WakeAsync(Queues.AdminJobs, token);
+```
+
+**A signal lost while the signal client was disconnected.** A wake that a process makes while
+its signal client is not connected reaches no host, then or later. When its client is connected
+again, `StateChanged` with `Connected`, the process wakes each queue it enqueues into. The
+workers do a full pass after a reconnect of their own, but not after one of this process alone:
+
+```csharp
+signalClient.StateChanged += (_, changed) =>
+{
+    if (changed.State == SignalConnectionStateEnum.Connected)
+    {
+        _ = WakeQueuesAsync();
+    }
+};
+
+// The wakes after a reconnect; one that fails is covered by the workers' idle bound.
+async Task WakeQueuesAsync()
+{
+    foreach (WorkQueue queue in new[] { Queues.InvoiceTotals, Queues.MailOut })
+    {
+        await client.WakeAsync(queue);
+    }
+}
+```
+
+The result is the `SignalSetResult` of Moltaro.Signals' set:
+
+- `Applied` with `Groups` 1: the host applied the set, and a worker of the queue listens
+  somewhere in the deployment;
+- `Applied` with `Groups` 0: no worker of the queue listens; a worker that starts later does a
+  full pass and finds the work;
+- `Unavailable`: the host did not confirm the set, because the client was not connected, or
+  its connection was lost before the host's answer, when the set may have taken effect. Calling
+  again once the client is connected is harmless; otherwise the idle bound covers it.
+
 ### Upgrading from 0.1
 
 0.2 needs schema version 2, which adds one table, `moltaro_work_report`, to the tables of 0.1;
@@ -671,8 +723,9 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **No read API:** an application reads the tables with its own SQL, read only.
   [Reading the tables](storage.md#reading-the-tables).
 - **A lost wake costs up to an idle bound:** without a reachable signal host, or without
-  `WakeAsync` after a commit, new items start at the workers' idle bound.
-  [Deployment](#deployment).
+  `WakeAsync` after a commit, new items start at the workers' idle bound, unless a process that
+  reaches the host wakes their queues with `WorkClient.WakeAsync`.
+  [Waking a queue without an enqueue](#waking-a-queue-without-an-enqueue).
 - **A due time can wait for an idle bound:** a worker remembers one claimable time, the
   earliest it knows. When a claim at that time fills the lanes of the claiming worker, this
   worker or, after this worker handed that time on, another one, a later due time that this

@@ -102,7 +102,9 @@ dashboard.
 2. **New work wakes a worker.** After the application commits the enqueuing transaction, it
    wakes the workers of the queues it enqueued into in one call, which sets each queue's
    signal through Moltaro.Signals, or the integration of its data access layer does. The
-   library never commits or rolls back a transaction that the application began.
+   library never commits or rolls back a transaction that the application began. An
+   application may also wake a queue without an enqueue, for work that another process
+   committed.
 3. **Waiting is bounded without polling.** A worker waits for its queue's signal or until
    the earliest due time it knows, whichever comes first. When nothing is due it waits at
    most an idle bound, an option. That bound alone limits how long an item waits when the

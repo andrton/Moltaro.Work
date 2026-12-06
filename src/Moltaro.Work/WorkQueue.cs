@@ -97,8 +97,8 @@ public sealed class WorkQueue
     /// </summary>
     public string Name { get; }
 
-    // The key of the queue's signal, on which its workers are members of SignalGroup and which a wake after a commit
-    // sets. A name has no ".", so the key of one queue is never an ancestor of another's.
+    // The key of the queue's signal, on which its workers are members of SignalGroup and which a wake, after a commit or
+    // without an enqueue, sets. A name has no ".", so the key of one queue is never an ancestor of another's.
     internal string SignalKey { get; }
 
     /// <summary>

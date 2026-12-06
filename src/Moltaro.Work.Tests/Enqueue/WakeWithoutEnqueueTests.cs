@@ -1,6 +1,5 @@
 using Moltaro.Signals;
 using Moltaro.Work.Tests.Doubles;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Tests.Enqueue;
@@ -15,7 +14,7 @@ public sealed class WakeWithoutEnqueueTests
 
     private static readonly CancellationToken Cancelled = new(canceled: true);
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_wake_wakes_a_waiting_worker_of_the_queue_and_reports_Applied_with_1_group()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -32,7 +31,7 @@ public sealed class WakeWithoutEnqueueTests
         Assert.Equal(SignalWaitResultEnum.Signaled, await woken);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_wake_of_a_queue_without_a_worker_reports_Applied_with_0_groups()
     {
         await using SignalHost signals = LoopbackSignalHost.Create();
@@ -46,7 +45,7 @@ public sealed class WakeWithoutEnqueueTests
 
     // The member does not wait while both wakes come, so the first leaves the signal pending and the second does
     // nothing: the member's next wait takes the one signal, and the wait after it reaches its deadline.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Two_wakes_while_the_signal_is_pending_wake_the_worker_once()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -71,7 +70,7 @@ public sealed class WakeWithoutEnqueueTests
         Assert.Equal(SignalWaitResultEnum.DeadlineReached, await next);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_wake_over_a_signal_client_that_is_not_connected_completes_at_once_with_Unavailable()
     {
         await using SignalClient signals = UnstartedSignalClient.Create();
@@ -84,7 +83,7 @@ public sealed class WakeWithoutEnqueueTests
     }
 
     // Every operation of the store but the enqueue and the requeue throws, and those two record their calls.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_wake_sends_nothing_to_the_store()
     {
         await using SignalHost signals = LoopbackSignalHost.Create();
@@ -107,7 +106,7 @@ public sealed class WakeWithoutEnqueueTests
         Assert.Throws<ArgumentNullException>("queue", () => { _ = client.WakeAsync(null!, Cancelled); });
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_wake_whose_token_is_already_cancelled_gives_a_cancelled_task_and_sets_nothing()
     {
         await using SignalHost signals = LoopbackSignalHost.Create();
@@ -121,7 +120,7 @@ public sealed class WakeWithoutEnqueueTests
         Assert.Equal(0, sets.Value);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_wake_over_disposed_signals_faults_its_task_with_ObjectDisposedException()
     {
         SignalHost signals = LoopbackSignalHost.Create();

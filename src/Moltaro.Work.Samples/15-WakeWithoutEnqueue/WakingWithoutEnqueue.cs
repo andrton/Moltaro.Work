@@ -65,18 +65,7 @@ internal static class WakingWithoutEnqueue
                 $"The tool committed run {enqueued.ItemId} of {Queues.AdminJobs.Name}, and its wake reached no worker.");
 
             long wokenAt = Stopwatch.GetTimestamp();
-            SignalSetResult woken;
-
-            try
-            {
-                woken = await client.WakeAsync(Queues.AdminJobs, token);
-            }
-            catch (NotSupportedException)
-            {
-                Console.WriteLine("Stops here: a wake without an enqueue is not implemented yet.");
-
-                return;
-            }
+            SignalSetResult woken = await client.WakeAsync(Queues.AdminJobs, token);
 
             // Applied with 1 group: the set reached the signal host, and a worker of the queue listens there.
             Console.WriteLine($"The application woke {Queues.AdminJobs.Name}: {woken.Status}, {woken.Groups} group.");
