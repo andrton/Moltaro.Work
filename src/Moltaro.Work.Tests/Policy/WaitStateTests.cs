@@ -1,14 +1,17 @@
 using Moltaro.Work.Policy;
+using Moltaro.Work.TestSupport;
 
 namespace Moltaro.Work.Tests.Policy;
 
 // How each step of a worker's loop changes what its wait depends on (rules 3, 11 and 13 of concept section 3 and the
 // remarks of WorkWorker.RunAsync): a look sets the times it found from its own now; a delete that took fewer than its
-// batch holds the next delete off until an idle bound after the look that followed it; a claim spends only a claimable
-// time it reached; a claim that filled the lanes is followed by a look once the last look is an idle bound old; a retry
-// or a defer makes its due time the claimable time when that is earlier; a hand-on spends its time; a report that is
-// due makes its time the report time when that is earlier; a take that took fewer than its free lanes spends only a
-// report time it reached, and one that filled them leaves it; and reports and items take turns on a freed lane.
+// batch holds the next delete off until an idle bound after the look that followed it; a claim makes the next due time
+// it found, from its own now, the claimable time in place of the one known, and a due report it found makes its now the
+// report time unless one is reached; a claim that filled the lanes is followed by a look once the last look is an idle
+// bound old; a retry or a defer makes its due time the claimable time when that is earlier; a hand-on spends its time;
+// a report that is due makes its time the report time when that is earlier; a take that took fewer than its free lanes
+// spends only a report time it reached, and one that filled them leaves it; and reports and items take turns on a freed
+// lane.
 public sealed class WaitStateTests
 {
     private static readonly DateTimeOffset Now = new(2026, 11, 30, 12, 0, 0, TimeSpan.Zero);
@@ -75,16 +78,64 @@ public sealed class WaitStateTests
         Assert.Equal(new WaitDeadline(Now, WaitDeadlineEnum.Expired), deleted.GetDeadline(IdleBound, laneFree: true));
     }
 
-    // The claim took what was claimable when it was sent, so a free lane waits for the idle bound, not for that time; a
-    // later time is still waited for.
-    [Fact]
-    public void A_claim_spends_a_claimable_time_it_reached_and_no_later_one()
+    // The claim says the next due time of the queue from its own now: a time the worker knew is replaced by it, because
+    // the claim took that item, found it beyond its count or found it gone, and a reached time with nothing later makes
+    // a free lane wait for the idle bound.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public void A_claim_makes_the_next_due_time_it_found_the_claimable_time_in_place_of_the_one_known()
     {
-        WaitDeadline? reached = LookAt(Now, TimeSpan.Zero).Claimed(Now).GetDeadline(IdleBound, laneFree: true);
-        WaitDeadline? later = LookAt(Now, TimeSpan.FromSeconds(30)).Claimed(Now).GetDeadline(IdleBound, laneFree: true);
+        WaitDeadline? reached = LookAt(Now, TimeSpan.Zero)
+            .Claimed(Now, untilDue: null, reportDue: false)
+            .GetDeadline(IdleBound, laneFree: true);
+        WaitDeadline? later = LookAt(Now, TimeSpan.FromSeconds(30))
+            .Claimed(Now, TimeSpan.FromSeconds(30), reportDue: false)
+            .GetDeadline(IdleBound, laneFree: true);
+        WaitState replaced = LookAt(Now, TimeSpan.FromSeconds(30)).Claimed(Now, TimeSpan.FromSeconds(50), reportDue: false);
+        WaitState learned = LookAt(Now, untilClaimable: null).Claimed(Now, TimeSpan.FromSeconds(40), reportDue: false);
 
         Assert.Equal(new WaitDeadline(Now + IdleBound, WaitDeadlineEnum.IdleBound), reached);
         Assert.Equal(new WaitDeadline(Now + TimeSpan.FromSeconds(30), WaitDeadlineEnum.Claimable), later);
+        Assert.Equal(Now + TimeSpan.FromSeconds(50), replaced.ClaimableAt);
+        Assert.Equal(Now + TimeSpan.FromSeconds(40), learned.ClaimableAt);
+    }
+
+    // The claim's next due time comes from no look, so a claim at it does not come at once after a look that returned
+    // zero.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public void The_next_due_time_of_a_claim_is_not_a_look_that_returned_zero()
+    {
+        WaitState looked = LookAt(Now, TimeSpan.Zero);
+
+        Assert.True(looked.LookReturnedZero);
+        Assert.False(looked.Claimed(Now, TimeSpan.FromSeconds(30), reportDue: false).LookReturnedZero);
+        Assert.False(looked.Claimed(Now, untilDue: null, reportDue: false).LookReturnedZero);
+    }
+
+    // Rule 3: a worker whose claim filled its lanes knows the next due time without a look, and hands it on once at
+    // that time, counted from the claim's now.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public void Without_a_free_lane_the_worker_hands_on_once_at_the_next_due_time_its_claim_found()
+    {
+        DateTimeOffset claimedAt = Now + TimeSpan.FromSeconds(2);
+        WaitState claimed = LookAt(Now, TimeSpan.Zero).Claimed(claimedAt, TimeSpan.FromSeconds(20), reportDue: false);
+
+        Assert.Equal(
+            new WaitDeadline(claimedAt + TimeSpan.FromSeconds(20), WaitDeadlineEnum.HandOn),
+            claimed.GetDeadline(IdleBound, laneFree: false));
+        Assert.Null(claimed.HandOnReached().GetDeadline(IdleBound, laneFree: false));
+    }
+
+    // A retry or a defer written after the claim moves the claimable time earlier, never later, whatever the claim
+    // found.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public void A_retry_or_a_defer_after_a_claim_makes_the_claimable_time_the_earlier_of_the_two()
+    {
+        WaitState found = LookAt(Now, TimeSpan.Zero).Claimed(Now, TimeSpan.FromSeconds(30), reportDue: false);
+        WaitState none = LookAt(Now, TimeSpan.Zero).Claimed(Now, untilDue: null, reportDue: false);
+
+        Assert.Equal(Now + TimeSpan.FromSeconds(10), found.DueAgain(Now + TimeSpan.FromSeconds(10)).ClaimableAt);
+        Assert.Equal(Now + TimeSpan.FromSeconds(30), found.DueAgain(Now + TimeSpan.FromSeconds(50)).ClaimableAt);
+        Assert.Equal(Now + TimeSpan.FromSeconds(10), none.DueAgain(Now + TimeSpan.FromSeconds(10)).ClaimableAt);
     }
 
     // A worker whose claims keep finding more still looks, and so deletes and reports its gauges, once per idle
@@ -119,7 +170,7 @@ public sealed class WaitStateTests
     public void A_claim_at_the_due_time_of_a_retry_or_a_defer_does_not_follow_a_look_that_returned_zero()
     {
         DateTimeOffset dueAt = Now + TimeSpan.FromSeconds(10);
-        WaitState spent = LookAt(Now, TimeSpan.Zero).Claimed(Now);
+        WaitState spent = LookAt(Now, TimeSpan.Zero).HandOnReached();
 
         WaitState dueAgain = spent.DueAgain(dueAt);
 
@@ -235,6 +286,66 @@ public sealed class WaitStateTests
 
         Assert.True(filled.TakesFirst(freedAt, freedByReport: false));
         Assert.False(filled.TakesFirst(freedAt, freedByReport: true));
+    }
+
+    // Rule 13: a report that a claim found due takes its turn on the next lane that an attempt frees, before that lane
+    // claims; a lane that a report frees still gives an item the first chance.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public void A_claim_that_found_a_due_report_makes_a_lane_that_an_attempt_frees_take_first_and_one_that_a_report_frees_not()
+    {
+        DateTimeOffset claimedAt = Now + TimeSpan.FromSeconds(2);
+        DateTimeOffset freedAt = Now + TimeSpan.FromSeconds(3);
+        WaitState claimed = LookAt(Now, TimeSpan.Zero).Claimed(claimedAt, untilDue: null, reportDue: true);
+
+        Assert.Equal(claimedAt, claimed.ReportAt);
+        Assert.True(claimed.TakesFirst(freedAt, freedByReport: false));
+        Assert.False(claimed.TakesFirst(freedAt, freedByReport: true));
+    }
+
+    // The reached report time after an empty take is that of a report a transaction locks, which every claim finds due
+    // until that transaction ends; the claim keeps it as it is, so it still counts as none until the idle bound.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public void A_claim_that_found_a_due_report_keeps_a_reached_report_time_that_an_empty_take_made_count_as_none()
+    {
+        WaitState afterEmptyTake = LookAt(Now, untilClaimable: null, untilReport: TimeSpan.Zero, afterEmptyTake: true);
+
+        WaitState claimed = afterEmptyTake.Claimed(Now + TimeSpan.FromSeconds(1), untilDue: null, reportDue: true);
+
+        Assert.Equal(Now, claimed.ReportAt);
+        Assert.True(claimed.AfterEmptyTake);
+        Assert.False(claimed.IsReportDue(Now + TimeSpan.FromSeconds(2)));
+        Assert.Equal(new WaitDeadline(Now + IdleBound, WaitDeadlineEnum.IdleBound), claimed.GetDeadline(IdleBound, laneFree: true));
+    }
+
+    // A clock that does not move gives the claim the instant of the last look; a report the worker did not know of
+    // counts at once there too, also after a look that followed an empty take.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public void A_due_report_that_a_claim_found_and_the_worker_did_not_know_counts_also_at_the_instant_of_the_last_look()
+    {
+        WaitState claimed = LookAt(Now, untilClaimable: null).Claimed(Now, untilDue: null, reportDue: true);
+        WaitState afterEmptyTake = LookAt(Now, untilClaimable: null, afterEmptyTake: true)
+            .Claimed(Now, untilDue: null, reportDue: true);
+
+        Assert.True(claimed.TakesFirst(Now, freedByReport: false));
+        Assert.True(afterEmptyTake.TakesFirst(Now, freedByReport: false));
+        Assert.Equal(new WaitDeadline(Now, WaitDeadlineEnum.Report), afterEmptyTake.GetDeadline(IdleBound, laneFree: true));
+    }
+
+    // A claim that found no report due says nothing of a later one, so the report time the worker knew stays.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public void A_claim_that_found_no_due_report_leaves_the_report_time()
+    {
+        DateTimeOffset claimedAt = Now + TimeSpan.FromSeconds(1);
+
+        WaitState later = LookAt(Now, untilClaimable: null, untilReport: TimeSpan.FromSeconds(30))
+            .Claimed(claimedAt, untilDue: null, reportDue: false);
+        WaitState reached = LookAt(Now, untilClaimable: null, untilReport: TimeSpan.Zero)
+            .Claimed(claimedAt, untilDue: null, reportDue: false);
+        WaitState none = LookAt(Now, untilClaimable: null).Claimed(claimedAt, untilDue: null, reportDue: false);
+
+        Assert.Equal(Now + TimeSpan.FromSeconds(30), later.ReportAt);
+        Assert.Equal(Now, reached.ReportAt);
+        Assert.Null(none.ReportAt);
     }
 
     // A report whose call ran to the end of its lease and failed is due again once its lane frees; that lane looks

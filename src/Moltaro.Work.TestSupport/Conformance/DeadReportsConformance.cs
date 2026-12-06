@@ -15,9 +15,10 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // report twice within its lease; a revived item gets no report; a requeue, a revival or retention before the report
 // leaves a stale report, which the next take drops, while a later death of the item is reported with the fence of its
 // claim; a give-up that waits for a take dropping the stale report leaves the new report pending. The look tells when
-// the next report may be taken; a locked report costs no statement until the idle bound; a give-up stays one
-// statement, a take one round trip and a completion one statement. A report holds no scope, takes a lane, takes turns
-// with the items of a busy queue on it, and is cancelled at the stop, after which none is taken.
+// the next report may be taken, and a claim whether one is due, so that a report that only a busy worker's claim found
+// takes its turn on the next lane that an attempt frees; a locked report costs no statement until the idle bound; a
+// give-up stays one statement, a take one round trip and a completion one statement. A report holds no scope, takes a
+// lane, takes turns with the items of a busy queue on it, and is cancelled at the stop, after which none is taken.
 //
 // A case of waiting gives the signal host and the client one FakeClock and moves it, and the database's clock, only
 // once the worker has armed the timer of its wait, as WorkerConformance does.
@@ -389,6 +390,46 @@ public abstract class DeadReportsConformance
         Assert.Null((await store.GetNextDueAsync(queue, cancellationToken)).UntilReport);
     }
 
+    // A claim says whether a report of its queue was due at its now, as a look's UntilReport of zero says: a stale one
+    // and a locked one included, a taken one not until its lease ended. It reads without a lock, so it waits for no
+    // transaction that locks the report.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task A_claim_says_whether_a_report_of_its_queue_was_due()
+    {
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        WorkQueue other = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        WorkClaimResult first = await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken);
+        Assert.False(first.ReportDue);
+
+        WorkClaim claim = Assert.Single(first.Claims);
+        Assert.True(await store.GiveUpAsync(null, claim, "The invoice is gone.", cancellationToken));
+        Assert.True((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).ReportDue);
+        Assert.False((await store.ClaimAsync(other, 1, ConformanceDatabase.Lease, cancellationToken)).ReportDue);
+
+        Assert.Single(await TakeAsync(store, queue, cancellationToken));
+        Assert.False((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).ReportDue);
+
+        await _database.MoveClockAsync(queue, ConformanceDatabase.Lease, cancellationToken);
+        Assert.True((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).ReportDue);
+
+        // The requeue makes the item waiting and leaves its report stale; the claim takes the item.
+        Assert.Equal(WorkRequeueStatusEnum.Requeued, await store.RequeueAsync(queue, claim.Item.Id, cancellationToken));
+        WorkClaimResult requeued = await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken);
+        Assert.Equal(claim.Item.Id, Assert.Single(requeued.Claims).Item.Id);
+        Assert.True(requeued.ReportDue);
+
+        await using DbConnection connection = await _database.OpenConnectionAsync(cancellationToken);
+        await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+        await ExecuteOnReportAsync(transaction, "UPDATE moltaro_work_report SET fence = fence WHERE item_id = @item_id", claim.Item.Id, cancellationToken);
+
+        Assert.True((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).ReportDue);
+        await transaction.RollbackAsync(cancellationToken);
+    }
+
     // An open transaction keeps the due report's row locked, and no wake comes at its end. After a take that returns
     // nothing at once after a look that said zero, and a second look that says zero, the worker waits for its signal or
     // its idle bound, with no timer that would wake it sooner, so it sends no statement. At the idle bound it looks
@@ -717,6 +758,118 @@ public abstract class DeadReportsConformance
         Assert.StartsWith("report of dead-", first[2], StringComparison.Ordinal);
         Assert.StartsWith("invoice-", first[3], StringComparison.Ordinal);
         Assert.StartsWith("report of dead-", first[4], StringComparison.Ordinal);
+    }
+
+    // One lane, three items due, a report that another store's give-up left before the worker started, and a clock that
+    // does not move. The worker's first claim takes invoice-1 and says the report is due, so the lane that invoice-1
+    // frees takes the report before it claims invoice-2. Without it, the claims, each finding more, would bring no look
+    // that finds the report before invoice-3 ran.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task A_report_due_when_the_worker_starts_takes_its_turn_after_the_first_item_while_claims_keep_the_one_lane_full()
+    {
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore other = _database.CreateStore();
+        await _database.EnqueueDeadAsync(other, queue, "dead-1", cancellationToken);
+
+        for (int invoice = 1; invoice <= 3; invoice++)
+        {
+            await _database.EnqueueCommittedAsync(other, queue, $"invoice-{invoice}", null, cancellationToken);
+        }
+
+        var order = new ConcurrentQueue<string>();
+        var lastRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new DelegateReportHandler(
+            (item, _) =>
+            {
+                order.Enqueue(item.Key!);
+
+                if (item.Key == "invoice-3")
+                {
+                    lastRan.TrySetResult();
+                }
+
+                return Task.FromResult(WorkHandlerResult.Completed);
+            },
+            (item, _, _) =>
+            {
+                order.Enqueue("report of " + item.Key);
+
+                return Task.CompletedTask;
+            });
+        var clock = new FakeClock();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+
+        await using var worker = ConformanceWorker.Start(new WorkClient(_database.CreateStore(), signals, clock), queue, handler);
+        await lastRan.Task.WaitAsync(cancellationToken);
+
+        Assert.Equal(["invoice-1", "report of dead-1", "invoice-2", "invoice-3"], [.. order]);
+    }
+
+    // As above, with the report left by another store's give-up while invoice-1 runs: the claim of invoice-2, on the
+    // lane that invoice-1 frees, says the report is due, and the lane that invoice-2 frees takes it before it claims
+    // invoice-3.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task A_report_that_another_store_leaves_while_claims_keep_the_one_lane_full_takes_its_turn_after_the_next_item()
+    {
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore other = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(other, queue, "dead-1", null, cancellationToken);
+        WorkClaim dying = Assert.Single((await other.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
+
+        for (int invoice = 1; invoice <= 3; invoice++)
+        {
+            await _database.EnqueueCommittedAsync(other, queue, $"invoice-{invoice}", null, cancellationToken);
+        }
+
+        var order = new ConcurrentQueue<string>();
+        var firstRuns = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var givenUp = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var lastRan = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new DelegateReportHandler(
+            async (item, _) =>
+            {
+                order.Enqueue(item.Key!);
+
+                if (item.Key == "invoice-1")
+                {
+                    firstRuns.TrySetResult();
+                    await givenUp.Task;
+                }
+                else if (item.Key == "invoice-3")
+                {
+                    lastRan.TrySetResult();
+                }
+
+                return WorkHandlerResult.Completed;
+            },
+            (item, _, _) =>
+            {
+                order.Enqueue("report of " + item.Key);
+
+                return Task.CompletedTask;
+            });
+        var clock = new FakeClock();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+
+        await using var worker = ConformanceWorker.Start(new WorkClient(_database.CreateStore(), signals, clock), queue, handler);
+
+        try
+        {
+            await firstRuns.Task.WaitAsync(cancellationToken);
+            Assert.True(await other.GiveUpAsync(null, dying, "The invoice is gone.", cancellationToken));
+        }
+        finally
+        {
+            givenUp.TrySetResult();
+        }
+
+        await lastRan.Task.WaitAsync(cancellationToken);
+
+        Assert.Equal(["invoice-1", "invoice-2", "report of dead-1", "invoice-3"], [.. order]);
     }
 
     // One lane, four dead items whose reports keep failing, and a clock that does not move: an item is committed,

@@ -9,12 +9,13 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // WorkWorker.RunAsync, WorkClient.RequeueAsync and the table of operations of docs/storage.md): a retried item is due
 // again after its delay by the database's clock, which an enqueue of its key does not shorten, and the worker takes it
 // then without a signal or hands it on while its lanes are busy, at that time however long a collector of its metric
-// takes; after the attempt limit, or a give-up, an item is dead with its reason until a requeue; a lease lost on the
-// last attempt makes the item dead without its handler; a stop releases what runs and wakes another worker; that state
-// lives in the item, not in a store or a worker; every write is fenced, a defer too, and with the current fence it
-// waits for a lock and keeps or applies a mark; a dead coalescing item is revived by an enqueue; and the longest
-// durations end at their whole length. The worker reports a retry, a give-up and a release of each attempt, a failure
-// after an attempt's timeout is recorded as the timeout, and a handler that outlives its lease loses the item.
+// takes, also when a look found an earlier item in its place; after the attempt limit, or a give-up, an item is dead
+// with its reason until a requeue; a lease lost on the last attempt makes the item dead without its handler; a stop
+// releases what runs and wakes another worker; that state lives in the item, not in a store or a worker; every write is
+// fenced, a defer too, and with the current fence it waits for a lock and keeps or applies a mark; a dead coalescing
+// item is revived by an enqueue; and the longest durations end at their whole length. The worker reports a retry, a
+// give-up and a release of each attempt, a failure after an attempt's timeout is recorded as the timeout, and a handler
+// that outlives its lease loses the item.
 public abstract class RetriesConformance
 {
     private readonly ConformanceDatabase _database;
@@ -388,6 +389,92 @@ public abstract class RetriesConformance
             await clock.WaitForTimersAsync(1, heartbeat + options.HeartbeatInterval, cancellationToken);
 
             Assert.Equal(wakes + 1, sets.Value);
+        }
+        finally
+        {
+            release.TrySetResult(WorkHandlerResult.Completed);
+        }
+    }
+
+    // The worker's first claim takes invoice-failing, whose retry's due time the worker knows from its own write, and
+    // the look of the lane it frees finds the earlier due time of invoice-later in its place. The claim of
+    // invoice-later at that time fills the one lane and finds the retry's due time, which the busy worker hands on at
+    // that time. The member stands for another worker that has not looked since the retry: it is woken at the retry's
+    // due time with one set, and not before.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task A_retried_item_due_after_an_item_that_fills_the_one_lane_wakes_another_member_at_its_due_time_once()
+    {
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        var options = new WorkWorkerOptions { IdleBound = TimeSpan.FromHours(1) };
+        TimeSpan beat = options.HeartbeatInterval;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(
+            WorkShapeEnum.Coalescing,
+            new WorkQueueOptions { RetryDelay = beat * 4 });
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-failing", null, cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-later", null, beat * 2, cancellationToken);
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        using var sets = new SignalSetCount(signals);
+        var client = new WorkClient(store, signals, clock);
+        var laterStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<WorkHandlerResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new DelegateHandler((item, _) =>
+        {
+            if (item.Key == "invoice-later")
+            {
+                laterStarted.TrySetResult();
+
+                return release.Task;
+            }
+
+            throw new InvalidOperationException("The invoice is locked.");
+        });
+        using ISignalSubscription other = signals.Subscribe("moltaro.work." + queue.Name, "moltaro.work");
+        Assert.Equal(SignalWaitResultEnum.Joined, await other.WaitAsync(null, cancellationToken));
+        Task<SignalWaitResultEnum> woken = other.WaitAsync(null, cancellationToken).AsTask();
+
+        await using var worker = ConformanceWorker.Start(client, queue, handler, options);
+
+        try
+        {
+            Assert.Equal(WorkAttemptOutcomeEnum.Retried, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
+
+            // Both clocks move one heartbeat at a time: the free lane waits for invoice-later's due time.
+            for (int heartbeat = 1; heartbeat <= 2; heartbeat++)
+            {
+                await clock.WaitForTimerAsync(start + (beat * 2), cancellationToken);
+                Assert.False(woken.IsCompleted);
+
+                await _database.MoveClockAsync(queue, beat, cancellationToken);
+                clock.Advance(beat);
+            }
+
+            await laterStarted.Task.WaitAsync(cancellationToken);
+
+            // The heartbeats of invoice-later before the retry's due time hand nothing on.
+            for (int heartbeat = 3; heartbeat <= 4; heartbeat++)
+            {
+                await clock.WaitForTimersAsync(1, start + (beat * heartbeat), cancellationToken);
+                Assert.False(woken.IsCompleted);
+                Assert.Equal(0, sets.Value);
+
+                await _database.MoveClockAsync(queue, beat, cancellationToken);
+                clock.Advance(beat);
+            }
+
+            Assert.Equal(SignalWaitResultEnum.Signaled, await woken.WaitAsync(cancellationToken));
+            await sets.WaitForAsync(1, cancellationToken);
+            Assert.Equal(1, sets.Value);
+
+            // Once for that time: the next heartbeat of the busy worker sets the key no more.
+            await clock.WaitForTimersAsync(1, start + (beat * 5), cancellationToken);
+            clock.Advance(beat);
+            await clock.WaitForTimersAsync(1, start + (beat * 6), cancellationToken);
+
+            Assert.Equal(1, sets.Value);
         }
         finally
         {
