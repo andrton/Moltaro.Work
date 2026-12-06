@@ -34,6 +34,9 @@ internal sealed class PostgreSqlDatabase : MeasuredDatabase
     // Npgsql writes the BEGIN of a transaction in front of the transaction's first command.
     public override bool SendsBeginAlone => false;
 
+    // Npgsql writes the reset of a pooled connection in front of the connection's next query.
+    public override bool ResetsWhenOpened => false;
+
     // Npgsql calls the filters of a data source's tracing once for each command and each batch it executes, and for
     // nothing it sends by itself, such as BEGIN and COMMIT, but only while a listener listens to its ActivitySource, so
     // they cost nothing outside CountCommands. They count and return false, so that nothing is traced.

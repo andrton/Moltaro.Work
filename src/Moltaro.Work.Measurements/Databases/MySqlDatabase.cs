@@ -28,6 +28,11 @@ internal sealed class MySqlDatabase : MeasuredDatabase
     // MySqlConnector sends the begin of a transaction as a request of its own, as it sends the commit.
     public override bool SendsBeginAlone => true;
 
+    // MySqlConnector resets each connection it takes from the pool, as ConnectionReset, on by default, says, with a
+    // COM_RESET_CONNECTION of its own before it hands the connection out. The server's count of those requests grows by
+    // one per connection the measurement opened.
+    public override bool ResetsWhenOpened => true;
+
     public static async Task<MeasuredDatabase> CreateAsync(string serverConnectionString, CancellationToken cancellationToken)
     {
         string name = NewName;

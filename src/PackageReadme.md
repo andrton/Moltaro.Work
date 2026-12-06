@@ -158,10 +158,11 @@ of this version.
   contract and what the schema of each database means.
 - [Samples](https://github.com/andrton/Moltaro.Work/tree/main/src/Moltaro.Work.Samples): each
   folder one sample, read in order.
-- Explanations, as pages, the first three animated:
+- Explanations, as pages, the first four animated:
   [the three shapes](https://andrton.github.io/Moltaro.Work/explanations/shapes.html),
   [how an item is claimed, leased and fenced](https://andrton.github.io/Moltaro.Work/explanations/claim-lease-fence.html),
-  [how a worker wakes without polling](https://andrton.github.io/Moltaro.Work/explanations/waking.html)
+  [how a worker wakes without polling](https://andrton.github.io/Moltaro.Work/explanations/waking.html),
+  [how a handler's writes commit with its item](https://andrton.github.io/Moltaro.Work/explanations/handler-transaction.html)
   and [how the library is built](https://andrton.github.io/Moltaro.Work/explanations/architecture.html).
 
 ## License

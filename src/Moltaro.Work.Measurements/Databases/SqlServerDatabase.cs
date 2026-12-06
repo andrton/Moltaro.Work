@@ -25,6 +25,9 @@ internal sealed class SqlServerDatabase : MeasuredDatabase
     // SqlClient sends the begin of a transaction as a request of its own, as it sends the commit.
     public override bool SendsBeginAlone => true;
 
+    // SqlClient marks the next request of a pooled connection to reset it, and sends nothing of its own for the reset.
+    public override bool ResetsWhenOpened => false;
+
     public static async Task<MeasuredDatabase> CreateAsync(string serverConnectionString, CancellationToken cancellationToken)
     {
         string name = NewName;

@@ -5,8 +5,9 @@ namespace Moltaro.Work.Measurements.Counting;
 // A store that hands each operation to the provider's and counts the begins and commits that the operation costs, as
 // docs/storage.md, "Statements", states them: an operation in a transaction of the store's own begins and commits one;
 // BeginTransactionAsync begins one, which the worker commits once the outcome's fenced write in it applied; that write
-// and an enqueue, which run in a transaction they are given, cost neither. An operation is counted once it succeeded,
-// so one that failed or was cancelled, as at the worker's stop, counts for neither.
+// and an enqueue, which run in a transaction they are given, cost neither. CheckDatabaseAsync, which that section puts
+// aside, runs in one transaction of the store's own in each provider, once at a worker's start. An operation is
+// counted once it succeeded, so one that failed or was cancelled, as at the worker's stop, counts for neither.
 internal sealed class CountingWorkStore : IWorkStore
 {
     private readonly IWorkStore _store;

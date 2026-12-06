@@ -38,6 +38,10 @@ internal abstract class MeasuredDatabase : IAsyncDisposable
     // transaction's first command.
     public abstract bool SendsBeginAlone { get; }
 
+    // Whether the driver resets each connection it takes from the pool with a request of its own, before it hands the
+    // connection out, or sends nothing for it until the connection's next request.
+    public abstract bool ResetsWhenOpened { get; }
+
     // The product and the version of the server, read from it, never its host.
     public abstract Task<string> ReadServerAsync(CancellationToken cancellationToken);
 

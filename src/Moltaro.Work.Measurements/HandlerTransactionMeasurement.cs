@@ -14,7 +14,8 @@ namespace Moltaro.Work.Measurements;
 // counts on the client, per item: the connections opened, through a data source that wraps the provider's; the
 // commands, as the conformance suite counts them; the begins and commits, by a store that counts them per operation
 // and by the handler for its own; and the items per second. The round trips follow from the counts by the driver's
-// rule: a command is one, whatever its statements; a commit is one; a begin is one where the driver sends it alone.
+// rule: a command is one, whatever its statements; a commit is one; a begin is one where the driver sends it alone;
+// and an opened connection is one where the driver resets it with a request of its own.
 internal static class HandlerTransactionMeasurement
 {
     private const int Items = 5000;
@@ -41,11 +42,13 @@ internal static class HandlerTransactionMeasurement
         string on = await DrainAsync(database, signals, handleInTransaction: true, cancellationToken);
         ProviderMeasurement.Write("The handler's transaction on, the same items, the handler updating its row in the worker's transaction", on);
 
-        ProviderMeasurement.Write(
-            "Round trips",
-            database.SendsBeginAlone
-                ? "one per statement, begin and commit: the driver sends a begin and a commit as requests of their own"
-                : "one per statement and commit: the driver sends a BEGIN with the transaction's first command");
+        string begin = database.SendsBeginAlone
+            ? "one per statement, begin and commit: the driver sends a begin and a commit as requests of their own"
+            : "one per statement and commit: the driver sends a BEGIN with the transaction's first command";
+        string reset = database.ResetsWhenOpened
+            ? ", and one per connection, which the driver resets with a request of its own when it takes it from the pool"
+            : ", and none for a connection, whose reset the driver sends with its next request";
+        ProviderMeasurement.Write("Round trips", begin + reset);
     }
 
     // The application's table, with a row of total 0 for the key of each item.
@@ -102,11 +105,14 @@ internal static class HandlerTransactionMeasurement
 
         await CheckTableAsync(database, cancellationToken);
 
-        long roundTrips = commands.Value + commits.Value + (database.SendsBeginAlone ? begins.Value : 0);
+        long roundTrips = commands.Value
+            + commits.Value
+            + (database.SendsBeginAlone ? begins.Value : 0)
+            + (database.ResetsWhenOpened ? connections.Value : 0);
 
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"per item {PerItem(connections.Value)} connections, {PerItem(roundTrips)} round trips, {PerItem(commands.Value)} statements, {PerItem(commits.Value)} commits; {Items / elapsed.TotalSeconds:N0} items per second");
+            $"per item {PerItem(connections.Value)} connections, {PerItem(roundTrips)} round trips, {PerItem(commands.Value)} statements, {PerItem(begins.Value)} begins, {PerItem(commits.Value)} commits; {Items / elapsed.TotalSeconds:N0} items per second");
     }
 
     private static async Task ResetTableAsync(MeasuredDatabase database, CancellationToken cancellationToken)
