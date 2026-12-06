@@ -119,7 +119,7 @@ retention, which write nothing to the report table. A take locks up to its count
 reports, the earliest first, skipping those that another transaction locks, and no item; a later
 statement of the same round trip reads their items as the latest commit left them, so a take never
 judges a report by an item older than the report it locked. It returns each live report with the
-item as its last attempt was claimed and the item's reason, and moves its due time to the
+item as its last claim took it and the item's reason, and moves its due time to the
 database's now plus the take's lease, so that no other take returns it before then. It deletes each
 stale one, so it may return fewer than its count while more are due. A completion deletes the
 report while it has the report's fence, and returns `false`, writing nothing, once another taker
@@ -163,18 +163,23 @@ costs. A worker sends no statement while it waits; an idle one looks once per id
 - **A wake for nothing**, for work that another worker took, costs a claim and a look.
 - **A due time learned before its scope became held**, in a scoped queue, costs a claim and a look
   at that time, or one hand-on while the worker holds the other item of that scope with no lane free.
-- **Reports.** A worker with a free lane takes reports at the look's next report, and on a lane
-  that an attempt or a report freed once that time is reached, before it claims; a take that does
-  not fill the free lanes is followed by a look. A give-up of the worker is followed by a take, also
-  for a coalescing item that its give-up revived, which has no report: that take finds nothing and
-  costs a take and a look. A report that failed is taken again a lease after its take, once per
-  lease. A take that finds nothing at once after a look that said a report was due, because a
-  transaction locks that report, is followed by a look; when that look says the same, the worker
-  waits for its signal or its idle bound, not for that report, so a report locked by an open
-  transaction costs no statement until the idle bound. Stale reports, which requeues and revivals
-  leave behind while reports keep failing, are deleted by takes, at most the free lanes per take,
-  and a take that finds only stale ones returns nothing: such a backlog drains at about the free
-  lanes per idle bound and delays the live reports behind it.
+- **Reports.** A worker with a free lane takes reports at the look's next report, and on a lane that
+  an attempt or a report freed once that time is reached, before it claims; a take that does not
+  fill the free lanes is followed by a look. A take that fills them leaves that time, so that the
+  next lane that frees takes again before it claims, until a take takes fewer: at most one take that
+  finds nothing follows a take that filled the lanes. A give-up of the worker is followed by a take,
+  also for a coalescing item that its give-up revived, which has no report: that take finds nothing,
+  one take more than the end of another attempt costs. A report that failed is taken again a lease
+  after its take, once per lease, at the cost of a take and a look, and of the one take more that
+  may follow it when it filled the lanes. A worker whose look found a taken report, another worker's
+  or its own, wakes at that report's lease end unless a later look comes first; once that report was
+  completed, the wake costs a take and a look. A take that finds nothing at once after a look that
+  said a report was due, because a transaction locks that report, is followed by a look; when that
+  look says the same, the worker waits for its signal or its idle bound, not for that report, so a
+  report locked by an open transaction costs no statement until the idle bound. Stale reports, which
+  requeues and revivals leave behind while reports keep failing, are deleted by takes, at most the
+  free lanes per take, and a take that finds only stale ones returns nothing: such a backlog drains
+  at about the free lanes per idle bound and delays the live reports behind it.
 - **Deletes.** After a full batch and the look that follows it, the next comes at that look's
   expiry, after a claim due at the same time. After a delete that took fewer than its batch, none
   included, the next comes no sooner than an idle bound after the look that followed it: the rows

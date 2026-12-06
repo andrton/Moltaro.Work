@@ -8,8 +8,8 @@ namespace Moltaro.Work.Samples.DeadItems;
 // is running from the transaction that started the export until the handler completes the export, which makes it
 // done, or the report of the dead export makes it failed, with the reason. The report comes for every export that
 // becomes dead: given up by its handler, failed at its attempt limit, or dead without its handler after the worker of
-// its last attempt crashed. So no record stays running. Because the sample ends when no export runs, a report that
-// leaves none running stops the application.
+// its last attempt crashed. So no record stays running, as long as its report succeeds before dead retention. Because
+// the sample ends when no export runs, a report that leaves none running stops the application.
 internal sealed class PartnerExportHandler(NpgsqlDataSource dataSource, IHostApplicationLifetime lifetime) : IWorkHandler
 {
     public async Task<WorkHandlerResult> HandleAsync(WorkItem item, CancellationToken cancellationToken)
@@ -32,18 +32,29 @@ internal sealed class PartnerExportHandler(NpgsqlDataSource dataSource, IHostApp
             throw new InvalidOperationException("The server of the partner south refused the connection.");
         }
 
-        await SetRecordAsync(item.Id, "done", reason: null, cancellationToken);
+        // The application's own write: the run record of the export is done.
+        await using NpgsqlCommand done = dataSource.CreateCommand(
+            "UPDATE sample_run SET state = 'done' WHERE item_id = @item_id");
+        done.Parameters.AddWithValue("item_id", item.Id);
+
+        await done.ExecuteNonQueryAsync(cancellationToken);
 
         return WorkHandlerResult.Completed;
     }
 
     // Called at least once for every dead export, so it is idempotent: making a failed record failed again does no
-    // harm. When it throws, the worker calls it again after the report's lease.
+    // harm. When it throws, the worker calls it again after the report's lease, which no heartbeat renews, so it is
+    // short and passes its token on.
     public async Task HandleDeadAsync(WorkItem item, string reason, CancellationToken cancellationToken)
     {
-        await SetRecordAsync(item.Id, "failed", reason, cancellationToken);
+        await using NpgsqlCommand fail = dataSource.CreateCommand(
+            "UPDATE sample_run SET state = 'failed', reason = @reason WHERE item_id = @item_id");
+        fail.Parameters.AddWithValue("reason", reason);
+        fail.Parameters.AddWithValue("item_id", item.Id);
 
-        Console.WriteLine($"The export to {item.Payload} is dead after attempt {item.Attempt}: its run record is failed.");
+        await fail.ExecuteNonQueryAsync(cancellationToken);
+
+        Console.WriteLine($"The export to {item.Payload} is dead: its run record is failed.");
 
         await using NpgsqlCommand running = dataSource.CreateCommand(
             "SELECT EXISTS (SELECT 1 FROM sample_run WHERE state = 'running')");
@@ -52,17 +63,5 @@ internal sealed class PartnerExportHandler(NpgsqlDataSource dataSource, IHostApp
         {
             lifetime.StopApplication();
         }
-    }
-
-    // The application's own write: the run record of the export of item itemId.
-    private async Task SetRecordAsync(long itemId, string state, string? reason, CancellationToken cancellationToken)
-    {
-        await using NpgsqlCommand write = dataSource.CreateCommand(
-            "UPDATE sample_run SET state = @state, reason = @reason WHERE item_id = @item_id");
-        write.Parameters.AddWithValue("state", state);
-        write.Parameters.AddWithValue("reason", (object?)reason ?? DBNull.Value);
-        write.Parameters.AddWithValue("item_id", itemId);
-
-        await write.ExecuteNonQueryAsync(cancellationToken);
     }
 }

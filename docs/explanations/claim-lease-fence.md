@@ -106,7 +106,8 @@ The cases are in `src/Moltaro.Work.TestSupport/Conformance`, in `ClaimsConforman
   handler is written to be idempotent.
 - **Every death is reported by its fence.** The report of a dead item carries the fence of the
   claim that died, so a report whose item was requeued, revived or claimed again since is
-  dropped, and a later death of the item is reported on its own. An item that becomes dead at a
+  dropped by the next take, though a call already running runs to its end, and a later death of the
+  item is reported on its own. An item that becomes dead at a
   claim beyond its attempt limit, after a lost lease, is reported too, without its handler having
   run.
 - **A dead holder costs at most a lease and an idle bound.** Its item is claimed by the next

@@ -172,7 +172,9 @@ application.
 
 ## Handlers
 
-A handler implements `IWorkHandler` for the items of one queue.
+A handler implements `IWorkHandler` for the items of one queue: `HandleAsync` runs each attempt,
+and the optional `HandleDeadAsync` is told of each item that becomes dead, as
+[Reporting a dead item](#reporting-a-dead-item) says.
 
 - **It may run more than once for an item,** for example when the lease of its attempt was lost
   after its effect, so it is written to be idempotent. The library never lets two holders
@@ -218,28 +220,49 @@ its attempts counted from zero, as sample 05 does once the cause is fixed.
 ### Reporting a dead item
 
 `HandleDeadAsync` of the handler is called for every item of its queue that becomes dead, with the
-item as its last attempt was claimed and the reason it was given up with: given up by the handler,
-failed at the attempt limit, or dead without the handler, at a claim beyond the attempt limit after
-the lease of its last attempt was lost, as when its worker crashed. It is where an application
-records that work failed for good, or raises an alert. The default does nothing.
+item and the reason it was given up with: given up by the handler, failed at the attempt limit, or
+dead without the handler, at a claim beyond the attempt limit after the lease of its last attempt
+was lost, as when its worker crashed. The item is as its last claim took it, so in that last case
+its `Attempt` is the attempt limit plus one, and the handler did not run for it. It is where an
+application records that work failed for good, or raises an alert: a query of the dead items finds
+them only while dead retention keeps them, and has to be repeated and to remember what it found,
+while the report tells the application once, when the item dies.
+
+The member has a default, which does nothing, so that the report completes. A worker whose handler
+lacks the member, such as a process of the previous build during a rollout, completes each report
+it takes with nothing told, and so does one whose method does not implement the member, because it
+is misnamed, not public or takes other parameters, which the compiler does not report.
 
 Sample 13 keeps a run record of each export in the application's table, written in the
 transaction that enqueues the export, running until the handler completes the export. Its
-`HandleDeadAsync` makes the record of a dead export failed, with the reason:
+`HandleDeadAsync`, shortened, makes the record of a dead export failed, with the reason:
 
 ```csharp
-await SetRecordAsync(item.Id, "failed", reason, cancellationToken);
+public async Task HandleDeadAsync(WorkItem item, string reason, CancellationToken cancellationToken)
+{
+    await using NpgsqlCommand fail = dataSource.CreateCommand(
+        "UPDATE sample_run SET state = 'failed', reason = @reason WHERE item_id = @item_id");
+    fail.Parameters.AddWithValue("reason", reason);
+    fail.Parameters.AddWithValue("item_id", item.Id);
+
+    await fail.ExecuteNonQueryAsync(cancellationToken);
+}
 ```
 
 `HandleAsync` cannot do that for every dead item: when the worker of the last attempt crashes, or
 its lease is lost, the item is dead at the next claim, without its handler, and only its report
-tells the application. So no record stays running.
+tells the application. So no record stays running, as long as its report succeeds before dead
+retention.
+
+Write it idempotent and short, well within `LeaseDuration`, 30 seconds by default, which no
+heartbeat renews, and pass its token on; a call cut off at its token is a failure and comes again.
 
 - **At least once:** the give-up that makes the item dead writes its pending report in the same
   statement, and the report stays pending until a call completes successfully. A call that throws
   or returns a `null` task is a failure: the worker raises `Failed` with the item, the hosting
   package writes `FailedReport`, and any worker of the queue takes the report again after its
   lease, also after a crash. So it is written to be idempotent, like `HandleAsync`.
+  [Reading the tables](storage.md#reading-the-tables) shows the reports still pending.
 - **Its token** is cancelled when the worker's stop begins, and at the end of the report's lease,
   `LeaseDuration` after its take: a call that stops at its token and needs longer than the lease
   never completes, and is taken again; one that ignores its token may run beside the next taker's
@@ -363,7 +386,10 @@ that reads it starts, and claims and writes items, because version 2 only adds a
 
 An item that a worker of 0.1 gives up on version 2, one that already ran during the upgrade or,
 on MySQL, one that started beside such a row of version 1, gets no report and is never reported
-to `HandleDeadAsync`; retention still deletes it.
+to `HandleDeadAsync`; retention still deletes it. Nor is an item that was dead before the upgrade,
+because the table of the reports starts empty. An application that needs to tell of those reads
+the dead items whose `finished_at`, the time they died, falls before the end of the rollout, with
+its own query, as [Reading the tables](storage.md#reading-the-tables) shows.
 
 `SchemaScript` of 0.1 is gone: `GetSchemaScript(1)` returns its text, and `GetSchemaScript(2)`
 the step of version 2, so a migration that used `SchemaScript` changes with the package update.
@@ -392,7 +418,8 @@ and writes what it needs:
 - `AttemptEnded`, raised once for every attempt whose outcome the worker wrote, or whose write
   the fence refused, with the item, its outcome, its reason and its exception;
 - `Failed`, raised once for every statement of the worker that failed, with its exception, and
-  once for every report of a dead item that failed, with its exception and its item.
+  once for every report of a dead item that failed, with its exception and its item, when the
+  worker handles that failure before its stop began.
 
 Both are raised on the worker's loop, so a subscriber does little, and a subscriber that throws
 ends the worker's run. Sample 03 writes a line from `Failed`:
@@ -483,21 +510,21 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   that already runs goes on, without a report of the items it gives up, and on MySQL a call of
   0.1 beside the upgrade, or an upgrade stopped halfway, may let 0.1 start until the next
   `ApplySchemaAsync` of 0.2. [Upgrading from 0.1](#upgrading-from-01).
-- **A report is at least once, and may not come:** `HandleDeadAsync` runs again for a dead item
-  after a call that failed, a completion that failed or a crash, and beside the next taker's call
-  when a call ignores its token past the report's lease. It may come after a requeue that came
-  meanwhile; it does not come for a coalescing item that its give-up revived, nor once the item
-  was requeued or revived before its report, or deleted by retention.
+- **A report is at least once, and does not always come:** `HandleDeadAsync` runs again for a dead
+  item after a call that failed, a completion that failed or a crash, and beside the next taker's
+  call when a call ignores its token past the report's lease. It may come after a requeue that came
+  meanwhile; it does not come for a coalescing item that its give-up revived, nor once the item was
+  requeued or revived before its report, or deleted by retention.
   [Reporting a dead item](#reporting-a-dead-item).
 - **A report can come late:** it waits for a free lane of a worker of its queue, and for a worker
   at all, and a report that fails is taken again once per lease, without a backoff or a limit.
   [Reporting a dead item](#reporting-a-dead-item).
 - **Items reported to nothing:** an item that a worker of 0.1 gives up on schema version 2, during
   a rollout, gets no report at all; one whose report a worker takes whose handler lacks
-  `HandleDeadAsync` is reported to the default, which does nothing.
-  [Upgrading from 0.1](#upgrading-from-01).
+  `HandleDeadAsync`, or has a method that does not implement it, is reported to the default, which
+  does nothing. [Reporting a dead item](#reporting-a-dead-item).
 - **A backlog of stale reports drains slowly:** requeues and revivals that come while reports keep
-  failing leave stale reports behind, which takes delete at about the free lanes per idle bound,
+  failing leave stale reports behind, which the takes delete at about the free lanes per idle bound,
   and the live reports behind them wait. [What waiting costs](storage.md#what-waiting-costs).
 - **Limits that the schema fixes:** a queue name is at most 100 characters, a key and a scope
   at most 200, and a key or a scope does not end with a space, because SQL Server ignores

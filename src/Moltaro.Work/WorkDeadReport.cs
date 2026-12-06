@@ -1,8 +1,8 @@
 namespace Moltaro.Work;
 
 /// <summary>
-/// A pending report of a dead item, as a provider took it: the item as its last attempt was claimed, the reason it was
-/// given up with, and the fence of that claim.
+/// A pending report of a dead item, as a provider took it: the item as its last claim took it, the reason it was given
+/// up with, and the fence of that claim.
 /// </summary>
 /// <remarks>
 /// A provider creates it when <see cref="IWorkStore.TakeReportsAsync"/> takes the report; the worker passes its item
@@ -16,9 +16,13 @@ public sealed class WorkDeadReport
     /// <summary>
     /// Creates a pending report of a dead item.
     /// </summary>
-    /// <param name="item">The item as its last attempt was claimed.</param>
+    /// <param name="item">
+    /// The item as its last claim took it. For an item dead at a claim beyond the attempt limit, its
+    /// <see cref="WorkItem.Attempt"/> is that claim's number, the attempt limit plus one, and the handler did not run
+    /// for it.
+    /// </param>
     /// <param name="reason">The reason the item was given up with.</param>
-    /// <param name="fence">The fence of the claim of the item's last attempt; at least 1.</param>
+    /// <param name="fence">The fence of the item's last claim; at least 1.</param>
     /// <exception cref="ArgumentNullException">
     /// <paramref name="item"/> or <paramref name="reason"/> is <see langword="null"/>.
     /// </exception>
@@ -35,7 +39,8 @@ public sealed class WorkDeadReport
     }
 
     /// <summary>
-    /// The dead item as its last attempt was claimed: its <see cref="WorkItem.Attempt"/> is the number of that attempt.
+    /// The dead item as its last claim took it: its <see cref="WorkItem.Attempt"/> is the number of that claim, the
+    /// attempt limit plus one for an item dead at a claim beyond the limit, for which the handler did not run.
     /// </summary>
     public WorkItem Item { get; }
 
@@ -45,7 +50,7 @@ public sealed class WorkDeadReport
     public string Reason { get; }
 
     /// <summary>
-    /// The fence of the claim of the item's last attempt, which the completion of the report presents.
+    /// The fence of the item's last claim, which the completion of the report presents.
     /// </summary>
     public long Fence { get; }
 }

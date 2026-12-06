@@ -9,7 +9,8 @@ namespace Moltaro.Work.Policy;
 //   that is earlier. A claim sent at or after it, or the hand-on for it, spends it.
 // - ExpiredAt is LookedAt plus the look's UntilExpired.
 // - ReportAt is LookedAt plus the look's UntilReport, or the earlier instant that ReportDue gave: the time at which a
-//   report of a dead item may be taken. A take sent at or after it spends it.
+//   report of a dead item may be taken. A take sent at or after it that took fewer than its free lanes spends it; one
+//   that filled them leaves it, so that the next lane that frees takes again before it claims.
 // - DeleteNotBefore is the instant an idle bound after the look that followed a delete that took fewer than its batch,
 //   before which no delete comes; null after a full batch, which the next batch follows at its look's expiry.
 // - LookReturnedZero says whether the last look returned zero, so that a claim at the Claimable deadline it gave comes
@@ -64,10 +65,19 @@ internal readonly record struct WaitState(
         };
     }
 
-    // A take sent at sentAt took what was due then, so it spends a ReportAt it reached and no later one.
-    public WaitState ReportsTaken(DateTimeOffset sentAt)
+    // A take sent at sentAt. One that took fewer than its free lanes took what was due then, so it spends a ReportAt it
+    // reached and no later one. One that filled them may have left more due, so it leaves ReportAt, and the next lane
+    // that frees takes again before it claims, as a claim that found more is followed by a claim.
+    public WaitState ReportsTaken(DateTimeOffset sentAt, bool filledLanes)
     {
-        return ReportAt <= sentAt ? this with { ReportAt = null } : this;
+        return !filledLanes && ReportAt <= sentAt ? this with { ReportAt = null } : this;
+    }
+
+    // Whether a lane that frees at now takes reports before it claims: ReportAt is reached, and is not a reached time
+    // that counts as none after an empty take, as in GetDeadline.
+    public bool IsReportDue(DateTimeOffset now)
+    {
+        return ReportAt <= now && !(AfterEmptyTake && ReportAt <= LookedAt);
     }
 
     // A delete, once the look that follows it was taken: after one that took fewer than its batch, none included, no

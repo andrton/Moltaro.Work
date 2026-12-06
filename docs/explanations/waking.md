@@ -137,18 +137,23 @@ second worker of the same queue. Times are by worker 1's clock.
     at 10:09:30 (`ReportDue`), and the look after it finds the same: the deadline is 10:09:30
     (*Report*), a deadline only while a lane is free. Then worker 1 takes the report again; the
     call succeeds, and the worker completes the report. A report that another worker's give-up or
-    a crash left behind, the look finds, as it finds a claimable time (`Looked`), and a take
-    spends only a report time it has reached (`ReportsTaken`). A take that finds nothing at once
-    after a look that said a report was due, because a transaction locks the report, makes a
-    reached report time count as none until the idle bound, as an empty claim does in step 7.
-    Held by
+    a crash left behind, the look finds, as it finds a claimable time (`Looked`). A take that took
+    fewer than its free lanes spends only a report time it has reached; one that filled them
+    leaves it, so that the next lane that frees takes again before it claims, also while claims
+    keep the queue busy (`ReportsTaken`). Held by
     `WaitStateTests.A_due_report_makes_the_report_time_the_earlier_of_its_instant_and_the_one_the_look_found`,
     `WaitStateTests.A_take_spends_a_report_time_it_reached_and_no_later_one`,
+    `WaitStateTests.A_take_that_filled_the_free_lanes_leaves_a_reached_report_time_for_the_next_lane_that_frees`,
+    `WaitStateTests.After_an_empty_take_behind_a_look_that_said_zero_a_freed_lane_takes_no_reached_report`,
     `WaitDeadlineTests.With_a_free_lane_the_worker_waits_until_a_report_time_that_is_its_idle_bound_away`,
     `WaitDeadlineTests.Without_a_free_lane_a_report_time_is_no_deadline`,
     `WaitDeadlineTests.After_an_empty_take_behind_a_look_that_said_zero_a_reached_report_time_counts_as_none`,
-    `DeadReportsConformance.A_report_that_throws_is_taken_again_after_its_lease_until_a_call_succeeds_and_each_failure_raises_Failed_with_its_item`
+    `DeadReportsConformance.A_report_that_throws_is_taken_again_after_its_lease_until_a_call_succeeds_and_each_failure_raises_Failed_with_its_item`,
+    `DeadReportsConformance.On_one_lane_every_due_report_is_taken_before_the_items_that_became_claimable_while_the_first_ran`
     and `DeadReportsConformance.A_due_report_locked_by_an_open_transaction_costs_no_statement_until_the_idle_bound`.
+    A take that finds nothing at once after a look that said a report was due, because a
+    transaction locks the report, makes a reached report time count as none until the idle bound,
+    as an empty claim does in step 7.
 
 The tests of the wait state are in `src/Moltaro.Work.Tests/Policy`; the conformance cases are
 in `src/Moltaro.Work.TestSupport/Conformance` and run on each database.
@@ -170,4 +175,5 @@ in `src/Moltaro.Work.TestSupport/Conformance` and run on each database.
   later, also by a worker whose lanes are busy.
 - **A dead item is reported without polling.** A worker takes the report of its own give-up on
   the lane it freed, and a report that its look found at that time, or at most an idle bound
-  later, once a lane is free; a report that failed is taken again once per lease.
+  later, once a lane is free, before it claims; a report that failed is taken again once per
+  lease.

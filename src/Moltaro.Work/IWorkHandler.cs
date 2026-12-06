@@ -56,7 +56,11 @@ public interface IWorkHandler
     /// Reports a dead item: called for every item of the queue that becomes dead, given up by the handler, at the
     /// attempt limit, or at a claim beyond it after a lost lease, without the handler.
     /// </summary>
-    /// <param name="item">The item as its last attempt was claimed.</param>
+    /// <param name="item">
+    /// The item as its last claim took it. For an item dead at a claim beyond the attempt limit, its
+    /// <see cref="WorkItem.Attempt"/> is that claim's number, the attempt limit plus one, and the handler did not run
+    /// for it.
+    /// </param>
     /// <param name="reason">The reason the item was given up with, as the item keeps it.</param>
     /// <param name="cancellationToken">
     /// Cancelled when the worker's stop begins, and when the report's lease, <see cref="WorkWorkerOptions.LeaseDuration"/>

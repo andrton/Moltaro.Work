@@ -353,7 +353,7 @@ public interface IWorkStore
     /// <param name="lease">The lease of each report taken, counted from the database's now.</param>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
     /// <returns>
-    /// The reports taken, at most <paramref name="count"/>, each with its item as the item's last attempt was claimed;
+    /// The reports taken, at most <paramref name="count"/>, each with its item as the item's last claim took it;
     /// empty when none was taken.
     /// </returns>
     /// <remarks>

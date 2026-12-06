@@ -66,7 +66,7 @@ What the library does:
 - **At least once.** A handler may run again for the same item, for example after a lost
   lease, so handlers are written to be idempotent.
 - **Retries and dead items.** Failures are retried with a backoff and given up after a limit,
-  with the reason kept.
+  with the reason kept, and every dead item is reported to the handler's `HandleDeadAsync`.
 - **Retention.** Every queue cleans up after itself.
 - **No polling loop.** After its commit the application calls `WakeAsync`, which wakes a
   worker at once. A worker also wakes at the earliest due time it knows, and looks once per
@@ -111,8 +111,9 @@ internal static class Queues
 
 Write the handler of its items. It may run more than once for an item, so it is idempotent.
 Besides `Completed` it can return `WorkHandlerResult.Retry(reason)`,
-`WorkHandlerResult.GiveUp(reason)` or `WorkHandlerResult.Defer(delay)`, as
-[the guide](docs/guide.md#handlers) says. The container creates it for every item, so it takes
+`WorkHandlerResult.GiveUp(reason)` or `WorkHandlerResult.Defer(delay)`, and its optional
+`HandleDeadAsync` is called for each item that becomes dead, as [the guide](docs/guide.md#handlers)
+says. The container creates it for every item, so it takes
 the application's services in its constructor; this one takes the application's lifetime and
 stops the application, because the sample ends there:
 
@@ -273,7 +274,7 @@ order. `dotnet run --project Moltaro.Work.Samples`, from `src`, runs them all on
 | [`10-Recurring`](src/Moltaro.Work.Samples/10-Recurring) | Recurring work: a coalescing handler that enqueues its own key with a delay |
 | [`11-Metrics`](src/Moltaro.Work.Samples/11-Metrics) | The metrics of a worker, collected with OpenTelemetry |
 | [`12-Defer`](src/Moltaro.Work.Samples/12-Defer) | A build deferred while an apply of the same application runs, completed at its first attempt |
-| [`13-DeadItems`](src/Moltaro.Work.Samples/13-DeadItems) | A run record in the application's table that the report of a dead export makes failed, for an export given up by its handler and one that failed until its attempt limit |
+| [`13-DeadItems`](src/Moltaro.Work.Samples/13-DeadItems) | Dead exports reported to `HandleDeadAsync`, which marks their run records failed: one given up by its handler, one failed until its attempt limit |
 
 ## Performance
 
@@ -341,10 +342,10 @@ from `src`, with the variables of [Building](#building).
   at the workers' idle bound.
 - A schema is brought up, never down: a process of 0.1 that applies the schema or runs workers,
   started on schema version 2, does not keep running, so a rollback past the upgrade goes to 0.2
-  or later. On MySQL, a call of 0.1 beside the upgrade, or an upgrade stopped halfway, may let 0.1
-  start on version 2 until the next `ApplySchemaAsync` of 0.2: it runs, as version 2 only adds a
-  table, but the items its workers give up are never reported, as are those of a worker of 0.1
-  that already ran during the upgrade. See [Upgrading from 0.1](docs/guide.md#upgrading-from-01).
+  or later. A worker of 0.1 still running beside version 2 gives up items without a report. On
+  MySQL, a call of 0.1 beside the upgrade, or an upgrade stopped halfway, may let 0.1 start on
+  version 2 until the next `ApplySchemaAsync` of 0.2, with the same effect. See
+  [Upgrading from 0.1](docs/guide.md#upgrading-from-01).
 
 The [guide](docs/guide.md#limitations) lists every limitation, each with where it is
 explained. How the library differs from other tools is in

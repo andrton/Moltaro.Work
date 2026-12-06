@@ -157,10 +157,11 @@ public sealed class WorkWorker
     /// <see cref="WorkWorkerOptions.FailureDelay"/> or <see cref="WorkWorkerOptions.HeartbeatInterval"/>, whichever is
     /// shorter; a write of an outcome, which leaves its item to its lease, or a completion of a report, which leaves the
     /// report to its lease; or a set of the queue's key that hands the signal on, which is not tried again, because the
-    /// idle bound covers it. Raised also once for every report of a dead item that failed before the stop began, with
-    /// that item in <see cref="WorkWorkerFailedEventArgs.Item"/>: its <see cref="IWorkHandler.HandleDeadAsync"/> threw
-    /// or returned a <see langword="null"/> task, and the report is taken again after its lease. That raise does not
-    /// delay the worker's passes.
+    /// idle bound covers it. Raised also once for every report of a dead item that failed, when the worker handles
+    /// that failure before its stop began, with that item in <see cref="WorkWorkerFailedEventArgs.Item"/>: its
+    /// <see cref="IWorkHandler.HandleDeadAsync"/> threw or returned a <see langword="null"/> task, and the report is
+    /// taken again after its lease; a failure that the worker handles once the stop began raises nothing. That raise
+    /// does not delay the worker's passes.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -252,18 +253,20 @@ public sealed class WorkWorker
     /// <para>
     /// Between passes it waits for its queue's signal, or until the earliest time the database says something is
     /// claimable or expired, or a report of a dead item may be taken, bounded by <see cref="WorkWorkerOptions.IdleBound"/>;
-    /// it sends no statement while it waits. While it has nothing to claim or delete, it sends no statement but the heartbeats and the outcome writes
-    /// of its attempts, the look at each idle bound and a few bounded cases, such as a wake for work that another
-    /// worker took, or a due or expired item that another transaction keeps locked; <c>docs/storage.md</c> in the
-    /// library's repository names each case and the statements it costs. No item that a claim would take waits beyond
-    /// its wake-up or an idle bound while a worker has a free lane. The worker does not wait for lease ends, which
-    /// heartbeats keep moving: an item whose holder died is claimed by the next claim of any worker after its lease
-    /// ended, at the latest after an idle bound. A due item that another transaction keeps locked is claimed once that
-    /// transaction ends and wakes a worker, by a commit and its <see cref="WorkTransaction.WakeAsync"/> or by another
-    /// worker's write, or at the latest after an idle bound, which covers a rollback. Until then an item of another
-    /// scope that falls due meanwhile, or of another key in a queue that is not scoped, waits as well; in a scoped
-    /// queue the other items of the locked item's scope wait until that transaction ends. The idle bound counts from
-    /// the worker's last look, and the heartbeats and the ends of attempts between looks do not move it.
+    /// it sends no statement while it waits. While it has nothing to claim or delete and no report to take, it sends
+    /// no statement but the heartbeats and the outcome writes of its attempts, the completions of its reports, the look
+    /// at each idle bound and a few bounded cases, such as a wake for work that another worker took, a due or expired
+    /// item or a due report that another transaction keeps locked, or a report that keeps failing, which costs a take
+    /// and a look once per lease, and at most one take more; <c>docs/storage.md</c> in the library's repository names
+    /// each case and the statements it costs. No item that a claim would take waits beyond its wake-up or an idle bound
+    /// while a worker has a free lane. The worker does not wait for lease ends, which heartbeats keep moving: an item
+    /// whose holder died is claimed by the next claim of any worker after its lease ended, at the latest after an idle
+    /// bound. A due item that another transaction keeps locked is claimed once that transaction ends and wakes a
+    /// worker, by a commit and its <see cref="WorkTransaction.WakeAsync"/> or by another worker's write, or at the
+    /// latest after an idle bound, which covers a rollback. Until then an item of another scope that falls due
+    /// meanwhile, or of another key in a queue that is not scoped, waits as well; in a scoped queue the other items of
+    /// the locked item's scope wait until that transaction ends. The idle bound counts from the worker's last look, and
+    /// the heartbeats and the ends of attempts between looks do not move it.
     /// </para>
     /// <para>
     /// Because a set of a signal wakes one member of the group, a worker that knows of claimable work it does not take
@@ -295,13 +298,14 @@ public sealed class WorkWorker
     /// it, the statement of the give-up wrote a pending report, unless it revived a coalescing item, and the worker calls
     /// <see cref="IWorkHandler.HandleDeadAsync"/> for it. It takes the queue's due reports, the earliest first, as many
     /// as it has free lanes: at the time its last look said the next report may be taken, within the idle bound, and on
-    /// a lane that frees once a report is due, such as that of a give-up of its own, before it claims. It takes none
-    /// while no lane is free, and none after the stop began. Each report runs on a lane of its own, beside attempts and
-    /// with no scope, under a lease of <see cref="WorkWorkerOptions.LeaseDuration"/> from the take, by the client's
-    /// clock, which no heartbeat renews: the call's token is cancelled at the lease's end and when the stop begins.
-    /// After a call that succeeded, also one that ended after its lease or the stop, the worker completes the report; a
-    /// completion that is refused, because another taker completed the report or a later death of the item replaced it,
-    /// is not reported. A call that failed
+    /// a lane that frees once a report is due, such as that of a give-up of its own, before it claims. After a take that
+    /// filled its free lanes, the next lane that frees takes again before it claims, until a take takes fewer, so that
+    /// due reports go before the claims of a busy queue. It takes none while no lane is free, and none after the stop
+    /// began. Each report runs on a lane of its own, beside attempts and with no scope, under a lease of
+    /// <see cref="WorkWorkerOptions.LeaseDuration"/> from the take, by the client's clock, which no heartbeat renews:
+    /// the call's token is cancelled at the lease's end and when the stop begins. After a call that succeeded, also one
+    /// that ended after its lease or the stop, the worker completes the report; a completion that is refused, because
+    /// another taker completed the report or a later death of the item replaced it, is not reported. A call that failed
     /// raises <see cref="Failed"/> with the item, without a failure delay, and the report is taken again once its lease
     /// ended, by this worker or another. A report that another transaction keeps locked is taken at the idle bound,
     /// because no wake comes at that transaction's end, and a take drops the reports of items that a requeue, a revival
@@ -309,12 +313,13 @@ public sealed class WorkWorker
     /// </para>
     /// <para>
     /// When <paramref name="stoppingToken"/> is cancelled, the worker cancels the token of every running handler and
-    /// every running report, and waits for each; a report whose call fails then stays pending. An attempt that ends after the stop began with <see cref="WorkHandlerResult.Defer"/> is written
-    /// as a defer, as before the stop. One that ends with anything but <see cref="WorkHandlerResult.Completed"/> or
-    /// <see cref="WorkHandlerResult.Defer"/> is released, also one whose <see cref="WorkWorkerOptions.AttemptTimeout"/>
-    /// had passed: the item is waiting at once with the attempts it had before the claim, so a failure during a stop
-    /// keeps neither its reason nor its backoff. Each outcome is written once; a write that fails leaves its item to
-    /// its lease. The task completes once every handler has ended.
+    /// every running report, and waits for each; a report whose call fails then stays pending. An attempt that ends
+    /// after the stop began with <see cref="WorkHandlerResult.Defer"/> is written as a defer, as before the stop. One
+    /// that ends with anything but <see cref="WorkHandlerResult.Completed"/> or <see cref="WorkHandlerResult.Defer"/> is
+    /// released, also one whose <see cref="WorkWorkerOptions.AttemptTimeout"/> had passed: the item is waiting at once
+    /// with the attempts it had before the claim, so a failure during a stop keeps neither its reason nor its backoff.
+    /// Each outcome is written once; a write that fails leaves its item to its lease. The task completes once every
+    /// handler has ended.
     /// </para>
     /// <para>
     /// A database error never ends the run: the statement that failed raises <see cref="Failed"/>, and the worker
@@ -543,7 +548,7 @@ public sealed class WorkWorker
                 }
 
                 // A report that is due, such as that of a give-up that ended the attempt, goes first on the freed lane.
-                if (_wait.ReportAt <= Client.TimeProvider.GetUtcNow())
+                if (_wait.IsReportDue(Client.TimeProvider.GetUtcNow()))
                 {
                     take = true;
                     takeAfterZeroLook = false;
@@ -655,7 +660,7 @@ public sealed class WorkWorker
             lanes.StartReport(report, sentAt, takenAt);
         }
 
-        _wait = _wait.ReportsTaken(sentAt);
+        _wait = _wait.ReportsTaken(sentAt, filledLanes: taken.Count == count);
 
         if (taken.Count < count)
         {
