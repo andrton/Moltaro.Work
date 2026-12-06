@@ -270,9 +270,11 @@ heartbeat renews, and pass its token on; a call cut off at its token is a failur
   completed, and the completion is refused, writing nothing, when another taker has completed the
   report already or a later death of the item replaced it. A report cancelled at the stop stays
   pending.
-- **It runs on a lane,** beside attempts, and holds no scope. A worker takes due reports before it
-  claims, at most as many as it has free lanes, on the thread pool; in a generic host each report
-  gets a service scope and a handler of its own.
+- **It runs on a lane,** beside attempts, and holds no scope, on the thread pool; in a generic host
+  each report gets a service scope and a handler of its own. Reports and items share the lanes:
+  when both are due they take turns on each lane, so neither waits for more than one call of the
+  other per lane. A lane that an attempt frees takes due reports first, at most as many as there
+  are free lanes; one that a report frees claims an item first.
 - **When none comes:** a coalescing item that its give-up revived, because an enqueue came while it
   was held, is not dead and gets no report; nor does an item that was requeued or revived before
   its report, or deleted by retention. A report may still come after a requeue that came meanwhile.
@@ -516,8 +518,9 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   meanwhile; it does not come for a coalescing item that its give-up revived, nor once the item was
   requeued or revived before its report, or deleted by retention.
   [Reporting a dead item](#reporting-a-dead-item).
-- **A report can come late:** it waits for a free lane of a worker of its queue, and for a worker
-  at all, and a report that fails is taken again once per lease, without a backoff or a limit.
+- **A report can come late:** it waits for a free lane of a worker of its queue, taking turns with
+  due items, and for a worker at all, and a report that fails is taken again once per lease,
+  without a backoff or a limit.
   [Reporting a dead item](#reporting-a-dead-item).
 - **Items reported to nothing:** an item that a worker of 0.1 gives up on schema version 2, during
   a rollout, gets no report at all; one whose report a worker takes whose handler lacks

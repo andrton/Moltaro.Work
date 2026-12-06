@@ -18,6 +18,7 @@ internal enum WaitDeadlineEnum
     Expired = 4,
 
     // The time at which a report of a dead item may be taken, by the last look or by a report due since: the worker
-    // takes reports for its free lanes, before it claims.
+    // takes reports for its free lanes. A claimable time of the same instant goes first, so that after the look of a
+    // lane that a report freed an item has the first chance, and reports and items take turns on a lane.
     Report = 5,
 }

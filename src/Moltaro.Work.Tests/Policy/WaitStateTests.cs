@@ -8,7 +8,7 @@ namespace Moltaro.Work.Tests.Policy;
 // time it reached; a claim that filled the lanes is followed by a look once the last look is an idle bound old; a retry
 // or a defer makes its due time the claimable time when that is earlier; a hand-on spends its time; a report that is
 // due makes its time the report time when that is earlier; a take that took fewer than its free lanes spends only a
-// report time it reached, and one that filled them leaves it.
+// report time it reached, and one that filled them leaves it; and reports and items take turns on a freed lane.
 public sealed class WaitStateTests
 {
     private static readonly DateTimeOffset Now = new(2026, 11, 30, 12, 0, 0, TimeSpan.Zero);
@@ -180,8 +180,8 @@ public sealed class WaitStateTests
         Assert.Equal(new WaitDeadline(Now, WaitDeadlineEnum.Report), due.GetDeadline(IdleBound, laneFree: true));
     }
 
-    // A lane that frees takes a reached report before it claims, but not the one a transaction locks after an empty take
-    // behind a look that said zero, until a report of this worker is due again; a later time is not reached yet.
+    // A reached report time makes a report due for a lane that frees, but not the one a transaction locks after an empty
+    // take behind a look that said zero, until a report of this worker is due again; a later time is not reached yet.
     [Fact]
     public void After_an_empty_take_behind_a_look_that_said_zero_a_freed_lane_takes_no_reached_report()
     {
@@ -222,6 +222,42 @@ public sealed class WaitStateTests
         Assert.Equal(Now, filled.ReportAt);
         Assert.True(filled.IsReportDue(Now + TimeSpan.FromSeconds(1)));
         Assert.Null(filled.GetDeadline(IdleBound, laneFree: false));
+    }
+
+    // Reports and items take turns on a lane: one that an attempt freed takes a due report first, and one that a report
+    // freed does not, so that an item the worker knows of, or its look finds, goes first.
+    [Fact]
+    public void A_lane_that_an_attempt_freed_takes_a_due_report_first_and_one_that_a_report_freed_gives_an_item_the_first_chance()
+    {
+        WaitState filled = LookAt(Now, untilClaimable: null, untilReport: TimeSpan.Zero)
+            .ReportsTaken(Now, filledLanes: true);
+        DateTimeOffset freedAt = Now + TimeSpan.FromSeconds(1);
+
+        Assert.True(filled.TakesFirst(freedAt, freedByReport: false));
+        Assert.False(filled.TakesFirst(freedAt, freedByReport: true));
+    }
+
+    // A report whose call ran to the end of its lease and failed is due again once its lane frees; that lane looks
+    // before it takes, and a look that finds an item and a report due gives the item the lane.
+    [Fact]
+    public void After_a_report_that_failed_at_its_lease_end_its_lane_looks_and_a_due_item_goes_before_the_due_report()
+    {
+        TimeSpan lease = TimeSpan.FromSeconds(30);
+        DateTimeOffset freedAt = Now + lease;
+        WaitState failed = LookAt(Now, untilClaimable: null, untilReport: TimeSpan.Zero)
+            .ReportsTaken(Now, filledLanes: true)
+            .ReportDue(Now + lease);
+
+        WaitState looked = failed.Looked(
+            freedAt,
+            untilClaimable: TimeSpan.Zero,
+            untilExpired: null,
+            untilReport: TimeSpan.Zero,
+            afterEmptyClaim: false,
+            afterEmptyTake: false);
+
+        Assert.False(failed.TakesFirst(freedAt, freedByReport: true));
+        Assert.Equal(new WaitDeadline(freedAt, WaitDeadlineEnum.Claimable), looked.GetDeadline(IdleBound, laneFree: true));
     }
 
     // The state after a look at lookedAt, the first look of the passes, which began at Now.

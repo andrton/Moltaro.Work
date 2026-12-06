@@ -10,7 +10,7 @@ namespace Moltaro.Work.Policy;
 // - ExpiredAt is LookedAt plus the look's UntilExpired.
 // - ReportAt is LookedAt plus the look's UntilReport, or the earlier instant that ReportDue gave: the time at which a
 //   report of a dead item may be taken. A take sent at or after it that took fewer than its free lanes spends it; one
-//   that filled them leaves it, so that the next lane that frees takes again before it claims.
+//   that filled them leaves it, so that the next lane that an attempt frees takes again before it claims.
 // - DeleteNotBefore is the instant an idle bound after the look that followed a delete that took fewer than its batch,
 //   before which no delete comes; null after a full batch, which the next batch follows at its look's expiry.
 // - LookReturnedZero says whether the last look returned zero, so that a claim at the Claimable deadline it gave comes
@@ -67,17 +67,28 @@ internal readonly record struct WaitState(
 
     // A take sent at sentAt. One that took fewer than its free lanes took what was due then, so it spends a ReportAt it
     // reached and no later one. One that filled them may have left more due, so it leaves ReportAt, and the next lane
-    // that frees takes again before it claims, as a claim that found more is followed by a claim.
+    // that an attempt frees takes again before it claims, as a claim that found more is followed by a claim.
     public WaitState ReportsTaken(DateTimeOffset sentAt, bool filledLanes)
     {
         return !filledLanes && ReportAt <= sentAt ? this with { ReportAt = null } : this;
     }
 
-    // Whether a lane that frees at now takes reports before it claims: ReportAt is reached, and is not a reached time
-    // that counts as none after an empty take, as in GetDeadline.
+    // Whether a report is due at now for a lane that frees: ReportAt is reached, and is not a reached time that counts
+    // as none after an empty take, as in GetDeadline.
     public bool IsReportDue(DateTimeOffset now)
     {
         return ReportAt <= now && !(AfterEmptyTake && ReportAt <= LookedAt);
+    }
+
+    // Whether a lane that frees at now takes reports first (rule 13). Reports and items take turns on a lane while both
+    // are due, so that neither waits for more than one call of the other per lane. A lane that an attempt freed takes
+    // first once a report is due. A lane that a report freed gives an item the first chance: it claims when the last
+    // claim found more, and otherwise looks first, and after that look GetDeadline puts a reached claimable time before
+    // a reached report time, both being the look's now; it takes once the claim left a lane free or the look found
+    // nothing claimable.
+    public bool TakesFirst(DateTimeOffset now, bool freedByReport)
+    {
+        return !freedByReport && IsReportDue(now);
     }
 
     // A delete, once the look that follows it was taken: after one that took fewer than its batch, none included, no
@@ -156,9 +167,9 @@ internal readonly record struct WaitState(
             reportAt = null;
         }
 
-        // An item that is due goes before a report of the same instant, and a report before a batch of deletes. The
-        // look at the idle bound goes before a delete at the same instant, so that the claim at once after it is still
-        // told apart for idle_claims.
+        // An item that is due goes before a report of the same instant, so that the look of a lane that a report freed
+        // gives an item the first chance, and a report goes before a batch of deletes. The look at the idle bound goes
+        // before a delete at the same instant, so that the claim at once after it is still told apart for idle_claims.
         WaitDeadline? next = Earlier(claimableAt, WaitDeadlineEnum.Claimable, expiredAt);
 
         if (reportAt is { } report && IsReportFirst(report, next))
