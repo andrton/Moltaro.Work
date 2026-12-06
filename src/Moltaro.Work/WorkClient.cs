@@ -4,14 +4,15 @@ using Moltaro.Signals;
 namespace Moltaro.Work;
 
 /// <summary>
-/// The library as an application uses it: joins the application's transactions to enqueue items in them, and puts
-/// dead items back.
+/// The library as an application uses it: joins the application's transactions to enqueue items in them, wakes the
+/// workers of a queue, and puts dead items back.
 /// </summary>
 /// <remarks>
 /// <para>
 /// One client serves the whole application: it holds the provider's store and the <see cref="ISignals"/> through
-/// which <see cref="WorkTransaction.WakeAsync"/> wakes the workers after a commit. It owns neither of them; whoever
-/// created them disposes them. The workers of the application are created over the same client.
+/// which <see cref="WorkTransaction.WakeAsync"/> wakes the workers after a commit and <see cref="WakeAsync"/> wakes
+/// them without an enqueue. It owns neither of them; whoever created them disposes them. The workers of the
+/// application are created over the same client.
 /// </para>
 /// <para>
 /// Every member may be called from any thread at any time. An argument error is thrown by the call, before anything
@@ -26,7 +27,8 @@ public sealed class WorkClient
     /// <param name="store">The store of the provider of the application's database.</param>
     /// <param name="signals">
     /// The Moltaro.Signals client or in-process host through which <see cref="WorkTransaction.WakeAsync"/> sets the
-    /// signals of the queues of a committed transaction and workers wait for them.
+    /// signals of the queues of a committed transaction, <see cref="RequeueAsync"/> the signal of a requeued item's
+    /// queue and <see cref="WakeAsync"/> the signal of a queue without an enqueue, and workers wait for them.
     /// </param>
     /// <param name="timeProvider">
     /// The clock of the timers of the client's workers: their heartbeats, their failure delays and the deadlines of
@@ -106,6 +108,61 @@ public sealed class WorkClient
     }
 
     /// <summary>
+    /// Wakes the workers of a queue without an enqueue: sets the queue's signal, as
+    /// <see cref="WorkTransaction.WakeAsync"/> does after an enqueue.
+    /// </summary>
+    /// <param name="queue">The queue whose workers are woken.</param>
+    /// <param name="cancellationToken">
+    /// Ends the wait for the host's answer. A token that is already cancelled gives a cancelled task, and nothing is
+    /// set; a token cancelled later may cancel the task after the set reached the host.
+    /// </param>
+    /// <returns>
+    /// The <see cref="SignalSetResult"/> of the set: <see cref="SignalSetStatusEnum.Applied"/> with
+    /// <see cref="SignalSetResult.Groups"/>, the number of live groups on the queue's key and its ancestors, 1 while a
+    /// worker of the queue listens anywhere in the deployment and 0 while none does; or
+    /// <see cref="SignalSetStatusEnum.Unavailable"/> when the host did not confirm the set: the client was not
+    /// connected, or its connection was lost before the host's answer, when the set may have taken effect.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// It sets the queue's signal on the key and in the group that <see cref="WorkTransaction.WakeAsync"/> sets after
+    /// an enqueue, as the remarks of <see cref="WorkQueue"/> say, so that one waiting worker of the queue, in any
+    /// process that reaches the same signal host, takes what is claimable, or the signal stays pending for the next
+    /// that waits.
+    /// </para>
+    /// <para>
+    /// Idempotent: a set while the signal is pending does nothing, so a second call, or one for a queue without work,
+    /// costs at most one claim and one look of one worker. No transaction and no enqueue: it sends no statement to the
+    /// database.
+    /// </para>
+    /// <para>
+    /// It never waits for a connection: on a signal client that is not connected it completes at once with
+    /// <see cref="SignalSetStatusEnum.Unavailable"/>, and the set never reaches the host later; on a connected client
+    /// it waits for the host's answer, at most the client's <see cref="SignalClientOptions.DeadPeerTimeout"/>; on the
+    /// in-process side of a host it completes at once.
+    /// </para>
+    /// <para>
+    /// It is for work that a process which could not wake has committed, and to wake the queues again once the
+    /// application's signal client is connected again.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">Thrown by the call: <paramref name="queue"/> is <see langword="null"/>.</exception>
+    /// <exception cref="OperationCanceledException">
+    /// Reported by the task: <paramref name="cancellationToken"/> was cancelled, a token already cancelled setting
+    /// nothing and a later one perhaps after the set reached the host.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Reported by the task: the client's <see cref="ISignals"/> was disposed, before the set or while it waited for
+    /// the host's answer.
+    /// </exception>
+    public Task<SignalSetResult> WakeAsync(WorkQueue queue, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(queue);
+
+        return SetSignalAsync(queue, cancellationToken);
+    }
+
+    /// <summary>
     /// Puts a dead item back: it is waiting at once, with its attempts counted from zero.
     /// </summary>
     /// <param name="queue">The queue of the item.</param>
@@ -148,6 +205,14 @@ public sealed class WorkClient
         }
 
         return RequeueAndWakeAsync(queue, itemId, cancellationToken);
+    }
+
+    // An async method, so that every failure of the set, ObjectDisposedException included, which the signals throw by
+    // the call, is reported by the task. A token that is already cancelled gives a cancelled task of the signals, and
+    // nothing is set.
+    private async Task<SignalSetResult> SetSignalAsync(WorkQueue queue, CancellationToken cancellationToken)
+    {
+        return await Signals.SetAsync(queue.SignalKey, cancellationToken).ConfigureAwait(false);
     }
 
     // The store's requeue completes with its status once its transaction committed, also when the token was cancelled

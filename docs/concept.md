@@ -101,8 +101,10 @@ dashboard.
    transaction, and exists only if that transaction commits.
 2. **New work wakes a worker.** After the application commits the enqueuing transaction, it
    wakes the workers of the queues it enqueued into in one call, which sets each queue's
-   signal through Moltaro.Signals, or the integration of its data access layer does. The
-   library never commits or rolls back a transaction that the application began.
+   signal through Moltaro.Signals, or the integration of its data access layer does. An
+   application may also wake a queue without an enqueue, for work that another process
+   committed. The library never commits or rolls back a transaction that the application
+   began.
 3. **Waiting is bounded without polling.** A worker waits for its queue's signal or until
    the earliest due time it knows, whichever comes first. When nothing is due it waits at
    most an idle bound, an option. That bound alone limits how long an item waits when the
@@ -260,7 +262,7 @@ which each provider's test project runs on its real database.
 | Rule | Held by |
 | --- | --- |
 | 1. Enqueue is transactional | Conformance, `EnqueueConformance`: after a rolled-back enqueue the same key is added again, after a committed one it coalesces; `ClaimsConformance`: a committed item is claimable |
-| 2. New work wakes a worker | Conformance, `WorkerConformance`: a commit and its wake start the handler without moving a clock; `EnqueueConformance`: the wake signals each queue enqueued into once |
+| 2. New work wakes a worker | Conformance, `WorkerConformance`: a commit and its wake start the handler without moving a clock, and an item whose wake reached nobody starts after another client's wake of its queue without an enqueue; `EnqueueConformance`: the wake signals each queue enqueued into once |
 | 3. Waiting is bounded without polling | Policy, `WaitDeadlineTests` and `WaitStateTests`: the wait is the shorter of the next due time and the idle bound; conformance, `WorkerConformance`: no statement while idle, none for a locked due item, two workers share a burst |
 | 4. A claim is exclusive | Conformance, `ClaimsConformance`: many claimers at once never return one item twice |
 | 5. Every write of a holder is fenced | Conformance, `ClaimsConformance` and `RetriesConformance`: every write with a reclaimed fence is refused; `HandlerTransactionConformance`: so is every result written in the handler's transaction, also after the session left it |

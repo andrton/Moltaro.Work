@@ -18,9 +18,9 @@ namespace Moltaro.Work;
 /// </para>
 /// <para>
 /// The workers of a queue are members of the Moltaro.Signals group <c>moltaro.work</c> on the key
-/// <c>moltaro.work.</c> followed by the queue's name, and <see cref="WorkTransaction.WakeAsync"/>, after the commit of
-/// a transaction that enqueued into the queue, sets that key. A name has no <c>.</c>, so a set never reaches the key
-/// of another queue as an ancestor.
+/// <c>moltaro.work.</c> followed by the queue's name. <see cref="WorkTransaction.WakeAsync"/>, after the commit of a
+/// transaction that enqueued into the queue, sets that key, and so does <see cref="WorkClient.WakeAsync"/>, without an
+/// enqueue. A name has no <c>.</c>, so a set never reaches the key of another queue as an ancestor.
 /// </para>
 /// <para>
 /// A queue does not change after its constructor, and every member may be called from any thread at any time.
@@ -97,8 +97,8 @@ public sealed class WorkQueue
     /// </summary>
     public string Name { get; }
 
-    // The key of the queue's signal, on which its workers are members of SignalGroup and which a wake after a commit
-    // sets. A name has no ".", so the key of one queue is never an ancestor of another's.
+    // The key of the queue's signal, on which its workers are members of SignalGroup and which a wake, after a commit or
+    // without an enqueue, sets. A name has no ".", so the key of one queue is never an ancestor of another's.
     internal string SignalKey { get; }
 
     /// <summary>

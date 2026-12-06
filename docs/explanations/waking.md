@@ -18,7 +18,9 @@ database, and most also by a case of the conformance suite, which runs on each d
 A commit and its `WakeAsync` set the queue's signal, so new work starts at once. A due time
 the worker learned from its last look wakes it at that time. The idle bound, one minute by
 default, covers what neither tells it: a wake lost with a process that died, or a holder that
-died with its lease.
+died with its lease. An application may also wake a queue without an enqueue, with
+`WorkClient.WakeAsync`, so that work that another process committed without a wake does not
+wait for the idle bound.
 
 ## The parts
 

@@ -198,7 +198,9 @@ costs. A worker sends no statement while it waits; an idle one looks once per id
   the worker then waits for its signal or its idle bound, not for that item's due time.
 - **A write that ends an attempt** is followed, outside a stop, on the lane it freed, by a claim
   when the worker's last claim found more, and otherwise by a look.
-- **A wake for nothing**, for work that another worker took, costs a claim and a look.
+- **A wake for nothing**, for work that another worker took, or from a `WorkClient.WakeAsync` that
+  finds no claimable work, as a wake of the guide's code may at each connection, costs one claim
+  and one look of one worker.
 - **A due time learned before its scope became held**, in a scoped queue, costs a claim and a look
   at that time, or one hand-on while the worker holds the other item of that scope with no lane free.
 - **Reports.** A worker with a free lane takes reports at the look's next report, and on a lane that

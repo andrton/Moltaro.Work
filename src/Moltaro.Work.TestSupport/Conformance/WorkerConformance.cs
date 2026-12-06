@@ -6,12 +6,12 @@ using Moltaro.Work.TestSupport.Doubles;
 namespace Moltaro.Work.TestSupport.Conformance;
 
 // The worker on a real database (rules 2, 3 and 6 of concept section 3, the remarks of WorkWorker.RunAsync and of its
-// event Failed, and those of the constructor of WorkClient): a commit and its wake start the handler, a due time starts
-// it on the database's clock, an idle worker sends no statement before its idle bound and none for a locked due item,
-// workers hand the signal on, its lanes bound the handlers that run at once, heartbeats keep a lease until the
-// attempt's timeout, a handler whose item was claimed again is cancelled and refused, a stop waits for the handlers,
-// and the run ends only by the refusal of its database, a subscriber that threw or a failed wait for its signal. It
-// measures each claim, each reported outcome and each look through WorkMetrics.
+// event Failed, and those of the constructor of WorkClient): a commit and its wake start the handler, and so does a
+// wake without an enqueue, a due time starts it on the database's clock, an idle worker sends no statement before its
+// idle bound and none for a locked due item, workers hand the signal on, its lanes bound the handlers that run at once,
+// heartbeats keep a lease until the attempt's timeout, a handler whose item was claimed again is cancelled and refused,
+// a stop waits for the handlers, and the run ends only by the refusal of its database, a subscriber that threw or a
+// failed wait for its signal. It measures each claim, each reported outcome and each look through WorkMetrics.
 //
 // A case of waiting gives the signal host and the client one FakeClock, as the constructor of WorkClient requires, and
 // moves it, and the database's clock, only once the worker has armed the timer of its wait. A worker's own deadlines
@@ -121,6 +121,39 @@ public abstract class WorkerConformance
 
         WorkEnqueueResult enqueued = await _database.CommitAndWakeAsync(client, queue, "invoice-7", cancellationToken);
 
+        WorkItem item = await started.Task.WaitAsync(cancellationToken);
+        Assert.Equal(enqueued.ItemId, item.Id);
+        Assert.Equal(start, clock.GetUtcNow());
+    }
+
+    // Rule 2, a wake without an enqueue: the item is committed through a client whose signals are not connected, so
+    // its wake reaches nobody and the idle worker would find the item only at its idle bound of an hour. Another
+    // client over the worker's signals wakes the queue.
+    [Fact]
+    public async Task An_item_whose_wake_reached_nobody_starts_after_another_clients_wake_of_its_queue_without_moving_a_clock()
+    {
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        var client = new WorkClient(_database.CreateStore(), signals, clock);
+        var started = new TaskCompletionSource<WorkItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var options = new WorkWorkerOptions { IdleBound = TimeSpan.FromHours(1) };
+
+        await using var worker = ConformanceWorker.Start(client, queue, StartingHandler(started), options);
+        await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
+
+        await using SignalClient unconnected = UnstartedSignalClient.Create();
+        var committer = new WorkClient(_database.CreateStore(), unconnected);
+        WorkEnqueueResult enqueued = await _database.CommitAndWakeAsync(committer, queue, "invoice-7", cancellationToken);
+
+        var waker = new WorkClient(_database.CreateStore(), signals, clock);
+        SignalSetResult woken = await waker.WakeAsync(queue, cancellationToken);
+
+        Assert.Equal(SignalSetStatusEnum.Applied, woken.Status);
+        Assert.Equal(1, woken.Groups);
         WorkItem item = await started.Task.WaitAsync(cancellationToken);
         Assert.Equal(enqueued.ItemId, item.Id);
         Assert.Equal(start, clock.GetUtcNow());

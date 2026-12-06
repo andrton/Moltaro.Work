@@ -12,6 +12,7 @@ using Moltaro.Work.Samples.Recurring;
 using Moltaro.Work.Samples.Retries;
 using Moltaro.Work.Samples.Scopes;
 using Moltaro.Work.Samples.Start;
+using Moltaro.Work.Samples.WakeWithoutEnqueue;
 using Moltaro.Work.Samples.Worker;
 
 // "dotnet run" runs every sample of intended use once, in the order of their numbered folders. From 02 on the samples
@@ -85,3 +86,7 @@ await ReportingDeadItems.RunAsync(connectionString, CancellationToken.None);
 Console.WriteLine();
 Console.WriteLine("== 14 The handler's transaction");
 await WorkInOneTransaction.RunAsync(connectionString, CancellationToken.None);
+
+Console.WriteLine();
+Console.WriteLine("== 15 A wake without an enqueue");
+await WakingWithoutEnqueue.RunAsync(connectionString, CancellationToken.None);

@@ -78,7 +78,7 @@
 
   <blockquote>A worker waits for its queue's signal, or until the earliest time its last look said something becomes claimable, has a report to take or expires, and never longer than its idle bound. While it waits it sends no statement.</blockquote>
 
-  <p>A commit and its <code>WakeAsync</code> set the queue's signal, so new work starts at once. A due time the worker learned from its last look wakes it at that time. The idle bound, one minute by default, covers what neither tells it: a wake lost with a process that died, or a holder that died with its lease.</p>
+  <p>A commit and its <code>WakeAsync</code> set the queue's signal, so new work starts at once. A due time the worker learned from its last look wakes it at that time. The idle bound, one minute by default, covers what neither tells it: a wake lost with a process that died, or a holder that died with its lease. An application may also wake a queue without an enqueue, with <code>WorkClient.WakeAsync</code>, so that work that another process committed without a wake does not wait for the idle bound.</p>
 
   <h2>The parts</h2>
 
