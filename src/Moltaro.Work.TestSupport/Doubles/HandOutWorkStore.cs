@@ -15,10 +15,11 @@ namespace Moltaro.Work.TestSupport.Doubles;
 // unreachable database; EnqueueException makes an enqueue fail, as one that the database ended; GiveUpException has a
 // give-up commit and then fail, as one whose result was lost, and CommitException has each begun transaction do so at
 // its commit; TransactionWriteException makes a fenced write in a begun transaction fail and write nothing, as one whose
-// session left the transaction; CompleteReportException has a completion of a report fail and write nothing;
-// RefusesWrites refuses every fenced write, as for a holder whose lease was reclaimed; Lock has every heartbeat neither
-// renew nor refuse the claims of one item, as when another transaction locks its row; HangNextHeartbeat has the next
-// heartbeat wait until its token is cancelled, as one that waits for a connection or a lock.
+// session left the transaction, and DisposeException has each begun transaction's dispose fail, as FakeDbTransaction
+// says; CompleteReportException has a completion of a report fail and write nothing; RefusesWrites refuses every fenced
+// write, as for a holder whose lease was reclaimed; Lock has every heartbeat neither renew nor refuse the claims of one
+// item, as when another transaction locks its row; HangNextHeartbeat has the next heartbeat wait until its token is
+// cancelled, as one that waits for a connection or a lock.
 public sealed class HandOutWorkStore : IWorkStore
 {
     // Guards _claims, _enqueues, _reasons, _writes, _begun, _steps, _locked, _reports and _hangsNext, which the lanes of
@@ -72,6 +73,8 @@ public sealed class HandOutWorkStore : IWorkStore
     public Exception? CommitException { get; set; }
 
     public Exception? TransactionWriteException { get; set; }
+
+    public Exception? DisposeException { get; set; }
 
     public bool RefusesWrites { get; set; }
 
@@ -315,7 +318,12 @@ public sealed class HandOutWorkStore : IWorkStore
 
         var connection = new FakeDbConnection();
         connection.Disposed += (_, _) => AddStep("dispose connection");
-        var transaction = new FakeDbTransaction(connection) { Steps = AddStep, CommitException = CommitException };
+        var transaction = new FakeDbTransaction(connection)
+        {
+            Steps = AddStep,
+            CommitException = CommitException,
+            DisposeException = DisposeException,
+        };
 
         lock (_lock)
         {

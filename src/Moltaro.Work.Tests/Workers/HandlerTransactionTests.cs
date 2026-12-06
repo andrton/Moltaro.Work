@@ -166,6 +166,31 @@ public sealed class HandlerTransactionTests
         await AssertFailureWrittenAfterTheDisposeAsync(Balances, failure, afterTheStop: true, "release");
     }
 
+    // After the server ended the session, the outcome's write fails, and Microsoft.Data.SqlClient's rollback at the
+    // transaction's dispose may then throw too, finding the parser broken while the connection still reads Open, as the
+    // double's does. Nothing of the transaction can commit, so the attempt is still written as a counted failure, and
+    // the worker does not fail.
+    [Fact]
+    public async Task A_rollback_that_finds_the_connection_closed_after_the_outcome_s_write_failed_still_writes_the_counted_failure()
+    {
+        var store = new HandOutWorkStore
+        {
+            TransactionWriteException = Failure,
+            DisposeException = new InvalidOperationException("Invalid operation. The connection is closed."),
+        };
+        store.HandOut(Balances, itemId: 7);
+
+        WorkAttemptEndedEventArgs ended = await RunOneAttemptAsync(
+            store,
+            Balances,
+            (_, _) => Task.FromResult(WorkHandlerResult.Completed));
+
+        Assert.Equal(WorkAttemptOutcomeEnum.Retried, ended.Outcome);
+        Assert.Same(Failure, ended.Exception);
+        Assert.Null(store.Writes[^1].Transaction);
+        Assert.Equal(["begin", "complete in the transaction", "dispose", "dispose connection", "retry"], store.Steps);
+    }
+
     // The double commits and then throws, as a commit whose result was lost.
     [Fact]
     public async Task A_commit_that_fails_raises_Failed_without_an_item_and_neither_AttemptEnded_nor_a_wake()
@@ -301,8 +326,8 @@ public sealed class HandlerTransactionTests
     }
 
     // Runs a worker of queue over store until its first attempt ended, then stops it; the wakes of Mail go to the
-    // store's steps. With afterTheStop the handler first waits for its token, which the stop cancels once the handler
-    // started.
+    // store's steps, and a raise of Failed before the attempt ended fails the case with its exception. With afterTheStop
+    // the handler first waits for its token, which the stop cancels once the handler started.
     private static async Task<WorkAttemptEndedEventArgs> RunOneAttemptAsync(
         HandOutWorkStore store,
         WorkQueue queue,
@@ -328,6 +353,7 @@ public sealed class HandlerTransactionTests
         var worker = new WorkWorker(new WorkClient(store, signals), queue, handler);
         var ended = new TaskCompletionSource<WorkAttemptEndedEventArgs>(TaskCreationOptions.RunContinuationsAsynchronously);
         worker.AttemptEnded += (_, attempt) => ended.TrySetResult(attempt);
+        worker.Failed += (_, failure) => ended.TrySetException(failure.Exception);
         using var stop = new CancellationTokenSource();
 
         Task run = worker.RunAsync(stop.Token);
