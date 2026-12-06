@@ -163,6 +163,40 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
         return await DataSource.OpenConnectionAsync(cancellationToken);
     }
 
+    // KILL takes the connection's id as a literal, and only marks the connection to be killed; the case waits until its
+    // thread is gone, asking at once, again and again, so that the server has rolled its transaction back.
+    public override async Task EndSessionAsync(DbConnection connection, CancellationToken cancellationToken)
+    {
+        long thread = ((MySqlConnection)connection).ServerThread;
+        await using MySqlConnection killer = await DataSource.OpenConnectionAsync(cancellationToken);
+        await using var kill = new MySqlCommand("KILL " + thread.ToString(CultureInfo.InvariantCulture), killer);
+        await kill.ExecuteNonQueryAsync(cancellationToken);
+
+        await using var alive = new MySqlCommand(
+            "SELECT COUNT(*) FROM performance_schema.threads WHERE PROCESSLIST_ID = @thread",
+            killer);
+        alive.Parameters.Add(new MySqlParameter("@thread", MySqlDbType.Int64) { Value = thread });
+
+        while (Convert.ToInt64(await alive.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) > 0)
+        {
+        }
+    }
+
+    public override async Task<IsolationLevel> ReadIsolationAsync(DbTransaction transaction, CancellationToken cancellationToken)
+    {
+        var mySqlTransaction = (MySqlTransaction)transaction;
+        await using var read = new MySqlCommand("SELECT @@transaction_isolation", mySqlTransaction.Connection, mySqlTransaction);
+
+        return (string?)await read.ExecuteScalarAsync(cancellationToken) switch
+        {
+            "READ-UNCOMMITTED" => IsolationLevel.ReadUncommitted,
+            "READ-COMMITTED" => IsolationLevel.ReadCommitted,
+            "REPEATABLE-READ" => IsolationLevel.RepeatableRead,
+            "SERIALIZABLE" => IsolationLevel.Serializable,
+            _ => IsolationLevel.Unspecified,
+        };
+    }
+
     // Asks at once, again and again, how many transactions of the server wait for a lock of the blocker's transaction,
     // or for one that a transaction ahead of them in the lock's queue asks for, until count do. data_lock_waits names the
     // transaction that blocks a wait and the one that waits. The blocker's thread comes from the lock that its

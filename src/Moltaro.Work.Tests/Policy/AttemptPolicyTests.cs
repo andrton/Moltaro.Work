@@ -1,12 +1,14 @@
 using Moltaro.Work.Policy;
+using Moltaro.Work.TestSupport;
 
 namespace Moltaro.Work.Tests.Policy;
 
 // What becomes of an attempt (rules 6 and 7 of concept section 3, the remarks of WorkWorker.RunAsync, of IWorkHandler
 // and of WorkHandlerResult.Defer): a claim beyond the attempt limit is given up before its handler; after the handler a
 // completion completes and a defer defers, also during a stop and at the limit, anything else is released once the stop
-// began, a give-up gives up, and a retry or a failure retries until the limit, where it gives up; a retry waits the
-// first delay doubled after each further attempt, up to the longest delay.
+// began, a give-up gives up, and a retry or a failure retries until the limit, where it gives up; the outcome is written
+// in the handler's transaction only with the queue's option, after a result and while no enqueue in it failed; a retry
+// waits the first delay doubled after each further attempt, up to the longest delay.
 public sealed class AttemptPolicyTests
 {
     private static readonly TimeSpan RetryDelay = TimeSpan.FromSeconds(10);
@@ -91,6 +93,28 @@ public sealed class AttemptPolicyTests
         AttemptEndEnum end = givenUp ? AttemptEndEnum.GiveUp : AttemptEndEnum.Retry;
 
         Assert.Equal(AttemptWriteEnum.Release, AttemptPolicy.GetWrite(end, attempt, 10, stopping: true));
+    }
+
+    // A failure, a null result included, has no result, and a failed enqueue would commit the handler's writes without
+    // its item: both are written in a transaction of the store's own, after the handler's is rolled back.
+    [Theory(Skip = SkipReason.NotImplemented)]
+    [InlineData(true, true, false, true)]
+    [InlineData(true, true, true, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(true, false, true, false)]
+    [InlineData(false, true, false, false)]
+    [InlineData(false, true, true, false)]
+    [InlineData(false, false, false, false)]
+    [InlineData(false, false, true, false)]
+    public void The_outcome_is_written_in_the_handlers_transaction_only_with_the_option_a_result_and_no_failed_enqueue(
+        bool handleInTransaction,
+        bool returnedResult,
+        bool enqueueFailed,
+        bool inHandlerTransaction)
+    {
+        Assert.Equal(
+            inHandlerTransaction,
+            AttemptPolicy.WritesInHandlerTransaction(handleInTransaction, returnedResult, enqueueFailed));
     }
 
     [Fact]

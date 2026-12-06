@@ -3,22 +3,26 @@ using System.Data.Common;
 namespace Moltaro.Work.TestSupport.Doubles;
 
 // The provider of the tests that need no database: the tests of the worker in the core and of the hosting package. It
-// records the transactions of its enqueues and the reasons of its retries and give-ups, and hands out the claims a test
-// gave it, each once; every fenced write succeeds, every heartbeat renews, and nothing falls due later. A give-up
-// makes its item dead and adds the item's pending report, due at the now of Clock, as a real give-up does; AddReport
-// adds one as a give-up of another process would. A take returns the due reports, the earliest first, and moves each
-// one's due time to the now of Clock plus its lease; a completion deletes the report while it has the report's fence.
-// A test changes that with the properties below, each standing for what a real database does: ClaimException,
-// CompleteException and HeartbeatException make that operation fail, as on an unreachable database; GiveUpException
-// has a give-up commit and then fail, as one whose result was lost; CompleteReportException has a completion of a report
-// fail and write nothing; RefusesWrites refuses every fenced write, as for a holder whose lease was reclaimed; Lock has
-// every heartbeat neither renew nor refuse the claims of one item, as when another transaction locks its row;
-// HangNextHeartbeat has the next heartbeat wait until its token is cancelled, as one that waits for a connection or a
-// lock.
+// records the transactions of its enqueues, the reasons of its retries and give-ups and each fenced write, and hands
+// out the claims a test gave it, each once; every fenced write succeeds, every heartbeat renews, and nothing falls due
+// later. A give-up makes its item dead and adds the item's pending report, due at the now of Clock, as a real give-up
+// does; AddReport adds one as a give-up of another process would. A take returns the due reports, the earliest first,
+// and moves each one's due time to the now of Clock plus its lease; a completion deletes the report while it has the
+// report's fence. A begin returns a FakeDbTransaction over a FakeDbConnection of its own, and Steps lists, in order,
+// each begin, each fenced write, and each commit and dispose of a begun transaction and of its connection, beside the
+// steps that a test adds. A test changes that with the properties below, each standing for what a real database does:
+// ClaimException, CompleteException, HeartbeatException and BeginException make that operation fail, as on an
+// unreachable database; EnqueueException makes an enqueue fail, as one that the database ended; GiveUpException has a
+// give-up commit and then fail, as one whose result was lost, and CommitException has each begun transaction do so at
+// its commit; TransactionWriteException makes a fenced write in a begun transaction fail and write nothing, as one whose
+// session left the transaction; CompleteReportException has a completion of a report fail and write nothing;
+// RefusesWrites refuses every fenced write, as for a holder whose lease was reclaimed; Lock has every heartbeat neither
+// renew nor refuse the claims of one item, as when another transaction locks its row; HangNextHeartbeat has the next
+// heartbeat wait until its token is cancelled, as one that waits for a connection or a lock.
 public sealed class HandOutWorkStore : IWorkStore
 {
-    // Guards _claims, _enqueues, _reasons, _locked, _reports and _hangsNext, which the lanes of a worker and the test
-    // reach at once.
+    // Guards _claims, _enqueues, _reasons, _writes, _begun, _steps, _locked, _reports and _hangsNext, which the lanes of
+    // a worker and the test reach at once.
     private readonly Lock _lock = new();
 
     private readonly Queue<WorkClaim> _claims = new();
@@ -26,6 +30,12 @@ public sealed class HandOutWorkStore : IWorkStore
     private readonly List<DbTransaction> _enqueues = [];
 
     private readonly List<string> _reasons = [];
+
+    private readonly List<FencedWrite> _writes = [];
+
+    private readonly List<FakeDbTransaction> _begun = [];
+
+    private readonly List<string> _steps = [];
 
     // The items whose rows another transaction locks, which every heartbeat skips.
     private readonly HashSet<long> _locked = [];
@@ -55,6 +65,14 @@ public sealed class HandOutWorkStore : IWorkStore
 
     public Exception? HeartbeatException { get; set; }
 
+    public Exception? BeginException { get; set; }
+
+    public Exception? EnqueueException { get; set; }
+
+    public Exception? CommitException { get; set; }
+
+    public Exception? TransactionWriteException { get; set; }
+
     public bool RefusesWrites { get; set; }
 
     // The transactions of the enqueues so far, in order.
@@ -77,6 +95,45 @@ public sealed class HandOutWorkStore : IWorkStore
             lock (_lock)
             {
                 return [.. _reasons];
+            }
+        }
+    }
+
+    // The fenced writes asked for so far, in order, also those that failed or were refused.
+    public IReadOnlyList<FencedWrite> Writes
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _writes];
+            }
+        }
+    }
+
+    // The transactions begun so far, in order.
+    public IReadOnlyList<FakeDbTransaction> Begun
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _begun];
+            }
+        }
+    }
+
+    // The steps so far, in order: "begin" for each begin, also one that failed; "commit" and "dispose" of a begun
+    // transaction and "dispose connection" of its connection; and each fenced write by its name, as FencedWrite names
+    // it, followed by " in the transaction" for a write in a begun transaction. A test adds steps of its own with
+    // AddStep.
+    public IReadOnlyList<string> Steps
+    {
+        get
+        {
+            lock (_lock)
+            {
+                return [.. _steps];
             }
         }
     }
@@ -127,10 +184,19 @@ public sealed class HandOutWorkStore : IWorkStore
         AddReport(new WorkDeadReport(item, reason, fence: 1));
     }
 
-    // Gives the next claims an item of queue with id itemId, at its first attempt.
-    public void HandOut(WorkQueue queue, long itemId)
+    // Adds a step of the test to Steps.
+    public void AddStep(string step)
     {
-        var item = new WorkItem(queue, itemId, key: null, scope: null, payload: null, attempt: 1);
+        lock (_lock)
+        {
+            _steps.Add(step);
+        }
+    }
+
+    // Gives the next claims an item of queue with id itemId, at its first attempt, or at attempt.
+    public void HandOut(WorkQueue queue, long itemId, int attempt = 1)
+    {
+        var item = new WorkItem(queue, itemId, key: null, scope: null, payload: null, attempt);
 
         lock (_lock)
         {
@@ -160,6 +226,11 @@ public sealed class HandOutWorkStore : IWorkStore
         lock (_lock)
         {
             _enqueues.Add(transaction);
+
+            if (EnqueueException is not null)
+            {
+                return Task.FromException<WorkEnqueueResult>(EnqueueException);
+            }
 
             return Task.FromResult(new WorkEnqueueResult(WorkEnqueueStatusEnum.Added, _enqueues.Count));
         }
@@ -231,14 +302,37 @@ public sealed class HandOutWorkStore : IWorkStore
         return Task.FromResult(result);
     }
 
+    // A transaction over a connection of its own, which reports its commit and its dispose, and the connection's
+    // dispose, to Steps.
     public Task<DbTransaction> BeginTransactionAsync(CancellationToken cancellationToken)
     {
-        throw new NotSupportedException("The handler's transaction is not implemented yet.");
+        AddStep("begin");
+
+        if (BeginException is not null)
+        {
+            return Task.FromException<DbTransaction>(BeginException);
+        }
+
+        var connection = new FakeDbConnection();
+        connection.Disposed += (_, _) => AddStep("dispose connection");
+        var transaction = new FakeDbTransaction(connection) { Steps = AddStep, CommitException = CommitException };
+
+        lock (_lock)
+        {
+            _begun.Add(transaction);
+        }
+
+        return Task.FromResult<DbTransaction>(transaction);
     }
 
     public Task<bool> CompleteAsync(DbTransaction? transaction, WorkClaim claim, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _completions);
+
+        if (!AddWrite(new FencedWrite("complete", claim.Item.Id, claim.Fence, Delay: null, Reason: null, transaction)))
+        {
+            return Task.FromException<bool>(TransactionWriteException!);
+        }
 
         if (CompleteException is not null)
         {
@@ -255,6 +349,11 @@ public sealed class HandOutWorkStore : IWorkStore
         string reason,
         CancellationToken cancellationToken)
     {
+        if (!AddWrite(new FencedWrite("retry", claim.Item.Id, claim.Fence, delay, reason, transaction)))
+        {
+            return Task.FromException<bool>(TransactionWriteException!);
+        }
+
         AddReason(reason);
 
         return Task.FromResult(!RefusesWrites);
@@ -263,6 +362,11 @@ public sealed class HandOutWorkStore : IWorkStore
     // The item becomes dead, so its report is pending; a give-up whose result is lost has committed that first.
     public Task<bool> GiveUpAsync(DbTransaction? transaction, WorkClaim claim, string reason, CancellationToken cancellationToken)
     {
+        if (!AddWrite(new FencedWrite("give-up", claim.Item.Id, claim.Fence, Delay: null, reason, transaction)))
+        {
+            return Task.FromException<bool>(TransactionWriteException!);
+        }
+
         AddReason(reason);
 
         if (RefusesWrites)
@@ -282,6 +386,11 @@ public sealed class HandOutWorkStore : IWorkStore
 
     public Task<bool> ReleaseAsync(DbTransaction? transaction, WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken)
     {
+        if (!AddWrite(new FencedWrite("release", claim.Item.Id, claim.Fence, delay, Reason: null, transaction)))
+        {
+            return Task.FromException<bool>(TransactionWriteException!);
+        }
+
         return Task.FromResult(!RefusesWrites);
     }
 
@@ -379,6 +488,19 @@ public sealed class HandOutWorkStore : IWorkStore
         lock (_lock)
         {
             _reports[report.Item.Id] = (report, now);
+        }
+    }
+
+    // Records the write and its step; false when it is a write in a begun transaction that TransactionWriteException
+    // fails, which writes nothing.
+    private bool AddWrite(FencedWrite write)
+    {
+        lock (_lock)
+        {
+            _writes.Add(write);
+            _steps.Add(write.Transaction is null ? write.Name : write.Name + " in the transaction");
+
+            return write.Transaction is null || TransactionWriteException is null;
         }
     }
 

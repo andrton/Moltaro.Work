@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using System.Globalization;
 using Microsoft.Data.SqlClient;
 using Microsoft.Data.SqlClient.Diagnostics;
 using Moltaro.Work.SqlServer.Tests.Database;
@@ -171,6 +172,37 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         }
 
         return connection;
+    }
+
+    // KILL takes the session's id as a literal. The server rolls the session's transaction back and ends the session;
+    // the connection's next command fails.
+    public override async Task EndSessionAsync(DbConnection connection, CancellationToken cancellationToken)
+    {
+        int session = ((SqlConnection)connection).ServerProcessId;
+        await using DbConnection killer = await DataSource.OpenConnectionAsync(cancellationToken);
+        await using DbCommand kill = killer.CreateCommand();
+        kill.CommandText = "KILL " + session.ToString(CultureInfo.InvariantCulture);
+
+        await kill.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public override async Task<IsolationLevel> ReadIsolationAsync(DbTransaction transaction, CancellationToken cancellationToken)
+    {
+        var sqlTransaction = (SqlTransaction)transaction;
+        await using var read = new SqlCommand(
+            "SELECT transaction_isolation_level FROM sys.dm_exec_sessions WHERE session_id = @@SPID",
+            sqlTransaction.Connection,
+            sqlTransaction);
+
+        return Convert.ToInt32(await read.ExecuteScalarAsync(cancellationToken), CultureInfo.InvariantCulture) switch
+        {
+            1 => IsolationLevel.ReadUncommitted,
+            2 => IsolationLevel.ReadCommitted,
+            3 => IsolationLevel.RepeatableRead,
+            4 => IsolationLevel.Serializable,
+            5 => IsolationLevel.Snapshot,
+            _ => IsolationLevel.Unspecified,
+        };
     }
 
     // Completes once count requests of the server, other than those of the session of except, wait for a lock that the

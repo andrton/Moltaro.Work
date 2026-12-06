@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 
 namespace Moltaro.Work.TestSupport.Conformance;
@@ -84,6 +85,13 @@ public abstract class ConformanceDatabase : IAsyncDisposable
 
         await WaitUntilBlockedCoreAsync(count, blocker, deadline.Token);
     }
+
+    // Ends the session of connection from another session, as an administrator or a failover would, and completes once
+    // the server has ended it: the server rolls its open transaction back, and the connection's next command fails.
+    public abstract Task EndSessionAsync(DbConnection connection, CancellationToken cancellationToken);
+
+    // The isolation of transaction as its session reports it, read in the transaction.
+    public abstract Task<IsolationLevel> ReadIsolationAsync(DbTransaction transaction, CancellationToken cancellationToken);
 
     // Moves the database's clock forward for one queue, so that a test never waits for a due time, a lease end or a
     // retention: every time of the queue's items, and the due time of each of its pending reports, is shifted back by

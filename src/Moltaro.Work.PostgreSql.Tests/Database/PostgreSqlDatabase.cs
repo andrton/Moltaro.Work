@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
 using Moltaro.Work.PostgreSql.Tests.Database;
@@ -150,6 +151,31 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
     public override async Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken)
     {
         return await DataSource.OpenConnectionAsync(cancellationToken);
+    }
+
+    // pg_terminate_backend with a timeout waits until the backend has exited, or fails the case after Deadline.
+    public override async Task EndSessionAsync(DbConnection connection, CancellationToken cancellationToken)
+    {
+        await using NpgsqlCommand end = DataSource.CreateCommand("SELECT pg_terminate_backend(@pid, @timeout)");
+        end.Parameters.Add(new NpgsqlParameter<int>("pid", ((NpgsqlConnection)connection).ProcessID));
+        end.Parameters.Add(new NpgsqlParameter<long>("timeout", (long)Deadline.TotalMilliseconds));
+
+        Assert.True((bool)(await end.ExecuteScalarAsync(cancellationToken))!);
+    }
+
+    public override async Task<IsolationLevel> ReadIsolationAsync(DbTransaction transaction, CancellationToken cancellationToken)
+    {
+        var npgsqlTransaction = (NpgsqlTransaction)transaction;
+        await using var read = new NpgsqlCommand("SHOW transaction_isolation", npgsqlTransaction.Connection, npgsqlTransaction);
+
+        return (string?)await read.ExecuteScalarAsync(cancellationToken) switch
+        {
+            "read uncommitted" => IsolationLevel.ReadUncommitted,
+            "read committed" => IsolationLevel.ReadCommitted,
+            "repeatable read" => IsolationLevel.RepeatableRead,
+            "serializable" => IsolationLevel.Serializable,
+            _ => IsolationLevel.Unspecified,
+        };
     }
 
     // Asks at once, again and again, how many sessions of the server wait for a lock of blocker's backend, until count
