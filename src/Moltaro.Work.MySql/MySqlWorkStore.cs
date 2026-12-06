@@ -1408,12 +1408,14 @@ public sealed class MySqlWorkStore : IWorkStore
     // nothing.
     //
     // The write runs in the given transaction, which it leaves uncommitted, or in a transaction of the store's own. A
-    // given transaction is checked by the call, outside an async body, as EnqueueAsync checks its own. MySqlConnector
-    // does not see a transaction end by a statement of the session, by an implicit commit or by a deadlock, and would run
-    // the command in autocommit, where each of its statements commits alone and a holder whose lease is reclaimed between
-    // them writes through what the lock recorded. So the command in a given transaction starts with a savepoint and its
-    // release: in autocommit the savepoint ends with its statement, the release fails with error 1305, and MySQL stops
-    // the command before its lock.
+    // given transaction is checked by the call, outside an async body, as EnqueueAsync checks its own: MySqlConnector
+    // sets the connection of a transaction that its API ended, by a commit, a rollback or a dispose, to null, so the
+    // call refuses such a transaction, sending nothing. MySqlConnector does not see a transaction end by a statement of
+    // the session, by an implicit commit or by a deadlock, and would run the command in autocommit, where each of its
+    // statements commits alone and a holder whose lease is reclaimed between them writes through what the lock
+    // recorded. So the command in a given transaction starts with a savepoint and its release: in autocommit the
+    // savepoint ends with its statement, the release fails with error 1305, and MySQL stops the command before its
+    // lock.
     private Task<bool> WriteHeldAsync(
         DbTransaction? transaction,
         string write,
@@ -1428,7 +1430,8 @@ public sealed class MySqlWorkStore : IWorkStore
             if (transaction is not MySqlTransaction mySqlTransaction || transaction.Connection is not MySqlConnection)
             {
                 throw new ArgumentException(
-                    "The transaction's connection is not one of MySqlConnector: the MySQL store writes only on MySQL.",
+                    "The transaction's connection is not one of MySqlConnector, or the transaction has ended: "
+                        + "the MySQL store writes only on MySQL, in an open transaction.",
                     nameof(transaction));
             }
 

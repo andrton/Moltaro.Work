@@ -184,7 +184,7 @@ becomes:
 ### Order
 
 ```text
-(Epic 2 S3 merged) ── S1 the handler's transaction ── S2 the wake ── S2A the next due times in the claim ── S3 measurement and explanation ── architect's review (S3R if taken) ── S4 release 0.3.0
+(Epic 2 S3 merged) ── S1 the handler's transaction ── S2 the wake ── S2A the next due times in the claim ── S3 measurement and explanation ── architect's review ── S3R the architect's list ── S4 release 0.3.0
 ```
 
 The handler's transaction goes first: it is the longer sprint, and it may start once Epic 2's S3 is merged, while Epic 2
@@ -200,7 +200,7 @@ changes the claim and the worker's wait; it comes before S3, so that S3 measures
 | S2 | A wake without an enqueue | Full | Done: two review rounds, and the breaker's probes all passed. Sample 15 waits until its worker is idle before the tool commits, through the depth gauge, only to show that the wake alone starts the run; the guide says `Groups` is 1 or more while a worker listens |
 | S2A | The next due times in the claim | Full | Done: two review rounds, and the breaker's probes all passed. MySQL's last `SELECT` reads the next due time by a scalar subquery over the one-row derived table, as `EXPLAIN` showed, and a stale-statistics case bounds its rows examined. `UntilDue` says that a locked item's commit wakes a worker and the idle bound covers its rollback, and that a provider rounds the time up. A due time that only a crashed worker knew waits for another worker's idle bound, stated in the guide |
 | S3 | The measurement and the explanation | Light | Done: two review rounds. MySqlConnector resets each connection it takes from the pool with a request of its own, so MySQL's round trips per item count one per connection opened. All of README's figures come from one run on a quiet machine at the sprint's head, with S2A's claim; on SQL Server the rate with the option on stays about the same as off in that run |
-| S3R | The architect's list after S3, only if an entry is taken | Refactoring | — |
+| S3R | The architect's list of Epic 3: two entries | Refactoring | Done: two review rounds. The four fenced writes of `IWorkStore` also list `ObjectDisposedException`, which Npgsql throws when the PostgreSQL store reads the connection of a disposed transaction, as `WorkTransaction.EnqueueAsync` does; the reviewer confirmed each driver's behavior with a probe |
 | S4 | The release of 0.3.0 | Light | Not started |
 
 ### Before S1: what is confirmed against the code
@@ -1106,27 +1106,182 @@ reviewer and a technical writer · **Needs:** S2A merged, and so `v0.2.0` tagged
   Each step names the conformance case that holds it. `README.md`'s Documentation list and `docs/README.md` gain it.
 - **Out of scope.** Any change of behavior.
 
+### S3R · The architect's list of Epic 3
+
+**Track:** refactoring · **Branch:** `epic-3/sprint-03r-architects-list` · **Refactorer:** Opus 5.5, `xhigh`, raised by
+the planner because entry 1 states how the fenced writes of the provider contract fail, in the zone of fencing ·
+**Needs:** S3 merged.
+
+- **The review** read `1768fff`, S3's head, whose code `main` holds unchanged at `e3e1b95`. It returned two entries, one
+  question and notes for S4, which S4's "To read" lists. The planner and the coordinator went through them on 6 December
+  2026:
+  - **Entry 1, how a store reports an ended transaction:** taken. A text of the contract that disagrees with the code is
+    what the architect is asked to find ([process](process.md#the-architects-review), "What it asks"), and this one is
+    the public XML documentation of 0.3.0. The code is right against S1's design, "A transaction that the session left":
+    the write fails, sends nothing and changes no row, and the attempt is counted, or refused when the lease was
+    reclaimed. That stays as it is; only the text that describes it changes.
+  - **Entry 2, the two recorders of `HandOutWorkStore` beside `Writes`:** taken. A redundant model in test support.
+  - **The question, naming `ReportAt <= LookedAt` (Epic 2's entry 4):** refused again, for another reason. Epic 2
+    refused it because no sprint of Epic 3 changed the wait, and S2A did. But the comparison is still one expression in
+    three places, each beside its comment and under a test: the worker's `takeAfterZeroLook` in
+    `WorkWorker.RunPassesAsync`, `WaitState.IsReportDue` and `WaitState.GetDeadline`. A named member would add one to
+    `WaitState` and remove none of the three, nor the rule that they state: a report time reached at the last look
+    counts as none after an empty take. S2A's `Claimed` may set `ReportAt` to the claim's now, so `takeAfterZeroLook`
+    also holds for a report time that a claim set at the instant of the last look, with the clock unmoved. A take that
+    then finds nothing is followed by a look with `AfterEmptyTake`, as after a look that said zero, so a report that
+    another transaction locks waits for the idle bound, as the guide states, with one take and one look fewer than
+    through a look that says zero first. No guarantee depends on it, and a name would not change it. A later
+    architect's review may raise it again when a sprint changes what `AfterEmptyTake` means.
+- **KISS** (`AGENTS.md`, "Keep It Simple") holds here as everywhere. A change that makes the code larger, more abstract
+  or more general than today's case needs is not a refactoring.
+- **Entries**, each its own commit, with the build and every test green after it, and no change of behavior, public
+  member or assertion; no test is removed.
+  1. **How a store reports an ended transaction, said as the stores do it.**
+     - *Place.* `src/Moltaro.Work/IWorkStore.cs`: the type's remarks, the paragraph on a write that ends a hold, and the
+       `<exception cref="ArgumentException">` of `CompleteAsync`, `RetryAsync`, `GiveUpAsync` and `ReleaseAsync`.
+       `src/Moltaro.Work.MySql/MySqlWorkStore.cs`: the message and the comment of `WriteHeldAsync`. `docs/storage.md`:
+       PostgreSQL's "The handler's transaction".
+     - *What is wrong.* The remarks say that the SQL Server store reports an ended transaction by the call, and the
+       PostgreSQL and MySQL stores through the task. But MySqlConnector sets a transaction's `Connection` to null at a
+       commit, a rollback or a dispose through its API, so the MySQL store refuses such a transaction by the call with
+       `ArgumentException`, whose message says only that the connection is not one of MySqlConnector, and the worker
+       keeps that message as the attempt's reason. Npgsql 10.0.0's `NpgsqlTransaction.Connection` throws
+       `ObjectDisposedException` after a dispose, so the PostgreSQL store's check throws it by the call, where
+       `docs/storage.md` says that Npgsql refuses the write with an `InvalidOperationException`. The core relies on
+       both facts already, in `WorkTransaction.EnqueueAsync`.
+     - *Simpler form.* No code shape changes:
+       - The remarks, in place of the sentence "A provider reports that by the call, … a `MySqlException` on MySQL.":
+         "A provider reports that by the call where the transaction object shows that it ended: with
+         `ArgumentException`, as the SQL Server store does, and the MySQL store after a commit, a rollback or a dispose
+         through MySqlConnector's API; or with `ObjectDisposedException`, which Npgsql throws when the PostgreSQL store
+         reads the connection of a disposed transaction. Otherwise it reports it through the task, with the driver's
+         exception, such as Npgsql's `InvalidOperationException` after a commit or a rollback, or on MySQL a
+         `MySqlException` once a statement of the session, a statement that commits implicitly or a deadlock ended the
+         transaction."
+       - The four `<exception>` lines: "Thrown by the call: the connection of `transaction` is not one of the
+         provider's database, or the transaction has ended and its object shows that, as the remarks of `IWorkStore`
+         say."
+       - MySQL's message reads as SQL Server's: "The transaction's connection is not one of MySqlConnector, or the
+         transaction has ended: the MySQL store writes only on MySQL, in an open transaction." The comment of
+         `WriteHeldAsync` says first, as `EnqueueAsync`'s does, that MySqlConnector sets the connection of a transaction
+         that its API ended to null, so that the call refuses it, and then what MySqlConnector does not see.
+       - `docs/storage.md`, PostgreSQL's "The handler's transaction": after "refuses the write once the transaction
+         ended, with an `InvalidOperationException`," it adds "while the store's read of the connection of a disposed
+         transaction throws `ObjectDisposedException` by the call". Its general section and MySQL's section say nothing
+         otherwise, and stay.
+     - *Shown unchanged.* Which exception, by the call or through the task, the commands sent, the rows and the outcome.
+       The one difference outside the documentation is the words of MySQL's message, which the worker keeps as the
+       reason of an attempt whose handler ended its transaction through MySqlConnector's API, against its rule; no test,
+       outcome, metric or log line reads them, and the enqueue's message is not this entry's. The tests:
+       `MySqlHandlerTransactionTests.A_handler_that_commits_and_begins_again_through_the_drivers_API_fails_the_outcomes_write`
+       (`Retried`, or `Refused` with the lease reclaimed, the handler's row committed); SQL Server's two cases of a
+       handler that commits and begins again; `HandlerTransactionConformance` case 5 on the three databases, with
+       MySQL's two variants of its own. No case disposes the transaction on PostgreSQL, and none is added: that clause
+       rests on Npgsql, as `WorkTransaction` does.
+  2. **`HandOutWorkStore` records each fenced write once.**
+     - *Place.* `src/Moltaro.Work.TestSupport/Doubles/HandOutWorkStore.cs`: `_reasons`, `Reasons`, `AddReason` and its
+       two calls, `_completions`, `Completions` and its increment, and the head comment and the comment of `_lock`,
+       which name them. Their readers: the five reads of `store.Reasons` in
+       `src/Moltaro.Work.Tests/Workers/AttemptReasonTests.cs` and the one of `store.Completions` in
+       `src/Moltaro.Work.Tests/Workers/FailedWaitTests.cs`; the architect counted three.
+     - *What is wrong.* S1's `Writes` records each fenced write with its name and reason, so the two older recorders
+       keep the same facts a second time, under the same lock and a counter of their own (`AGENTS.md`, "No redundant
+       models").
+     - *Simpler form.* Both recorders go. `AttemptReasonTests` reads `Assert.Single(store.Writes).Reason`, and
+       `FailedWaitTests` `store.Writes.Count(write => write.Name == "complete")`, each with its expected value as it is.
+       The recorders differ from `Writes` only for a write in a begun transaction that `TransactionWriteException`
+       fails, which `Reasons` skipped; these cases begin none, and each makes one fenced write: its retry, its give-up
+       or its completion.
+     - *Shown unchanged.* The six cases pass with the same expected values.
+- **To read.** [The refactoring sprint](process.md#the-refactoring-sprint); "A transaction that the session left" in
+  S1's design; `docs/storage.md`, "A fenced write in a given transaction" and the handler's transaction of each
+  database; the remarks and exceptions of `WorkTransaction.EnqueueAsync`.
+- **Acceptance.** From `src`, `dotnet build`, `dotnet test` on the three databases and
+  `dotnet format --verify-no-changes` pass after each commit. No entry touches a measured path or a statement: entry 1
+  changes text that the call builds before any command, and entry 2 test code. Every statement count of the conformance
+  suite passes unchanged.
+- **Out of scope.** The question above; the messages of the enqueues and of PostgreSQL's fenced write; the architect's
+  notes for S4.
+
 ### S4 · The release of 0.3.0
 
-**Track:** light · **Branch:** `chore/release-0.3.0` · **Author:** Opus 5.5, `high` · **Needs:** S3, and S3R if there is
-one, merged, and so `v0.2.0` tagged.
+**Track:** light · **Branch:** `chore/release-0.3.0` · **Author:** Opus 5.5, `high` · **Needs:** S3R merged, and so
+`v0.2.0` tagged.
 
 - **Goal.** Everything needed to tag `v0.3.0`, as [branches and releases](branches.md#releases) says.
-- **To read:** the technical writer's findings from its first reading of the whole documentation, made before this
-  brief is completed; they become its acceptance.
+- **To read:**
+  - The technical writer's first reading of the whole documentation, at `1768fff`, before S3's figures of the quiet
+    run: no P1 or P2, seven P3 and nine P4. The coordinator took every P3, and P4s 1 to 8 with the small item under 9,
+    as the writer suggested them; they are the acceptance below, each with its place and its fix, because the reading
+    itself is not in the repository.
+  - The architect's notes for S4, at the same commit: SQL Server's rate with the option on, README's Status, a word on
+    upgrading from 0.2, the changelog's line on `WorkClaimResult`, and the length of the guide's Limitations; the
+    acceptance below holds the first four, and the last is the technical writer's to judge.
 - **Acceptance.**
   - The documents are compared with what exists, as `AGENTS.md`, "Documentation", says: `README.md`,
     `src/PackageReadme.md`, the guide, the concept, `docs/storage.md` and the explanations in both forms.
   - The measurement program runs again on the three databases, and README's figures are those of 0.3.0.
   - `<Version>` is `0.3.1-dev`.
-  - `CHANGELOG.md` has the section of 0.3.0, one line per paragraph: what is new (`HandleInTransaction`,
-    `WorkItem.Transaction`, `WorkTransaction.DbTransaction` and `Connection`, `WorkClient.WakeAsync`, a busy worker's
-    next due time and due reports from its claims, and the stop's hand-on of a known due time), the changes of the
-    public contract (the provider's `BeginTransactionAsync` and the transaction of the four fenced writes, `WorkItem`'s
-    constructor, `WorkClaimResult.UntilDue` and `ReportDue`, which a provider returns), that the schema stays at version
-    2, and the supported versions.
+  - `CHANGELOG.md` has the section of 0.3.0, one line per paragraph, each change with what an application meets, as in
+    0.2.0's:
+    - what is new: `HandleInTransaction`, `WorkItem.Transaction`, `WorkTransaction.DbTransaction` and `Connection`,
+      `WorkClient.WakeAsync`, a busy worker's next due time and due reports from its claims, and the stop's hand-on of
+      a known due time;
+    - "Changes of the public contract that an application of 0.2 may meet" (the writer's P3 1):
+      `IWorkStore.BeginTransactionAsync` is new, and `CompleteAsync`, `RetryAsync`, `GiveUpAsync` and `ReleaseAsync`
+      take a `DbTransaction?` first, `null` for a transaction of the store's own, so a class that implements
+      `IWorkStore`, such as a provider outside this repository, a decorator or a test double, no longer compiles until
+      it has them; `WorkClaimResult` has two new positional parameters, `UntilDue` and `ReportDue`, so a positional
+      construction or deconstruction no longer compiles, a decorator passes both on, and a store that returns `null`
+      and `false` gives up a busy worker's hand-on; `WorkItem`'s constructor has a new optional last parameter, so
+      source still compiles, but an assembly built against 0.2 is rebuilt;
+    - that the schema stays at version 2: the upgrade is a package update, processes of both versions work side by
+      side, and a rollback goes to 0.2;
+    - the supported versions.
+  - The technical writer's findings:
+    - **Upgrading from 0.2** (P3 1). The guide gets "Upgrading from 0.2" beside "Upgrading from 0.1", in about three
+      sentences: no schema change, so the upgrade is a package update; processes of 0.2 and 0.3 work side by side on
+      version 2, because a claim of 0.3 only reads more, and a rollback to 0.2 needs nothing of the database; and a
+      link to the changelog's section of 0.3.0. It says too that a queue turns `HandleInTransaction` on once every
+      process of the queue runs 0.3, because a queue's options are declared alike in each process (R1).
+    - **0.2 as the target of an upgrade from 0.1** (P3 2). "Upgrading from 0.1" opens with one sentence: 0.3 needs the
+      same schema version 2, so what the section says of 0.2 holds for 0.3. `src/PackageReadme.md` says "the workers
+      of 0.2 or later"; `docs/storage.md`'s "the next call of 0.2" and the guide's limitation "No downgrade" say "of
+      0.2 or later".
+    - **The package README** (P3 3). Its "Use" says after the handler, in one sentence, that under the queue's option
+      `HandleInTransaction` the handler writes in a transaction that the worker begins for its attempt, and its writes
+      commit only together with the outcome of its attempt, with a link to the guide's "The handler's transaction"; and,
+      if a clause fits, that `WorkClient.WakeAsync` wakes a queue without an enqueue.
+    - **README's rate of the handler's transaction** (P3 4). S3's figures are real, and their last bullet compares the
+      rates, with a clause on SQL Server. What is left: that bullet defines the rate, 5,000 divided by the seconds the
+      drain took, in the run that the paragraph above names; and once S4's run is in, it says in one sentence what that
+      run shows where a rate with the option on is below the rate off (principle 13).
+    - **The EF Core join** (P3 5). The guide's "The handler's transaction" adds one sentence after the join of a
+      `DbContext` that the container creates: a context whose options enable a retrying strategy, as sample 09's do,
+      cannot join, so the handler builds options of its own over the transaction's connection, as sample 14 does.
+    - **`Groups` of `WorkClient.WakeAsync`** (P3 6). Its `<returns>` says "1 or more while a worker of the queue listens
+      anywhere in the deployment, and 0 while none does, unless a member of the application's own is on the key or its
+      ancestors", as the guide says. This is the one change of XML documentation in S4.
+    - **README's Status** (P3 7). "Version 0.3.0", and the sentence that the handler's transaction and the wake are on
+      `main` and come with the next version goes.
+    - **README** (P4 1 to 3). The words of decision 7 stand once, in the bullet "At least once" of "What it is, and what
+      it is not"; the Status bullet and the Limitations bullet keep only what they add. "To measure on another machine"
+      moves before "The handler's transaction", or says "every figure above". The table's lead says "Counted on the
+      client, per item; the round trips follow from the counts".
+    - **The guide** (P4 4 and 5). "What else to know" of the handler's transaction gets a bullet with a link to "Before
+      you start": the pool holds `Lanes` + 1 connections per worker of such a queue. Limitations gets two lines: the
+      handler's transaction is always READ COMMITTED, with no choice of isolation; `WorkClient.WakeAsync` wakes one
+      queue and does not say whether work waits.
+    - **The explanations and storage** (P4 6 to 8, and the item under 9), each explanation in both forms. `waking`,
+      steps 12 and 13: "(the transition `ReportDue`)", or another word in the text, since `WorkClaimResult.ReportDue`
+      is a public member with another meaning. `docs/storage.md`, the claim's paragraph, names
+      `WorkClaimResult.UntilDue` and `ReportDue`. `handler-transaction`, "A failure rolls them back and counts": "and
+      counts, except after a stop", where a failure is a release. `architecture`, "One core, three databases": a
+      handler that writes its own SQL changes that SQL with the database.
   - What this epic delivered is in the product documentation, and this document is removed.
-  - The open questions are gone through with the owner.
+  - The open questions: none is open on 6 December 2026; one that S4 opens goes to the owner at the close.
   - The technical writer reads the whole documentation a second time, beside the reviewer.
   - The coordinator tags `v0.3.0` once the pull request is merged and `main` is green, after `v0.2.0` (decision 9).
-- **Out of scope.** Any change of behavior.
+- **Out of scope.** Any change of behavior; XML documentation but that of `WorkClient.WakeAsync` above; the writer's P4
+  9, a comparison in the concept's §8 of the handler's fenced outcome with River's `JobCompleteTx`, which has no fence:
+  positioning, which the coordinator puts to the owner.

@@ -42,12 +42,15 @@ namespace Moltaro.Work;
 /// <see cref="ReleaseAsync"/>, takes a transaction first: one that <see cref="BeginTransactionAsync"/> of the same
 /// store began, in which the write runs as its one command and which it leaves uncommitted; or <see langword="null"/>
 /// for a transaction of the store's own, which it commits. In a given transaction it fails, sending at most its one
-/// command and changing no row, when the session is no longer in a transaction. A provider reports that by the call,
-/// with <see cref="ArgumentException"/>, where the transaction object shows that it ended, as the SQL Server store
-/// does, and otherwise through the task, with the driver's exception: Npgsql's <see cref="InvalidOperationException"/>
-/// on PostgreSQL, a <c>MySqlException</c> on MySQL. Nothing else differs: the fence, the wait for a transaction that
-/// locks the item's row, the effect on the item, one command, and the database's now of the statement, not of the
-/// transaction's start.
+/// command and changing no row, when the session is no longer in a transaction. A provider reports that by the call
+/// where the transaction object shows that it ended: with <see cref="ArgumentException"/>, as the SQL Server store
+/// does, and the MySQL store after a commit, a rollback or a dispose through MySqlConnector's API; or with
+/// <see cref="ObjectDisposedException"/>, which Npgsql throws when the PostgreSQL store reads the connection of a
+/// disposed transaction. Otherwise it reports it through the task, with the driver's exception, such as Npgsql's
+/// <see cref="InvalidOperationException"/> after a commit or a rollback, or on MySQL a <c>MySqlException</c> once a
+/// statement of the session, a statement that commits implicitly or a deadlock ended the transaction. Nothing else
+/// differs: the fence, the wait for a transaction that locks the item's row, the effect on the item, one command, and
+/// the database's now of the statement, not of the transaction's start.
 /// </para>
 /// <para>
 /// A failure of the database is reported by the task, as the driver's <see cref="DbException"/>.
@@ -256,7 +259,11 @@ public interface IWorkStore
     /// </remarks>
     /// <exception cref="ArgumentException">
     /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database, or
-    /// the transaction has ended where the provider sees that by the call, as the SQL Server store does.
+    /// the transaction has ended and its object shows that, as the remarks of <see cref="IWorkStore"/> say.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown by the call: the transaction was disposed, and its driver throws when its connection is read, as Npgsql
+    /// does.
     /// </exception>
     Task<bool> CompleteAsync(DbTransaction? transaction, WorkClaim claim, CancellationToken cancellationToken);
 
@@ -282,7 +289,11 @@ public interface IWorkStore
     /// </remarks>
     /// <exception cref="ArgumentException">
     /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database, or
-    /// the transaction has ended where the provider sees that by the call, as the SQL Server store does.
+    /// the transaction has ended and its object shows that, as the remarks of <see cref="IWorkStore"/> say.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown by the call: the transaction was disposed, and its driver throws when its connection is read, as Npgsql
+    /// does.
     /// </exception>
     Task<bool> RetryAsync(
         DbTransaction? transaction,
@@ -321,7 +332,11 @@ public interface IWorkStore
     /// </remarks>
     /// <exception cref="ArgumentException">
     /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database, or
-    /// the transaction has ended where the provider sees that by the call, as the SQL Server store does.
+    /// the transaction has ended and its object shows that, as the remarks of <see cref="IWorkStore"/> say.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown by the call: the transaction was disposed, and its driver throws when its connection is read, as Npgsql
+    /// does.
     /// </exception>
     Task<bool> GiveUpAsync(DbTransaction? transaction, WorkClaim claim, string reason, CancellationToken cancellationToken);
 
@@ -350,7 +365,11 @@ public interface IWorkStore
     /// </remarks>
     /// <exception cref="ArgumentException">
     /// Thrown by the call: the connection of <paramref name="transaction"/> is not one of the provider's database, or
-    /// the transaction has ended where the provider sees that by the call, as the SQL Server store does.
+    /// the transaction has ended and its object shows that, as the remarks of <see cref="IWorkStore"/> say.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">
+    /// Thrown by the call: the transaction was disposed, and its driver throws when its connection is read, as Npgsql
+    /// does.
     /// </exception>
     Task<bool> ReleaseAsync(DbTransaction? transaction, WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken);
 
