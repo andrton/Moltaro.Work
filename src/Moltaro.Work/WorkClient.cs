@@ -118,8 +118,9 @@ public sealed class WorkClient
     /// </param>
     /// <returns>
     /// The <see cref="SignalSetResult"/> of the set: <see cref="SignalSetStatusEnum.Applied"/> with
-    /// <see cref="SignalSetResult.Groups"/>, the number of live groups on the queue's key and its ancestors, 1 while a
-    /// worker of the queue listens anywhere in the deployment and 0 while none does; or
+    /// <see cref="SignalSetResult.Groups"/>, the number of live groups on the queue's key and its ancestors, 1 or more
+    /// while a worker of the queue listens anywhere in the deployment, and 0 while none does, unless a member of the
+    /// application's own is on the key or its ancestors; or
     /// <see cref="SignalSetStatusEnum.Unavailable"/> when the host did not confirm the set: the client was not
     /// connected, or its connection was lost before the host's answer, when the set may have taken effect.
     /// </returns>

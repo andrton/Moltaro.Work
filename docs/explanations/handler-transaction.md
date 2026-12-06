@@ -64,7 +64,7 @@ to 4 are with it.
    `A_completion_commits_with_the_handlers_write_and_another_connection_sees_neither_before` and
    `With_the_option_the_outcome_costs_one_statement_in_the_handlers_transaction_and_the_rest_what_it_costs_without_it`;
    that it needs no second connection or transaction is counted by the measurement program, in
-   [README's figures](../README.md#the-handlers-transaction).
+   [README's figures](../../README.md#the-handlers-transaction).
 3. **A stale holder.** The item waits again. A claims it with fence 1 and begins its
    transaction. Then A's process pauses, or loses its network, so no heartbeat reaches the
    database, and its lease ends at 10:10:30. B claims the item with fence 2. A
@@ -91,16 +91,17 @@ and `ClaimsConformance`, and run in each provider's test project.
   release after a stop.
 - **A stale holder commits none of them.** A holder whose lease was reclaimed has its outcome
   refused by the fence, and its writes in the transaction are rolled back.
-- **A failure rolls them back and counts.** A throw, a `null` result or a failed write of the
-  outcome rolls the transaction back, and the attempt is written as a failure in a transaction
-  of the store's own. A commit that fails leaves the item to its lease.
+- **A failure rolls them back and counts, except after a stop.** A throw, a `null` result or a
+  failed write of the outcome rolls the transaction back, and the attempt is written as a
+  failure in a transaction of the store's own; after a stop began, it is released instead, with
+  its attempt given back. A commit that fails leaves the item to its lease.
 - **At least once.** The handler may run again for an item, after a lost lease, a crash before
   the commit or a stop, and its writes commit again with each attempt that ends in a retry or a
   defer. So a handler is idempotent, as without the option, and its effects outside the
   transaction may happen more than once.
 - **What it saves.** Finishing an item costs one statement in the handler's transaction, with no
   second connection and no transaction of the store's own.
-  [README's figures](../README.md#the-handlers-transaction) give the connections, begins,
+  [README's figures](../../README.md#the-handlers-transaction) give the connections, begins,
   commits, statements and round trips per item with the option off and on, on each database.
 - **While the handler keeps its rule.** It never ends the transaction itself, as
   [the guide](../guide.md#the-handlers-transaction) says, which also says when not to use the

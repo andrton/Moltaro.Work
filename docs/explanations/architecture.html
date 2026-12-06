@@ -189,7 +189,7 @@
   <h2>What an application can rely on</h2>
 
   <ul>
-    <li><b>One core, three databases.</b> An application changes database by changing the provider package and its store; its queues, handlers and workers stay as they are.</li>
+    <li><b>One core, three databases.</b> An application changes database by changing the provider package and its store; its queues, handlers and workers stay as they are, except the SQL that a handler writes itself, which changes with the database.</li>
     <li><b>No dependency on the application.</b> No package of the library references an application, a framework of its own, an ORM or a broker.</li>
     <li><b>A thin host.</b> Without <code>Moltaro.Work.Hosting</code>, an application creates its client and its workers itself, as sample 03 shows; the hosting package only registers them.</li>
   </ul>

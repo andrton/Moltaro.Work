@@ -75,7 +75,8 @@ keep is not a behavior of the library.
 ## What an application can rely on
 
 - **One core, three databases.** An application changes database by changing the provider
-  package and its store; its queues, handlers and workers stay as they are.
+  package and its store; its queues, handlers and workers stay as they are, except the SQL that
+  a handler writes itself, which changes with the database.
 - **No dependency on the application.** No package of the library references an application,
   a framework of its own, an ORM or a broker.
 - **A thin host.** Without `Moltaro.Work.Hosting`, an application creates its client and its
