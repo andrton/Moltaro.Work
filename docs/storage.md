@@ -173,15 +173,17 @@ store's database gives `ArgumentException`, as an enqueue's does.
 
 The write fails, sending at most its one command and changing no row, when the session is no
 longer in the transaction: after a commit or a rollback by the handler, after the server ended the
-session, on SQL Server and MySQL after a deadlock that rolled the transaction back, and on MySQL
-after a statement that commits implicitly. On SQL Server it also fails in a nested transaction
-that the handler began, in which the worker's commit would commit nothing. Otherwise SqlClient and
-MySqlConnector would run it in autocommit, and on MySQL a holder whose lease was reclaimed would
-write through the fence. The section of each database says how its provider sees it. The
-handler's own writes after its transaction ended run in autocommit and commit at once, outside
-the fence, also for a holder whose lease was reclaimed: the store does not see them, and the
-outcome's write still fails. A handler that commits and then begins again may pass that check: on
-PostgreSQL through Npgsql's API or in SQL, and on MySQL in SQL, its outcome is written in the new
+session, on SQL Server after a caught error that rolled the whole transaction back, such as a
+deadlock, and on MySQL after a deadlock or a statement that commits implicitly. On SQL Server it
+also fails in a nested transaction that the handler began, in which the worker's commit would
+commit nothing. Otherwise SqlClient and MySqlConnector would run it in autocommit, and on MySQL a
+holder whose lease was reclaimed would write through the fence. The section of each database says
+how its provider sees it. The handler's own writes after its transaction ended run in autocommit
+and commit at once, outside the fence, also for a holder whose lease was reclaimed, except, on SQL
+Server, the writes after a `BEGIN TRANSACTION` of the handler's own, which never commit and keep
+their locks, as [its section](#sql-server) says: the store does not see them, and the outcome's
+write still fails. A handler that commits and then begins again may pass that check: on PostgreSQL
+through Npgsql's API or in SQL, and on MySQL in SQL, its outcome is written in the new
 transaction, and its writes before that commit committed without the fence. The handler's rule
 forbids it, and [the guide's limitations](guide.md#limitations) state it.
 

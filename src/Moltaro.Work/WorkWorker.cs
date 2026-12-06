@@ -247,8 +247,8 @@ public sealed class WorkWorker
     /// and gives it to the handler as <see cref="WorkItem.Transaction"/>. After a result it writes the outcome, the same
     /// write with the same arguments as without the option, as the transaction's last statement, without a token;
     /// commits the transaction, without a token; and then wakes the queues that the handler enqueued into through it:
-    /// the handler's writes and the outcome commit together. A write that the fence refuses rolls the transaction back,
-    /// with the handler's writes, and wakes no queue. Whatever fails before the commit, the begin, a throw or a
+    /// the handler's writes in it and the outcome commit together. A write that the fence refuses rolls the transaction
+    /// back, with the handler's writes, and wakes no queue. Whatever fails before the commit, the begin, a throw or a
     /// <see langword="null"/> result of the handler, an enqueue in the transaction whose task failed, or the outcome's
     /// write, rolls the transaction back first; the worker then writes the attempt as a failure in a transaction of the
     /// store's own, with that exception: a retry, a give-up at the attempt limit, or a release after the stop began. A
