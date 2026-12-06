@@ -130,19 +130,21 @@ second worker of the same queue. Times are by worker 1's clock.
     `WaitDeadlineTests.Without_a_free_lane_a_reached_expiry_waits_until_the_instant_before_which_no_delete_is_due`,
     `RetentionConformance.A_delete_behind_a_reviving_enqueue_costs_no_statement_until_its_commit_and_wake`
     and `RetentionConformance.An_item_that_falls_due_during_a_busy_workers_delete_pass_after_a_look_that_found_nothing_claimable_is_handed_on`.
-12. **A report of a dead item.** At 10:09:00 the handler of `invoice-9` gives it up, and the
-    give-up that worker 1 writes also writes the item's pending report, due at once
-    (`ReportDue`). So the lane that the attempt freed takes the report before it claims, and runs
-    the handler's `HandleDeadAsync`, which throws. The lane that the report freed looks before it
-    takes, so that an item due then would go first (`TakesFirst`): reports and items take turns
-    on a lane while both are due, and neither waits for more than one call of the other per
-    lane. A report that failed is due again a lease after its take, at 10:09:30 (`ReportDue`),
-    and that look finds the same: the deadline is 10:09:30 (*Report*), a deadline only while a
-    lane is free. Then worker 1 takes the report again; the call succeeds, and the worker
-    completes the report. A report that another worker's give-up or a crash left behind, the
-    look finds, as it finds a claimable time (`Looked`). A take that took fewer than its free
-    lanes spends only a report time it has reached; one that filled them leaves it, so that the
-    next lane that an attempt frees takes again, also while claims keep the queue busy
+12. **A report of a dead item.** At 10:09:00 the handler of `invoice-9` gives it up, and the give-up
+    that worker 1 writes also writes the item's pending report, due at once (`ReportDue`). So the
+    lane that the attempt freed takes the report before it claims, and runs the handler's
+    `HandleDeadAsync`, which throws. The lane that the report freed looks before it takes, so that
+    an item due then would go first (`TakesFirst`): reports and items take turns on a lane while
+    both are due, and neither waits for more than one call of the other per lane once the worker
+    knows of the report. A report that it learned of from no look, such as one due when it starts or
+    left by another worker, waits for its next look, which a worker whose claims keep filling its
+    lanes sends at its idle bound (step 9). A report that failed is due again a lease after its
+    take, at 10:09:30 (`ReportDue`), and that look finds the same: the deadline is 10:09:30
+    (*Report*), a deadline only while a lane is free. Then worker 1 takes the report again; the call
+    succeeds, and the worker completes the report. A report that another worker's give-up or a crash
+    left behind, the look finds, as it finds a claimable time (`Looked`). A take that took fewer
+    than its free lanes spends only a report time it has reached; one that filled them leaves it, so
+    that the next lane that an attempt frees takes again, also while claims keep the queue busy
     (`ReportsTaken`). Held by
     `WaitStateTests.A_due_report_makes_the_report_time_the_earlier_of_its_instant_and_the_one_the_look_found`,
     `WaitStateTests.A_take_spends_a_report_time_it_reached_and_no_later_one`,
@@ -180,8 +182,9 @@ in `src/Moltaro.Work.TestSupport/Conformance` and run on each database.
   at once, and the next look comes at the latest an idle bound after the last.
 - **Expired items are deleted in bounded batches,** at their expiry or at most an idle bound
   later, also by a worker whose lanes are busy.
-- **A dead item is reported without polling.** A worker takes the report of its own give-up on
-  the lane it freed, and a report that its look found at that time, or at most an idle bound
-  later, once a lane is free; a report that failed is taken again once per lease. Reports and
-  items share the lanes: while both are due they take turns on each lane, so neither waits for
-  more than one call of the other per lane.
+- **A dead item is reported without polling.** A worker takes the report of its own give-up on the
+  lane it freed, and a report that its look found at that time, or at most an idle bound later, once
+  a lane is free; a report that failed is taken again once per lease. Reports and items share the
+  lanes: while both are due they take turns on each lane, so neither waits for more than one call of
+  the other per lane once the worker knows of the report; one that it learned of from no look waits
+  for its next look.

@@ -81,11 +81,11 @@ internal readonly record struct WaitState(
     }
 
     // Whether a lane that frees at now takes reports first (rule 13). Reports and items take turns on a lane while both
-    // are due, so that neither waits for more than one call of the other per lane. A lane that an attempt freed takes
-    // first once a report is due. A lane that a report freed gives an item the first chance: it claims when the last
-    // claim found more, and otherwise looks first, and after that look GetDeadline puts a reached claimable time before
-    // a reached report time, both being the look's now; it takes once the claim left a lane free or the look found
-    // nothing claimable.
+    // are due and the worker knows of the report, so that neither waits for more than one call of the other per lane; a
+    // report it learned of from no look waits for the next look. A lane that an attempt freed takes first once a report
+    // is due. A lane that a report freed gives an item the first chance: it claims when the last claim found more, and
+    // otherwise looks first, and after that look GetDeadline puts a reached claimable time before a reached report
+    // time, both being the look's now; it takes once the claim left a lane free or the look found nothing claimable.
     public bool TakesFirst(DateTimeOffset now, bool freedByReport)
     {
         return !freedByReport && IsReportDue(now);

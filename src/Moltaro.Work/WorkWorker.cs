@@ -294,17 +294,20 @@ public sealed class WorkWorker
     /// pass stays pending until the pass has ended.
     /// </para>
     /// <para>
-    /// For every item of its queue that becomes dead, given up by the handler, at the attempt limit or at a claim beyond
-    /// it, the statement of the give-up wrote a pending report, unless it revived a coalescing item, and the worker calls
-    /// <see cref="IWorkHandler.HandleDeadAsync"/> for it. It takes the queue's due reports, the earliest first, as many
-    /// as it has free lanes: at the time its last look said the next report may be taken, within the idle bound, and on
-    /// a lane that frees once a report is due. Reports and items share the lanes, and while both are due they take turns
-    /// on each lane, so that neither waits for more than one call of the other per lane. A lane that an attempt frees
-    /// takes due reports first, such as that of a give-up of its own, and after a take that filled its free lanes the
-    /// next lane that an attempt frees takes again. A lane that a report frees gives an item the first chance: it claims
-    /// when the last claim found more, and otherwise looks first, and it takes only once that claim left a lane free or
-    /// that look found nothing claimable. It takes none while no lane is free, and none after the stop began. Each
-    /// report runs on a lane of its own, beside attempts and with no scope, under a lease of
+    /// For every item of its queue that becomes dead, given up by the handler, at the attempt limit or at a claim
+    /// beyond it, the statement of the give-up wrote a pending report, unless it revived a coalescing item, and the
+    /// worker calls <see cref="IWorkHandler.HandleDeadAsync"/> for it. It takes the queue's due reports, the earliest
+    /// first, as many as it has free lanes: at the time its last look said the next report may be taken, within the
+    /// idle bound, and on a lane that frees once a report is due. Reports and items share the lanes, and while both are
+    /// due they take turns on each lane once the worker knows of the report, so that neither waits for more than one
+    /// call of the other per lane: it knows of the report of its own give-up and of one its look found, and one that it
+    /// learned of from no look, such as one due when it starts or left by another worker, waits for its next look,
+    /// which comes at the latest an idle bound after the last. A lane that an attempt frees takes due reports first,
+    /// such as that of a give-up of its own, and after a take that filled its free lanes the next lane that an attempt
+    /// frees takes again. A lane that a report frees gives an item the first chance: it claims when the last claim
+    /// found more, and otherwise looks first, and it takes only once that claim left a lane free or that look found
+    /// nothing claimable. It takes none while no lane is free, and none after the stop began. Each report runs on a
+    /// lane of its own, beside attempts and with no scope, under a lease of
     /// <see cref="WorkWorkerOptions.LeaseDuration"/> from the take, by the client's clock, which no heartbeat renews:
     /// the call's token is cancelled at the lease's end and when the stop begins. After a call that succeeded, also one
     /// that ended after its lease or the stop, the worker completes the report; a completion that is refused, because

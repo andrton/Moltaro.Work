@@ -169,20 +169,22 @@ costs. A worker sends no statement while it waits; an idle one looks once per id
   an attempt frees takes again, until a take takes fewer: at most one take that finds nothing
   follows a take that filled the lanes. A lane that a report freed claims, when the last claim found
   more, or looks, as a lane that an attempt freed does with no report due, and takes only after that
-  claim or that look, so that reports and items take turns on a lane while both are due, and a
-  report's end costs no statement more than an attempt's. A give-up of the worker is followed by a
-  take, also for a coalescing item that its give-up revived, which has no report: that take finds
-  nothing, one take more than the end of another attempt costs. A report that failed is taken again
-  a lease after its take, once per lease, at the cost of a take and a look. A worker whose look
-  found a taken report, another worker's or its own, wakes at that report's lease end unless a later
-  look comes first; once that report was completed, the wake costs a take and a look. A take that
-  finds nothing at once after a look that said a report was due, because a transaction locks that
-  report, is followed by a look; when that look says the same, the worker waits for its signal or
-  its idle bound, not for that report, so a report locked by an open transaction costs no statement
-  until the idle bound. Stale reports, which requeues and revivals leave behind while reports keep
-  failing, are deleted by takes, at most the free lanes per take, and a take that finds only stale
-  ones returns nothing: such a backlog drains at about the free lanes per idle bound and delays the
-  live reports behind it.
+  claim or that look, so that reports and items take turns on a lane while both are due and the
+  worker knows of the report, and a report's end costs no statement more than an attempt's. A report
+  that it learned of from no look, such as one due when it starts or left by another worker, waits
+  for its next look, which a worker whose claims keep filling its lanes sends at its idle bound. A
+  give-up of the worker is followed by a take, also for a coalescing item that its give-up revived,
+  which has no report: that take finds nothing, one take more than the end of another attempt costs.
+  A report that failed is taken again a lease after its take, once per lease, at the cost of a take
+  and a look. A worker whose look found a taken report, another worker's or its own, wakes at that
+  report's lease end unless a later look comes first; once that report was completed, the wake costs
+  a take and a look. A take that finds nothing at once after a look that said a report was due,
+  because a transaction locks that report, is followed by a look; when that look says the same, the
+  worker waits for its signal or its idle bound, not for that report, so a report locked by an open
+  transaction costs no statement until the idle bound. Stale reports, which requeues and revivals
+  leave behind while reports keep failing, are deleted by takes, at most the free lanes per take,
+  and a take that finds only stale ones returns nothing: such a backlog drains at about the free
+  lanes per idle bound and delays the live reports behind it.
 - **Deletes.** After a full batch and the look that follows it, the next comes at that look's
   expiry, after a claim due at the same time. After a delete that took fewer than its batch, none
   included, the next comes no sooner than an idle bound after the look that followed it: the rows

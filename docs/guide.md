@@ -271,10 +271,13 @@ heartbeat renews, and pass its token on; a call cut off at its token is a failur
   report already or a later death of the item replaced it. A report cancelled at the stop stays
   pending.
 - **It runs on a lane,** beside attempts, and holds no scope, on the thread pool; in a generic host
-  each report gets a service scope and a handler of its own. Reports and items share the lanes:
-  when both are due they take turns on each lane, so neither waits for more than one call of the
-  other per lane. A lane that an attempt frees takes due reports first, at most as many as there
-  are free lanes; one that a report frees claims an item first.
+  each report gets a service scope and a handler of its own. Reports and items share the lanes: when
+  both are due, once the worker knows of the report, they take turns on each lane, so neither waits
+  for more than one call of the other per lane. A lane that an attempt frees takes due reports
+  first, at most as many as there are free lanes; one that a report frees claims an item first. The
+  worker knows of the report of its own give-up and of one its look found; the
+  [limitations](#limitations) say when a report waits for a look, and how reports whose calls run to
+  the end of their lease slow the queue.
 - **When none comes:** a coalescing item that its give-up revived, because an enqueue came while it
   was held, is not dead and gets no report; nor does an item that was requeued or revived before
   its report, or deleted by retention. A report may still come after a requeue that came meanwhile.
@@ -521,6 +524,14 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **A report can come late:** it waits for a free lane of a worker of its queue, taking turns with
   due items, and for a worker at all, and a report that fails is taken again once per lease,
   without a backoff or a limit.
+  [Reporting a dead item](#reporting-a-dead-item).
+- **A report that a worker learned of from no look waits for its next look:** one due when the
+  worker starts, or left by another worker's give-up or a dead holder, waits in a queue whose claims
+  keep filling the lanes until the worker's look at its idle bound, and then takes its turn.
+  [Reporting a dead item](#reporting-a-dead-item).
+- **A hanging report slows its queue:** a report whose call runs to the end of its lease holds a
+  lane for a lease at each turn, so while as many such reports as the worker has lanes keep failing,
+  the worker runs about one item per lease per lane.
   [Reporting a dead item](#reporting-a-dead-item).
 - **Items reported to nothing:** an item that a worker of 0.1 gives up on schema version 2, during
   a rollout, gets no report at all; one whose report a worker takes whose handler lacks
