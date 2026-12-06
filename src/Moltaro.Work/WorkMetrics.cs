@@ -67,10 +67,11 @@ namespace Moltaro.Work;
 /// </item>
 /// </list>
 /// <para>
-/// A look is the worker's question to the database of when the queue next has an item to claim or to delete, as
-/// <see cref="IWorkStore.GetNextDueAsync"/> answers it, which also returns the values of the gauges. Each process
-/// therefore reports what its workers' last look found: the workers of one queue in one process write one series, and
-/// the processes of a deployment one each. When a worker looks, the remarks of <see cref="WorkWorker.RunAsync"/> say.
+/// A look is the worker's question to the database of when the queue next has an item to claim, a report to take or
+/// an item to delete, as <see cref="IWorkStore.GetNextDueAsync"/> answers it, which also returns the values of the
+/// gauges. Each process therefore reports what its workers' last look found: the workers of one queue in one process
+/// write one series, and the processes of a deployment one each. When a worker looks, the remarks of
+/// <see cref="WorkWorker.RunAsync"/> say.
 /// </para>
 /// </remarks>
 public static class WorkMetrics

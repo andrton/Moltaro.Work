@@ -28,9 +28,9 @@ shows the five packages as boxes,
 with an arrow from a package to each package it depends on. The core in the middle depends on
 .NET and on Moltaro.Signals. Each provider depends on the core and on the driver of its
 database; the SQL Server provider also depends on System.Security.Cryptography.Pkcs, which the
-figure leaves out and the table below names (exception X5). The hosting package depends on the core and on the hosting abstractions of .NET. The
-application, at the top, depends on the core, on one provider and, in a generic host, on the
-hosting package; nothing of the library depends on it.
+figure leaves out and the table below names. The hosting package depends on the core and on
+the hosting abstractions of .NET. The application, at the top, depends on the core, on one
+provider and, in a generic host, on the hosting package; nothing of the library depends on it.
 
 ## The packages
 

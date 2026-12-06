@@ -204,11 +204,11 @@ the host stops.
 | D14 | Versions stay 0.x until a first production adopter runs on the library | Freedom to fix the design before promising compatibility |
 | D15 | Packages on nuget.org, published by GitHub Actions from a version tag through Trusted Publishing; releases are regular versions | Free, no token to restore, no stored secret |
 | D16 | KISS: the scope is durable background work; requests outside it are declined or noted as planned | The value is a small library a team can read and trust |
-| D17 | Every dead item is reported to its queue's handler, at least once, from a pending report that the give-up writes in the database; a worker takes due reports as it claims items, without a backoff, a limit or a read API of its own | An application learns of every dead item, also one that died without its handler or while no worker ran, and keeps its own records of failed work without reading the library's tables |
+| D17 | Every dead item is reported to its queue's handler, at least once, from a pending report that the give-up writes in the database; a worker takes due reports as it claims items, without a backoff, a limit or a read API of its own | An application learns of every dead item, also one given up without running its handler or while no worker ran, and keeps its own records of failed work without reading the library's tables |
 
 ## 7. Non-goals and possible later work
 
-**Not in the first release:**
+**Not provided:**
 - a message broker or delivery of one item to many consumers;
 - an enqueue outside the application's transaction: the application opens one and joins it;
 - exactly-once execution;
