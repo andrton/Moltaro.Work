@@ -91,9 +91,10 @@ and `ClaimsConformance`, and run in each provider's test project.
   release after a stop.
 - **A stale holder commits none of them.** A holder whose lease was reclaimed has its outcome
   refused by the fence, and its writes in the transaction are rolled back.
-- **A failure rolls them back and counts.** A throw, a `null` result or a failed write of the
-  outcome rolls the transaction back, and the attempt is written as a failure in a transaction
-  of the store's own. A commit that fails leaves the item to its lease.
+- **A failure rolls them back and counts, except after a stop.** A throw, a `null` result or a
+  failed write of the outcome rolls the transaction back, and the attempt is written as a
+  failure in a transaction of the store's own; after a stop began, it is released instead, with
+  its attempt given back. A commit that fails leaves the item to its lease.
 - **At least once.** The handler may run again for an item, after a lost lease, a crash before
   the commit or a stop, and its writes commit again with each attempt that ends in a retry or a
   defer. So a handler is idempotent, as without the option, and its effects outside the

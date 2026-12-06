@@ -17,10 +17,8 @@ TCP whose host runs in one of your processes.
 
 ## Status
 
-Version 0.2.0; the [changelog](CHANGELOG.md) says what changed in each version. The handler's
-transaction and the wake without an enqueue, below, are on `main` and come with the next
-version. Versions stay 0.x until a first production adopter runs on the library, so the API
-may still change.
+Version 0.3.0; the [changelog](CHANGELOG.md) says what changed in each version. Versions stay
+0.x until a first production adopter runs on the library, so the API may still change.
 
 It runs on .NET 10 with one of three databases:
 
@@ -38,9 +36,8 @@ database an application can:
 - wake the workers of a queue without an enqueue, for work that another process committed
   without a wake that reached them, or once its signal client is connected again;
 - run workers, in a .NET generic host or without one, each with several handlers at once;
-- have a handler write in a transaction that the worker begins for its attempt, so that its
-  writes in that transaction commit only together with the outcome of its attempt, under the
-  queue's option `HandleInTransaction`;
+- have a handler write in the transaction in which the worker writes the outcome of its
+  attempt, under the queue's option `HandleInTransaction`;
 - have failed items retried with a backoff, given up as dead items with their reason, and
   requeue a dead item;
 - have every dead item reported to its handler, at least once, also one given up without
@@ -338,12 +335,15 @@ MySQL 8.4.13 in Docker on the same machine, through Npgsql 10.0.0, Microsoft.Dat
   91.2 and 86.1 on PostgreSQL, 172.9 and 196.8 on SQL Server, 240.1 and 250.5 on MySQL. A
   drain by more than one worker is not measured.
 
+To measure on another machine, run `dotnet run --project Moltaro.Work.Measurements -c Release`
+from `src`, with the variables of [Building](#building).
+
 ### The handler's transaction
 
 What finishing a short item costs, with `HandleInTransaction` off and on: a coalescing queue
 whose handler updates one row of an application table, 5,000 items drained by one worker of 20
 lanes. Off, the handler opens a connection and a transaction of its own; on, it writes in the
-worker's. Counted on the client, per item:
+worker's. Counted on the client, per item; the round trips follow from the counts:
 
 | | Connections | Begins | Commits | Statements | Round trips | Items per second |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -366,19 +366,17 @@ worker's. Counted on the client, per item:
   MySqlConnector also resets each connection it takes from the pool with a request of its own
   before it hands it out, so MySQL costs 3 + 3 + 3 + 3 = 12; Npgsql and SqlClient send that
   reset with the connection's next request. The hundredths are the worker's few other operations.
-- **Items per second:** with the option on, PostgreSQL drains 305 items per second against 247
-  and MySQL 99 against 74. On SQL Server the rate stays about the same in this run, 118 against
+- **Items per second** is 5,000 divided by the seconds the drain took, in the run of 6 December
+  2026 named above. With the option on, PostgreSQL drains 305 items per second against 247 and
+  MySQL 99 against 74. On SQL Server the rate stays about the same in this run, 118 against
   122, although the option saves a connection, two round trips and a commit per item.
-
-To measure on another machine, run `dotnet run --project Moltaro.Work.Measurements -c Release`
-from `src`, with the variables of [Building](#building).
 
 ## Limitations
 
 - At least once, never exactly once: handlers are written to be idempotent. Under
-  `HandleInTransaction` a handler's writes in its transaction commit only together with the
-  outcome of its attempt, but its other effects may happen more than once, and the transaction
-  is open as long as the handler runs, so the option is for short items.
+  `HandleInTransaction` a handler's effects outside its transaction may still happen more than
+  once, and the transaction is open as long as the handler runs, so the option is for short
+  items.
 - An application joins its ADO.NET `DbTransaction`; an ambient `TransactionScope` is not
   supported.
 - A scope serializes its items but does not order them; there is no ordering across scopes

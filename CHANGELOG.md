@@ -3,6 +3,24 @@
 
 What changed for a user in each version of Moltaro.Work, newest first.
 
+## 0.3.0
+
+What is new, on all three databases:
+
+- A handler can write in the transaction in which the worker writes the outcome of its attempt. Under the new queue option `HandleInTransaction`, `false` by default and mirrored by `WorkQueue.HandleInTransaction`, the worker begins a transaction for each attempt on the store's database, at READ COMMITTED, and gives it to the handler as the new `WorkItem.Transaction`, a `WorkTransaction` whose new members `DbTransaction` and `Connection` the handler writes through. Its writes in that transaction commit only together with the outcome of its attempt, and a holder whose lease was reclaimed commits none of them. It is for short, frequent items whose work is writes to the store's database. See [The handler's transaction](https://github.com/andrton/Moltaro.Work/blob/v0.3.0/docs/guide.md#the-handlers-transaction).
+- `WorkClient.WakeAsync(queue)` wakes the workers of a queue without an enqueue: for work that a process which could not wake them committed, and once the application's signal client is connected again. It sends no statement to the database and returns the `SignalSetResult` of the set. See [Waking a queue without an enqueue](https://github.com/andrton/Moltaro.Work/blob/v0.3.0/docs/guide.md#waking-a-queue-without-an-enqueue).
+- Each claim also says, in its round trip, when the queue's next waiting item falls due and whether a report of a dead item is due. A worker whose claim fills its lanes hands that due time on at that time, so the item waits neither for a lane of that worker nor for an idle bound, and it takes a due report on its next lane that an attempt frees. A worker that stops hands on a due time that it knows. No statement is added.
+
+Changes of the public contract that an application of 0.2 may meet:
+
+- `IWorkStore.BeginTransactionAsync` is new, and `CompleteAsync`, `RetryAsync`, `GiveUpAsync` and `ReleaseAsync` take a `DbTransaction?` first, `null` for a transaction of the store's own; the stores of the three providers change the same way. A class that implements `IWorkStore`, such as a provider outside this repository, a decorator or a test double, no longer compiles until it has them.
+- `WorkClaimResult` has two new positional parameters, `UntilDue` and `ReportDue`, after `MoreClaimable`: a positional construction or deconstruction no longer compiles. A decorator passes both on, and a store that returns `null` and `false` gives up a busy worker's hand-on.
+- `WorkItem`'s constructor has a new optional last parameter, `transaction`: source still compiles, but an assembly built against 0.2 is rebuilt.
+
+The schema stays at version 2, so the upgrade is a package update. Processes of 0.2 and 0.3 work side by side, and a rollback goes to 0.2 with nothing to do in the database. A queue turns `HandleInTransaction` on once every process of the queue runs 0.3, as [Upgrading from 0.2](https://github.com/andrton/Moltaro.Work/blob/v0.3.0/docs/guide.md#upgrading-from-02) says.
+
+The supported versions are those of 0.2.0, unchanged: .NET 10; PostgreSQL 15, SQL Server 2019 or Azure SQL Database, and MySQL 8.4, or later; Npgsql 10.0.0, Microsoft.Data.SqlClient 6.1.1 with System.Security.Cryptography.Pkcs 10.0.13, MySqlConnector 2.6.1 and the Microsoft.Extensions abstractions 10.0.0, or later; in a generic host, Moltaro.Signals.Hosting 0.1.0 needs Microsoft.Extensions.Hosting.Abstractions 10.0.15.
+
 ## 0.2.0
 
 Two features, on all three databases:

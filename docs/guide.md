@@ -440,7 +440,8 @@ A `DbContext` that the container creates joins the same way, after
 `Database.CurrentTransaction` is the joined transaction, and `SaveChanges` writes in it instead of
 beginning a transaction of its own. It joins without a retrying execution strategy, such as
 `EnableRetryOnFailure`, which throws on a transaction that it did not begin: the worker retries
-the attempt.
+the attempt. A context whose options enable a retrying strategy, as sample 09's do, cannot join,
+so the handler builds options of its own over the transaction's connection, as sample 14 does.
 
 **The handler's rule.** The handler never ends its transaction: no commit, no rollback, no
 dispose, and on MySQL no statement that commits implicitly, such as DDL or `LOCK TABLES`. On SQL
@@ -477,6 +478,8 @@ commit happened, so it raises `Failed`, pauses for its `FailureDelay` and wakes 
 **What else to know:**
 
 - The heartbeat runs on a connection of its own and never waits for the handler's transaction.
+- The driver's pool holds at least `Lanes` + 1 connections for each worker of such a queue in the
+  process, besides the application's own, as [Before you start](#before-you-start) says.
 - The attempt timeout and the stop cancel the handler's token: a command that it cancels fails,
   the handler throws, and the transaction rolls back. A result that the handler returns after
   the stop began is still committed. A short `AttemptTimeout` suits such a queue.
@@ -598,7 +601,19 @@ The result is the `SignalSetResult` of Moltaro.Signals' set:
   its connection was lost before the host's answer, when the set may have taken effect. Calling
   again once the client is connected is harmless; otherwise the idle bound covers it.
 
+### Upgrading from 0.2
+
+0.3 changes no schema: it needs schema version 2, as 0.2 does, so the upgrade is a package
+update. Processes of 0.2 and 0.3 work side by side on version 2, because a claim of 0.3 only
+reads more, and a rollback to 0.2 needs nothing of the database. A queue turns
+`HandleInTransaction` on once every process of the queue runs 0.3, because every process
+declares a queue with the same options. The changes of the public contract, among them those
+that a class implementing `IWorkStore` meets, are listed in the
+[changelog's section of 0.3.0](../CHANGELOG.md#030).
+
 ### Upgrading from 0.1
+
+0.3 needs the same schema version 2, so what this section says of 0.2 holds for 0.3.
 
 0.2 needs schema version 2, which adds one table, `moltaro_work_report`, to the tables of 0.1;
 its workers refuse version 1 at their start. So the database comes first, then the workers:
@@ -748,6 +763,9 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   as that of its own retry, waits for another worker's idle bound.
   [Waking a queue without an enqueue](#waking-a-queue-without-an-enqueue),
   [How a worker wakes](explanations/waking.md).
+- **`WorkClient.WakeAsync` wakes one queue:** there is no wake of every queue at once, and its
+  result does not say whether work waits.
+  [Waking a queue without an enqueue](#waking-a-queue-without-an-enqueue).
 - **No limit to deferring:** an item whose handler keeps deferring waits forever, is never dead
   and writes no log line; the counter `moltaro.work.deferrals` shows it, and a handler that
   needs a bound keeps one in its own data and gives the item up.
@@ -756,7 +774,7 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   applies the schema or runs workers, started on it, does not keep running, refused by its
   `ApplySchemaAsync` or its workers' check, so a rollback goes to a build of 0.2 or later; one
   that already runs goes on, and on MySQL a call of 0.1 beside the upgrade, or an upgrade stopped
-  halfway, may let 0.1 start until the next `ApplySchemaAsync` of 0.2.
+  halfway, may let 0.1 start until the next `ApplySchemaAsync` of 0.2 or later.
   [Upgrading from 0.1](#upgrading-from-01).
 - **A report is at least once, and does not always come:** `HandleDeadAsync` runs again for a dead
   item after a call that failed, a completion that failed or a crash, and beside the next taker's
@@ -808,6 +826,8 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   handler's writes and enqueues, and holds back PostgreSQL's vacuum, MySQL's purge and SQL
   Server's version store, so the option is for short items.
   [The handler's transaction](#the-handlers-transaction).
+- **The handler's transaction is always READ COMMITTED:** there is no choice of isolation, and
+  the handler does not change it. [The handler's transaction](#the-handlers-transaction).
 - **A commit of the handler's transaction that fails costs a lease and a pause:** the worker
   leaves the item to its lease and pauses for its `FailureDelay`; if the commit happened, the
   queues that the handler enqueued into are not woken, and their items wait up to an idle bound.

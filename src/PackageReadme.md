@@ -37,7 +37,7 @@ first.
 
 A worker checks its database before its first claim and refuses one whose schema version or
 settings do not fit. A database of 0.1 is brought to schema version 2 before the workers of 0.2
-start, by `ApplySchemaAsync` or by the script of version 2, as the guide's
+or later start, by `ApplySchemaAsync` or by the script of version 2, as the guide's
 [Upgrading from 0.1](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#upgrading-from-01)
 says. The guide's
 [checklists](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#before-you-start)
@@ -74,6 +74,12 @@ internal sealed class PriceListHandler(IHostApplicationLifetime lifetime) : IWor
     }
 }
 ```
+
+Under the queue's option `HandleInTransaction` the handler writes in a transaction that the
+worker begins for its attempt, and its writes commit only together with the outcome of its
+attempt, as the guide's
+[The handler's transaction](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#the-handlers-transaction)
+says.
 
 In a generic host, the process registers the signal host, the store over the application's data
 source, and a worker of the queue, and applies the schema before the host runs:
@@ -135,7 +141,8 @@ await using (NpgsqlTransaction transaction = await connection.BeginTransactionAs
 ```
 
 One process runs the signal host of Moltaro.Signals, and every other process that enqueues or
-runs workers registers a signal client of it.
+runs workers registers a signal client of it. `WorkClient.WakeAsync` wakes a queue without an
+enqueue, for work that a process which could not wake the workers committed.
 
 ## Documentation
 

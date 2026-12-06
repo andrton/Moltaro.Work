@@ -145,7 +145,7 @@ second worker of the same queue. Times are by worker 1's clock.
     `RetentionConformance.A_delete_behind_a_reviving_enqueue_costs_no_statement_until_its_commit_and_wake`
     and `RetentionConformance.An_item_that_falls_due_during_a_busy_workers_delete_pass_after_a_look_that_found_nothing_claimable_is_handed_on`.
 12. **The report of a give-up.** At 10:09:00 the handler of `invoice-9` gives it up, and the
-    give-up that worker 1 writes also writes the item's pending report, due at once (`ReportDue`).
+    give-up that worker 1 writes also writes the item's pending report, due at once (the transition `ReportDue`).
     So the lane that the attempt freed takes the report before it claims, and runs the handler's
     `HandleDeadAsync`. A take that took fewer than its free lanes spends only a report time it has
     reached; one that filled them, as this one does, leaves it, so that the next lane that an
@@ -171,7 +171,7 @@ second worker of the same queue. Times are by worker 1's clock.
 13. **A report that fails is taken again.** At 10:09:05 the call of step 12 throws, and worker 1
     raises `Failed` with the item. The lane that the report freed looks before it takes, so that
     an item due then would go first (`TakesFirst`). A report that failed is due again a lease
-    after its take, at 10:09:30 (`ReportDue`), and the look finds the same: the deadline is
+    after its take, at 10:09:30 (the transition `ReportDue`), and the look finds the same: the deadline is
     10:09:30 (*Report*), a deadline only while a lane is free. Then worker 1 takes the report
     again; the call succeeds, and the worker completes the report. A report that another worker's
     give-up or a crash left behind, the look finds, as it finds a claimable time (`Looked`). A take
