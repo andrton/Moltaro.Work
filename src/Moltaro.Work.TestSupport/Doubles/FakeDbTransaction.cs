@@ -8,8 +8,9 @@ namespace Moltaro.Work.TestSupport.Doubles;
 // every provider's store refuses. It loses its connection when it ends, by a commit or a rollback, as the transactions
 // of Microsoft.Data.SqlClient and MySqlConnector do; the core's check of an enqueue reads that. Not every driver does
 // so: Npgsql keeps the connection, and may recycle the transaction object for a transaction of another connection, as
-// Recycle does. Steps hears each commit and each dispose, and CommitException has a commit end its transaction and
-// then fail, as one whose result was lost.
+// Recycle does. Steps hears each commit and each dispose; CommitException has a commit end its transaction and then
+// fail, as one whose result was lost; DisposeException has a dispose fail, as Microsoft.Data.SqlClient's rollback may
+// once the server ended the session, whose connection is then closed, as the State of FakeDbConnection reads.
 public sealed class FakeDbTransaction : DbTransaction
 {
     private DbConnection? _connection;
@@ -24,6 +25,8 @@ public sealed class FakeDbTransaction : DbTransaction
     public Action<string>? Steps { get; init; }
 
     public Exception? CommitException { get; init; }
+
+    public Exception? DisposeException { get; init; }
 
     public override IsolationLevel IsolationLevel => IsolationLevel.ReadCommitted;
 
@@ -54,6 +57,11 @@ public sealed class FakeDbTransaction : DbTransaction
     protected override void Dispose(bool disposing)
     {
         Steps?.Invoke("dispose");
+
+        if (DisposeException is not null)
+        {
+            throw DisposeException;
+        }
 
         base.Dispose(disposing);
     }

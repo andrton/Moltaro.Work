@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
 using Moltaro.Work.Policy;
@@ -231,12 +232,24 @@ internal sealed class WorkAttempt : IDisposable
         return ended;
     }
 
-    // Disposes the attempt's transaction, which rolls it back unless it committed, and then the connection kept at the
-    // join: Microsoft.Data.SqlClient and MySqlConnector clear the transaction's connection at its commit.
+    // Disposes the attempt's transaction, which rolls it back unless it committed, and then, in every case, the
+    // connection kept at the join: Microsoft.Data.SqlClient and MySqlConnector clear the transaction's connection at its
+    // commit.
     private static async Task EndTransactionAsync(WorkTransaction transaction)
     {
-        await transaction.DbTransaction.DisposeAsync().ConfigureAwait(false);
-        await transaction.Connection.DisposeAsync().ConfigureAwait(false);
+        try
+        {
+            await transaction.DbTransaction.DisposeAsync().ConfigureAwait(false);
+        }
+        catch (InvalidOperationException) when (transaction.Connection.State != ConnectionState.Open)
+        {
+            // The server rolls back the transaction of a session that it ended, so nothing of it can commit; SqlClient's
+            // rollback can still find the connection closed before it marked the transaction as ended.
+        }
+        finally
+        {
+            await transaction.Connection.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     // The write of the handler's result or failure, as AttemptPolicy.GetWrite decides it, in transaction, or in one of
