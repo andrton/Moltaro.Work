@@ -40,6 +40,10 @@ An entry is numbered `Q1`, `Q2`, … and keeps its number for good:
 
 ## Open
 
+No question is open.
+
+## Answered
+
 ### Q12. A due time that a busy worker alone knows
 
 | | |
@@ -48,8 +52,7 @@ An entry is numbered `Q1`, `Q2`, … and keeps its number for good:
 | **Question** | A worker remembers one claimable time, the earliest it knows. When a claim at that time fills its lanes, a later due time that it alone knows is handed on to no one: a retry's or a defer's that it wrote, or an item's whose wake reached only it. The item then starts when a lane of that worker frees, or at the latest at another worker's idle bound. Should the claim also say how long until the queue's next claimable item, so that a busy worker always knows its next due time and hands it on, with no added statement? The same holds for the report of a dead item that a busy worker learned of from no look, such as one due when it starts or one left by another worker's give-up: it waits for that worker's look at its idle bound. If the claim also said how long until the queue's next report, that case would be covered too. Or are the limitations kept? |
 | **Until answered** | The guide states the limitation; the waking explanation and the remarks of `WorkWorker.RunAsync` promise no more; concept rule 3's bound holds |
 | **Decides** | The owner |
-
-## Answered
+| **Answered** | 6 December 2026, by the owner: yes, before 0.3.0. A claim also says how long until the queue's next waiting item falls due and whether a report is due, in the same round trip, so that a worker whose claim fills its lanes hands its next due time on and takes a due report on its next freed lane; a stopping worker hands on a due time that it knows. The rule lives in `WorkClaimResult`, `IWorkStore.ClaimAsync`, the remarks of `WorkWorker.RunAsync` and `docs/storage.md`, 'What waiting costs'. |
 
 ### Q1. May the source of a project under MPL-2.0 be read?
 

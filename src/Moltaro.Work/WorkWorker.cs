@@ -37,8 +37,9 @@ public sealed class WorkWorker
     // failed, whichever came first. Once it is set, no event is raised.
     private ExceptionDispatchInfo? _fault;
 
-    // What the deadline of the next wait depends on: the times the last look found, the due time of a retry or a defer
-    // since, and the delete's idle bound. Each step of the loop changes it by the transition named for that step.
+    // What the deadline of the next wait depends on: the times the last look or claim found, the due time of a retry or
+    // a defer since, and the delete's idle bound. Each step of the loop changes it by the transition named for that
+    // step.
     private WaitState _wait;
 
     // Whether the last look came at the IdleBound deadline (rule 3): the claim at once after it, when it returned zero,
@@ -50,9 +51,10 @@ public sealed class WorkWorker
 
     // Whether a completion, a retry, a defer or a give-up of this worker ended an attempt since its last claim. What
     // such a write made claimable, such as the next item of a scope whose hold it ended, is taken by the claim that the
-    // freed lane brings, at once or after a look; a stopping worker sends none, so it hands that on at its stop. A look
-    // leaves the flag, so that a stop during the look after a write still hands on; a hand-on for nothing costs another
-    // member a claim and a look.
+    // freed lane brings, at once or after a look; a stopping worker sends none, so it hands that on at its stop, as it
+    // hands on a claimable time it knows, such as that of a delayed item whose wake reached only it. A look leaves the
+    // flag, so that a stop during the look after a write still hands on; a hand-on for nothing costs another member a
+    // claim and a look.
     private bool _endedSincePass;
 
     // No claim and no look before this time, after a claim, a look or a write failed.
@@ -294,17 +296,16 @@ public sealed class WorkWorker
     /// sets the queue's key itself: after a claim that filled its free lanes and found more claimable work, when a due
     /// time it knows of is reached while no lane is free, once for that time, after it released an item at its stop,
     /// and once at its stop when a completion, a retry, a defer or a give-up of its own ended an attempt since its last
-    /// claim, because a stopping worker claims nothing. While no lane is free it does not wait for its signal, which a
-    /// set then hands to another member or leaves pending for its next wait. After any other write of its own that ends
-    /// an attempt, it takes what that write made claimable on the lane the write freed, such as a completion of an item
-    /// that an enqueue marked to run again, or the next item of a scope whose hold the write ended. After a retry or a
-    /// defer, it waits at most its delay, unless another transaction keeps a due item locked, when it waits as the
-    /// paragraph above says. A worker remembers one claimable time, the earliest it knows. When a claim at that time
-    /// fills the lanes of the claiming worker, this worker or, after this worker handed that time on, another one, a
-    /// later due time that this worker alone knows is handed on to no one: that of a retry or a defer it wrote, or of an
-    /// item whose wake reached only it. That item then starts when a lane of either worker frees, or at the latest at
-    /// another worker's idle bound. A worker whose claims keep its lanes full still looks once its last
-    /// look is an idle bound old, so that it deletes expired items and reports its gauges.
+    /// claim, or when it knows a time at which an item falls due, because a stopping worker claims nothing. While no
+    /// lane is free it does not wait for its signal, which a set then hands to another member or leaves pending for its
+    /// next wait. After any other write of its own that ends an attempt, it takes what that write made claimable on the
+    /// lane the write freed, such as a completion of an item that an enqueue marked to run again, or the next item of a
+    /// scope whose hold the write ended. After a retry or a defer, it waits at most its delay, unless another
+    /// transaction keeps a due item locked, when it waits as the paragraph above says. Each claim also says how long
+    /// until the queue's next waiting item falls due, so a worker whose claim fills its lanes knows that time without a
+    /// look and hands it on at that time while no lane is free: that of a retry or a defer it wrote, of an item whose
+    /// wake reached only it, or of one that another process wrote. A worker whose claims keep its lanes full still
+    /// looks once its last look is an idle bound old, so that it deletes expired items and reports its gauges.
     /// </para>
     /// <para>
     /// At the earliest time the database says an item expires, a finished run after the queue's
@@ -321,9 +322,9 @@ public sealed class WorkWorker
     /// first, as many as it has free lanes: at the time its last look said the next report may be taken, within the
     /// idle bound, and on a lane that frees once a report is due. Reports and items share the lanes, and while both are
     /// due they take turns on each lane once the worker knows of the report, so that neither waits for more than one
-    /// call of the other per lane: it knows of the report of its own give-up and of one its look found, and one that it
-    /// learned of from no look, such as one due when it starts or left by another worker, waits for its next look,
-    /// which comes at the latest an idle bound after the last. A lane that an attempt frees takes due reports first,
+    /// call of the other per lane: it knows of the report of its own give-up, of one its look found and of one due when
+    /// a claim of it was sent, so a report due when it starts or left by another worker takes its turn on the first lane
+    /// that an attempt frees after its next claim or look. A lane that an attempt frees takes due reports first,
     /// such as that of a give-up of its own, and after a take that filled its free lanes the next lane that an attempt
     /// frees takes again. A lane that a report frees gives an item the first chance: it claims when the last claim
     /// found more, and otherwise looks first, and it takes only once that claim left a lane free or that look found
@@ -409,8 +410,9 @@ public sealed class WorkWorker
 
             await EndLanesAsync(lanes).ConfigureAwait(false);
 
-            // A stopping worker claims nothing, so it hands on, once, what its last writes made claimable.
-            if (_endedSincePass)
+            // A stopping worker claims nothing, so it hands on, once, what its last writes made claimable and a time it
+            // knows at which an item falls due.
+            if (_endedSincePass || _wait.ClaimableAt is not null)
             {
                 await HandOnAsync(CancellationToken.None).ConfigureAwait(false);
             }
@@ -701,11 +703,12 @@ public sealed class WorkWorker
         return (false, false);
     }
 
-    // Claims for the free lanes, measures the items it took, and starts an attempt of each claim. Returns whether a
-    // look follows: after a claim that took fewer than it asked for, and after one that filled them once the last look
-    // is an idle bound old, so that a worker whose claims keep finding more still deletes expired items and reports its
-    // gauges. A claim that filled them and found more claimable work hands the signal on. Returns too whether that look
-    // follows a claim that took nothing at once after a look that returned zero.
+    // Claims for the free lanes, measures the items it took, starts an attempt of each claim, and keeps the next due
+    // time and the due report that the claim found. Returns whether a look follows: after a claim that took fewer than
+    // it asked for, and after one that filled them once the last look is an idle bound old, so that a worker whose
+    // claims keep finding more still deletes expired items and reports its gauges. A claim that filled them and found
+    // more claimable work hands the signal on. Returns too whether that look follows a claim that took nothing at once
+    // after a look that returned zero.
     private async Task<(bool Look, bool AfterEmptyClaim)> ClaimAsync(
         WorkLanes lanes,
         bool afterZeroLook,
@@ -740,7 +743,10 @@ public sealed class WorkWorker
         }
 
         _moreClaimable = claimed.MoreClaimable;
-        _wait = _wait.Claimed(sentAt);
+
+        // The now after the answer: the database computed the next due time from its own now before it, so a deadline
+        // is not earlier than the database's due time.
+        _wait = _wait.Claimed(Client.TimeProvider.GetUtcNow(), claimed.UntilDue, claimed.ReportDue);
 
         if (claimed.Claims.Count < count)
         {

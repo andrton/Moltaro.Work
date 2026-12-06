@@ -393,7 +393,7 @@ public abstract class DeadReportsConformance
     // A claim says whether a report of its queue was due at its now, as a look's UntilReport of zero says: a stale one
     // and a locked one included, a taken one not until its lease ended. It reads without a lock, so it waits for no
     // transaction that locks the report.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_claim_says_whether_a_report_of_its_queue_was_due()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -764,7 +764,7 @@ public abstract class DeadReportsConformance
     // does not move. The worker's first claim takes invoice-1 and says the report is due, so the lane that invoice-1
     // frees takes the report before it claims invoice-2. Without it, the claims, each finding more, would bring no look
     // that finds the report before invoice-3 ran.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_report_due_when_the_worker_starts_takes_its_turn_after_the_first_item_while_claims_keep_the_one_lane_full()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -810,7 +810,7 @@ public abstract class DeadReportsConformance
     // As above, with the report left by another store's give-up while invoice-1 runs: the claim of invoice-2, on the
     // lane that invoice-1 frees, says the report is due, and the lane that invoice-2 frees takes it before it claims
     // invoice-3.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_report_that_another_store_leaves_while_claims_keep_the_one_lane_full_takes_its_turn_after_the_next_item()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();

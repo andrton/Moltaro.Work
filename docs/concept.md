@@ -149,7 +149,8 @@ Exactly-once execution, ordering across scopes and priorities are not provided.
 
 A provider implements the store operations of the core for one database:
 - enqueue, including the coalescing upsert;
-- claim a batch;
+- claim a batch, and say in the same round trip, from the claim's now, when the
+  queue's next waiting item falls due and whether a report is due;
 - heartbeat;
 - complete, retry, give up and release with a delay, all fenced; a give-up that makes an
   item dead writes its pending report;
@@ -263,7 +264,7 @@ which each provider's test project runs on its real database.
 | --- | --- |
 | 1. Enqueue is transactional | Conformance, `EnqueueConformance`: after a rolled-back enqueue the same key is added again, after a committed one it coalesces; `ClaimsConformance`: a committed item is claimable |
 | 2. New work wakes a worker | Conformance, `WorkerConformance`: a commit and its wake start the handler without moving a clock, and an item whose wake reached nobody starts after another client's wake of its queue without an enqueue; `EnqueueConformance`: the wake signals each queue enqueued into once |
-| 3. Waiting is bounded without polling | Policy, `WaitDeadlineTests` and `WaitStateTests`: the wait is the shorter of the next due time and the idle bound; conformance, `WorkerConformance`: no statement while idle, none for a locked due item, two workers share a burst |
+| 3. Waiting is bounded without polling | Policy, `WaitDeadlineTests` and `WaitStateTests`: the wait is the shorter of the next due time and the idle bound; conformance, `WorkerConformance`: no statement while idle, none for a locked due item, two workers share a burst, and a due time that a claim which fills the lanes leaves is handed on at that time once, also by a worker that a hand-on woke and by one that stops; `RetriesConformance` and `DeferConformance`: so is a retry's or a defer's due after an item that fills the lane; `ClaimsConformance` and `ScopesConformance`: a claim says the next due time |
 | 4. A claim is exclusive | Conformance, `ClaimsConformance`: many claimers at once never return one item twice |
 | 5. Every write of a holder is fenced | Conformance, `ClaimsConformance` and `RetriesConformance`: every write with a reclaimed fence is refused; `HandlerTransactionConformance`: so is every result written in the handler's transaction, also after the session left it |
 | 6. A lease is kept alive while the handler runs | Conformance, `ClaimsConformance`: a heartbeat moves the lease, and an ended lease makes the item claimable and counts the attempt; `WorkerConformance`: heartbeats keep the item of a long handler until its attempt timeout; policy, `LeasePolicyTests`: the lease's end |
@@ -273,7 +274,7 @@ which each provider's test project runs on its real database.
 | 10. Scope serializes | Conformance, `ScopesConformance`: no claim while an item of the scope is held, also under concurrent claimers |
 | 11. Nothing grows forever | Conformance, `RetentionConformance`: bounded batches, never an item that is not finished or dead; policy, `WaitDeadlineTests`: the wait includes the next expiry |
 | 12. The database's clock decides | The review of the SQL: every comparison of a due time or a lease end uses the database's time function, and no provider sends a time of the worker |
-| 13. A dead item is reported | Conformance, `DeadReportsConformance`: each way an item dies is reported with its reason, again after a failed call or a crash, never twice within a lease, never for a revived item, and a stale report is dropped; policy, `WaitDeadlineTests` and `WaitStateTests`: the wait includes the next report |
+| 13. A dead item is reported | Conformance, `DeadReportsConformance`: each way an item dies is reported with its reason, again after a failed call or a crash, never twice within a lease, never for a revived item, and a stale report is dropped; a claim says whether a report is due, and such a report takes its turn on the next lane that an attempt frees; policy, `WaitDeadlineTests` and `WaitStateTests`: the wait includes the next report |
 
 **Performance targets.** A target that is exact is asserted by a test; a time is measured by a
 measurement program, never by a gating test:

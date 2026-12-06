@@ -352,7 +352,7 @@ public abstract class WorkerConformance
     // its claim at that time, which fills its one lane, finds invoice-b's. The member stands for another worker that
     // has not looked since the items were committed: it is woken only when the busy worker sets the queue's key, once,
     // at invoice-b's due time. From its claim to that hand-on the worker sends no statement but its heartbeats.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_later_due_time_that_a_claim_filling_the_lanes_leaves_is_handed_on_at_that_time_once()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -433,7 +433,7 @@ public abstract class WorkerConformance
     // invoice-a's due time, which it hands on at that time. Worker 2, woken, takes invoice-a, whose handler holds its
     // one lane, and its claim finds invoice-b's due time. The member stands for a third worker: it is woken at that
     // time, once, by worker 2, as worker 1 knows no due time after its hand-on.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_worker_that_a_hand_on_woke_and_whose_claim_fills_its_lanes_hands_on_the_next_due_time()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -529,7 +529,7 @@ public abstract class WorkerConformance
     // with no attempt ended: it hands the time on, and the member, which stands for another worker that has not looked
     // since the commit, is woken once. A worker of another queue, which is empty, knows no due time and sets nothing at
     // its stop.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_worker_that_stops_before_a_due_time_that_only_it_knows_hands_that_time_on_and_one_that_knows_none_sets_nothing()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();

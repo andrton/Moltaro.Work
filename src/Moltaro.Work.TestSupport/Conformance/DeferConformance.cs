@@ -425,7 +425,7 @@ public abstract class DeferConformance
     // invoice-later at that time fills the one lane and finds the defer's due time, which the busy worker hands on at
     // that time. The member stands for another worker that has not looked since the defer: it is woken at the defer's
     // due time with one set, and not before.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_deferred_item_due_after_an_item_that_fills_the_one_lane_wakes_another_member_at_its_due_time_once()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();

@@ -320,7 +320,7 @@ public abstract class ScopesConformance
     // customer-1 has x, due now, and y, due in 20 seconds; customer-2 is held by an earlier claim, and its item h
     // waits, due in 10 seconds; customer-3 has z, due in 40 seconds. The claim takes x, and its next due time is z's:
     // without the check of the held scopes it would be h's, and without the scopes that the claim took, y's.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_scoped_claim_counts_no_item_of_a_held_scope_or_of_a_scope_it_took()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

@@ -2,7 +2,6 @@ using System.Data.Common;
 using System.Diagnostics;
 using System.Globalization;
 using Moltaro.Work.MySql.Tests.Database;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Conformance;
 using MySqlConnector;
 
@@ -258,7 +257,7 @@ public sealed class StaleStatisticsTests : IClassFixture<MySqlDatabase>
     // reads that time as a range of the waiting index from the claim's now, which stops at its first entry, and
     // examines a few rows; a plan that walks either burst, or sorts the later items, examines 100,000 or more, and
     // still ends within a second, so the rows that statement examined, from performance_schema, bound it.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_claim_behind_a_burst_of_due_items_that_the_statistics_predate_reads_its_next_due_time_from_its_now()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -306,7 +305,7 @@ public sealed class StaleStatisticsTests : IClassFixture<MySqlDatabase>
     // them due from an hour on, an item of a free scope due in two hours, and a scope table whose statistics were taken
     // while it was empty. The claim of 20 takes nothing, and its next due time is that of the free scope's item, read
     // past every later item of a held scope without scanning the scope rows once per item.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_scoped_claim_behind_many_later_items_of_held_scopes_that_the_statistics_predate_ends_within_a_second()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

@@ -220,7 +220,7 @@ public abstract class ClaimsConformance
     // the one it took nor one beyond its count, which MoreClaimable says, nor the end of a lease. The later item is
     // enqueued first, so that the earliest due time, not the first row, is said. The claims hold their items for an
     // hour, so that no move of the clock makes them claimable again.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_claim_says_how_long_until_the_earliest_waiting_item_that_was_not_due_falls_due()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -266,7 +266,7 @@ public abstract class ClaimsConformance
     // second enqueue's delay is longer than the item's, so the item stays due at its committed time. The due item that
     // a transaction locks is not counted, because that transaction's end wakes a worker; the later one is, from its
     // committed due time. The claim returns while both transactions are open.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_claim_counts_no_due_item_that_an_open_transaction_locks_and_waits_for_no_lock()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();

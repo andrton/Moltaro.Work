@@ -401,7 +401,7 @@ public abstract class RetriesConformance
     // invoice-later at that time fills the one lane and finds the retry's due time, which the busy worker hands on at
     // that time. The member stands for another worker that has not looked since the retry: it is woken at the retry's
     // due time with one set, and not before.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_retried_item_due_after_an_item_that_fills_the_one_lane_wakes_another_member_at_its_due_time_once()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -482,10 +482,10 @@ public abstract class RetriesConformance
         }
     }
 
-    // As above, with a collector of the metric moltaro.work.retries whose work takes 2 seconds of the worker's clock;
-    // it runs on the worker's loop, inside the measurement of the retry. The retry is due its delay after its write, so
-    // the busy worker hands the item on at that time, not 2 seconds later. The retry is due before the busy item's first
-    // heartbeat, so the hand-on is the only timer armed by then.
+    // As above, with a collector of the metric moltaro.work.retries whose work takes 2 seconds of the worker's clock
+    // and of the database's; it runs on the worker's loop, inside the measurement of the retry. The retry is due its
+    // delay after its write, so the busy worker hands the item on at that time, not 2 seconds later. The retry is due
+    // before the busy item's first heartbeat, so the hand-on is the only timer armed by then.
     [Fact]
     public async Task A_retried_items_hand_on_comes_at_its_due_time_however_long_a_collector_of_the_retries_metric_takes()
     {
@@ -517,7 +517,7 @@ public abstract class RetriesConformance
 
             throw new InvalidOperationException("The invoice is locked.");
         });
-        using MeterListener collector = StartSlowCollector(queue, clock, collecting);
+        using MeterListener collector = StartSlowCollector(queue, clock, collecting, cancellationToken);
         using ISignalSubscription other = signals.Subscribe("moltaro.work." + queue.Name, "moltaro.work");
         Assert.Equal(SignalWaitResultEnum.Joined, await other.WaitAsync(null, cancellationToken));
         Task<SignalWaitResultEnum> handedOn = other.WaitAsync(null, cancellationToken).AsTask();
@@ -540,8 +540,8 @@ public abstract class RetriesConformance
             await clock.WaitForTimersAsync(1, start + collecting + options.HeartbeatInterval, cancellationToken);
             Assert.True(clock.IsTimerDueBy(start + queue.RetryDelay));
 
-            // The database's clock catches up with the collector's time, and both clocks reach the retry's due time.
-            await _database.MoveClockAsync(queue, queue.RetryDelay, cancellationToken);
+            // Both clocks reach the retry's due time.
+            await _database.MoveClockAsync(queue, queue.RetryDelay - collecting, cancellationToken);
             clock.Advance(queue.RetryDelay - collecting);
 
             Assert.Equal(SignalWaitResultEnum.Signaled, await woken.WaitAsync(cancellationToken));
@@ -1119,9 +1119,14 @@ public abstract class RetriesConformance
         }
     }
 
-    // A collector of the queue's measurements of moltaro.work.retries whose work takes "collecting" of the clock: it
-    // advances the clock inside each measurement, as time passes while a slow collector runs. The case disposes it.
-    private static MeterListener StartSlowCollector(WorkQueue queue, FakeClock clock, TimeSpan collecting)
+    // A collector of the queue's measurements of moltaro.work.retries whose work takes "collecting": it moves the
+    // database's clock of the queue and then advances the clock inside each measurement, as time passes on both while a
+    // slow collector runs, and blocks the worker's loop meanwhile, as a slow collector does. The case disposes it.
+    private MeterListener StartSlowCollector(
+        WorkQueue queue,
+        FakeClock clock,
+        TimeSpan collecting,
+        CancellationToken cancellationToken)
     {
         var collector = new MeterListener();
         collector.InstrumentPublished = (instrument, listener) =>
@@ -1138,6 +1143,7 @@ public abstract class RetriesConformance
             {
                 if (tag.Key == "moltaro.work.queue" && Equals(tag.Value, queue.Name))
                 {
+                    _database.MoveClockAsync(queue, collecting, cancellationToken).GetAwaiter().GetResult();
                     clock.Advance(collecting);
                 }
             }

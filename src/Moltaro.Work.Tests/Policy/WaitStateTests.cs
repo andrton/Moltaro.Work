@@ -1,5 +1,4 @@
 using Moltaro.Work.Policy;
-using Moltaro.Work.TestSupport;
 
 namespace Moltaro.Work.Tests.Policy;
 
@@ -81,7 +80,7 @@ public sealed class WaitStateTests
     // The claim says the next due time of the queue from its own now: a time the worker knew is replaced by it, because
     // the claim took that item, found it beyond its count or found it gone, and a reached time with nothing later makes
     // a free lane wait for the idle bound.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void A_claim_makes_the_next_due_time_it_found_the_claimable_time_in_place_of_the_one_known()
     {
         WaitDeadline? reached = LookAt(Now, TimeSpan.Zero)
@@ -101,7 +100,7 @@ public sealed class WaitStateTests
 
     // The claim's next due time comes from no look, so a claim at it does not come at once after a look that returned
     // zero.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void The_next_due_time_of_a_claim_is_not_a_look_that_returned_zero()
     {
         WaitState looked = LookAt(Now, TimeSpan.Zero);
@@ -113,7 +112,7 @@ public sealed class WaitStateTests
 
     // Rule 3: a worker whose claim filled its lanes knows the next due time without a look, and hands it on once at
     // that time, counted from the claim's now.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void Without_a_free_lane_the_worker_hands_on_once_at_the_next_due_time_its_claim_found()
     {
         DateTimeOffset claimedAt = Now + TimeSpan.FromSeconds(2);
@@ -127,7 +126,7 @@ public sealed class WaitStateTests
 
     // A retry or a defer written after the claim moves the claimable time earlier, never later, whatever the claim
     // found.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void A_retry_or_a_defer_after_a_claim_makes_the_claimable_time_the_earlier_of_the_two()
     {
         WaitState found = LookAt(Now, TimeSpan.Zero).Claimed(Now, TimeSpan.FromSeconds(30), reportDue: false);
@@ -290,7 +289,7 @@ public sealed class WaitStateTests
 
     // Rule 13: a report that a claim found due takes its turn on the next lane that an attempt frees, before that lane
     // claims; a lane that a report frees still gives an item the first chance.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void A_claim_that_found_a_due_report_makes_a_lane_that_an_attempt_frees_take_first_and_one_that_a_report_frees_not()
     {
         DateTimeOffset claimedAt = Now + TimeSpan.FromSeconds(2);
@@ -304,7 +303,7 @@ public sealed class WaitStateTests
 
     // The reached report time after an empty take is that of a report a transaction locks, which every claim finds due
     // until that transaction ends; the claim keeps it as it is, so it still counts as none until the idle bound.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void A_claim_that_found_a_due_report_keeps_a_reached_report_time_that_an_empty_take_made_count_as_none()
     {
         WaitState afterEmptyTake = LookAt(Now, untilClaimable: null, untilReport: TimeSpan.Zero, afterEmptyTake: true);
@@ -319,7 +318,7 @@ public sealed class WaitStateTests
 
     // A clock that does not move gives the claim the instant of the last look; a report the worker did not know of
     // counts at once there too, also after a look that followed an empty take.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void A_due_report_that_a_claim_found_and_the_worker_did_not_know_counts_also_at_the_instant_of_the_last_look()
     {
         WaitState claimed = LookAt(Now, untilClaimable: null).Claimed(Now, untilDue: null, reportDue: true);
@@ -332,7 +331,7 @@ public sealed class WaitStateTests
     }
 
     // A claim that found no report due says nothing of a later one, so the report time the worker knew stays.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void A_claim_that_found_no_due_report_leaves_the_report_time()
     {
         DateTimeOffset claimedAt = Now + TimeSpan.FromSeconds(1);
