@@ -1,5 +1,4 @@
 using Moltaro.Work.SqlServer.Tests.Database;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Conformance;
 
 namespace Moltaro.Work.SqlServer.Tests.Conformance;
@@ -15,7 +14,7 @@ public sealed class SqlServerHandlerTransactionTests : HandlerTransactionConform
     // The connection's next BeginTransaction makes another SqlTransaction, and the attempt's has no connection once it
     // committed, so the outcome's write in it fails and the attempt is counted; the handler's write committed without
     // the fence.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task A_handler_that_commits_and_begins_again_through_the_drivers_API_fails_the_outcomes_write(bool reclaimed)
@@ -37,7 +36,7 @@ public sealed class SqlServerHandlerTransactionTests : HandlerTransactionConform
     // does not take the transaction that a BEGIN TRANSACTION then begins for it, so the outcome's write fails and the
     // attempt is counted; the handler's write committed without the fence. SqlClient runs the BEGIN TRANSACTION,
     // bound to the ended transaction, as a command without one.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task A_handler_that_commits_and_begins_again_in_SQL_fails_the_outcomes_write(bool reclaimed)

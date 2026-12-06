@@ -1,6 +1,5 @@
 using System.Data.Common;
 using Moltaro.Work.PostgreSql.Tests.Database;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Conformance;
 
 namespace Moltaro.Work.PostgreSql.Tests.Conformance;
@@ -16,7 +15,7 @@ public sealed class PostgreSqlHandlerTransactionTests : HandlerTransactionConfor
     // Npgsql recycles its transaction object: the connection's next BeginTransaction hands back the attempt's, so the
     // outcome's write in it passes the check. The attempt completes, and the handler's write committed without the
     // fence. The guide states it as a limitation.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task A_handler_that_commits_and_begins_again_through_the_drivers_API_passes_the_check_and_its_write_committed_without_the_fence(bool reclaimed)
@@ -38,7 +37,7 @@ public sealed class PostgreSqlHandlerTransactionTests : HandlerTransactionConfor
     // shows, and takes the transaction that a START TRANSACTION then begins for the attempt's, so the write passes the
     // check. The attempt completes, and the handler's write committed without the fence. The guide states it as a
     // limitation.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task A_handler_that_commits_and_begins_again_in_SQL_passes_the_check_and_its_write_committed_without_the_fence(bool reclaimed)

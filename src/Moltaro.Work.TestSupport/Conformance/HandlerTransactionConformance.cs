@@ -47,7 +47,7 @@ public abstract class HandlerTransactionConformance
     }
 
     // Case 1.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(WorkShapeEnum.Coalescing)]
     [InlineData(WorkShapeEnum.Log)]
     [InlineData(WorkShapeEnum.Run)]
@@ -83,7 +83,7 @@ public abstract class HandlerTransactionConformance
     }
 
     // Case 2.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_retry_commits_with_the_handlers_write_and_the_item_waits_its_backoff_with_the_reason()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -110,7 +110,7 @@ public abstract class HandlerTransactionConformance
     }
 
     // Case 2.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_give_up_commits_with_the_handlers_write_and_the_item_is_dead_with_the_reason_and_its_report()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -136,7 +136,7 @@ public abstract class HandlerTransactionConformance
     }
 
     // Case 2.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_defer_commits_with_the_handlers_write_and_the_item_waits_its_delay_with_the_attempt_given_back()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -165,7 +165,7 @@ public abstract class HandlerTransactionConformance
 
     // Case 3: the handler waits after its write while its lease ends by the database's clock and another store claims
     // the item; then each result is refused, and the transaction is rolled back with the row.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData("completed")]
     [InlineData("retry")]
     [InlineData("give-up")]
@@ -206,7 +206,7 @@ public abstract class HandlerTransactionConformance
 
     // Case 4: the row is rolled back, and the failure is written in a transaction of the store's own: a retry with the
     // reason and the attempt counted before the attempt limit, and the item dead at it.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(false, 3)]
     [InlineData(true, 3)]
     [InlineData(false, 1)]
@@ -237,7 +237,7 @@ public abstract class HandlerTransactionConformance
     }
 
     // Case 5: the server ends the handler's session after its write, which rolls the write back.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task A_session_that_the_server_ended_before_the_outcome_fails_the_outcomes_write_and_the_attempt_is_counted(bool reclaimed)
@@ -249,7 +249,7 @@ public abstract class HandlerTransactionConformance
     }
 
     // Case 5: the handler ends its transaction by a COMMIT of its own, against its rule, which commits its write.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task A_transaction_that_the_handler_committed_before_the_outcome_fails_the_outcomes_write_and_the_attempt_is_counted(bool reclaimed)
@@ -262,7 +262,7 @@ public abstract class HandlerTransactionConformance
 
     // Case 6: the enqueue commits with the completion, and the wake after the commit starts the other queue's worker,
     // which waits for its signal.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_enqueue_through_the_transaction_commits_with_the_outcome_and_its_queue_starts_the_item_without_a_clock_moved()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -299,7 +299,7 @@ public abstract class HandlerTransactionConformance
     }
 
     // Case 6: the rollback undoes the enqueue.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_enqueue_through_the_transaction_of_a_handler_that_then_throws_enqueues_nothing()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -322,7 +322,7 @@ public abstract class HandlerTransactionConformance
 
     // Case 7: the enqueue marks the held item to run again at its due time, and the completion in the same transaction
     // applies the mark; a write in a transaction of the store's own would wait for the lock of the enqueue instead.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_enqueue_of_the_items_own_key_with_a_delay_and_a_completion_leave_the_item_waiting_at_that_due_time()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -357,7 +357,7 @@ public abstract class HandlerTransactionConformance
 
     // Case 8: the heartbeats renew the lease while the transaction stays open, as without the option: 40 seconds after
     // the claim by the database's clock the item is still held, and the outcome commits.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_handler_that_keeps_its_transaction_open_over_three_heartbeat_intervals_keeps_its_lease_and_commits()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -404,7 +404,7 @@ public abstract class HandlerTransactionConformance
     }
 
     // Case 8: the enqueue of the item's own key locks the item's row until the commit, and a heartbeat skips that row.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_heartbeat_while_the_handlers_transaction_locks_the_items_row_returns_at_once_neither_renewing_nor_refusing_the_claim()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -444,7 +444,7 @@ public abstract class HandlerTransactionConformance
     }
 
     // Case 9: the scope's hold, which the claim took, ends with the outcome's write, at the commit.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task No_other_item_of_the_scope_is_claimed_while_the_handlers_transaction_is_open_and_the_next_is_claimed_after_the_commit()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -488,7 +488,7 @@ public abstract class HandlerTransactionConformance
     }
 
     // Case 9: the retry, written in a transaction of the store's own after the rollback, ends the scope's hold.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task After_a_throw_the_retrys_write_frees_the_scope()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -521,7 +521,7 @@ public abstract class HandlerTransactionConformance
 
     // Case 10: the handler writes and waits for its token, which the stop cancels; then it throws on the token, or
     // returns.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData("throw")]
     [InlineData("completed")]
     [InlineData("retry")]
@@ -568,7 +568,7 @@ public abstract class HandlerTransactionConformance
     }
 
     // Case 11: the attempt timeout, on the client's clock, cancels the handler's token and nothing else.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task After_the_attempt_timeout_a_completion_commits_and_a_throw_is_rolled_back_and_retried_as_the_timeout(bool throws)
@@ -616,7 +616,7 @@ public abstract class HandlerTransactionConformance
     }
 
     // Case 12.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_handlers_transaction_runs_at_READ_COMMITTED()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -641,7 +641,7 @@ public abstract class HandlerTransactionConformance
     // on the worker's loop before its next pass. The handler with the option writes its row, one statement in the
     // transaction, and the one without it writes nothing. The begin and the commit count as none, as StatementCount
     // says.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task With_the_option_the_outcome_costs_one_statement_in_the_handlers_transaction_and_the_rest_what_it_costs_without_it()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -660,7 +660,7 @@ public abstract class HandlerTransactionConformance
     }
 
     // Case 13.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_idle_worker_of_a_queue_with_the_option_sends_what_one_without_it_sends()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();

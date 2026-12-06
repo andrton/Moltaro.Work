@@ -102,7 +102,11 @@ The cases are in `src/Moltaro.Work.TestSupport/Conformance`, in `ClaimsConforman
   retry, give up, release or defer the item; the store reports the refusal, and the worker
   reports it as `Refused`.
 - **At least once.** A handler may run again for an item, after a lost lease or a stop, so a
-  handler is written to be idempotent.
+  handler is written to be idempotent. Under the queue's option `HandleInTransaction` the
+  handler writes in a transaction that the worker begins for its attempt, and its writes in
+  that transaction commit only together with the outcome of its attempt: the outcome's fenced
+  write is the transaction's last statement, so a holder whose lease was reclaimed has it
+  refused, and the worker rolls the handler's writes back with it.
 - **Every death is reported by its fence.** The report of a dead item carries the fence of the
   claim that died, so a report whose item was requeued, revived or claimed again since is
   dropped by the next take, though a call already running runs to its end, and a later death of the
@@ -112,5 +116,8 @@ The cases are in `src/Moltaro.Work.TestSupport/Conformance`, in `ClaimsConforman
 - **A dead holder costs at most a lease and an idle bound.** Its item is claimed by the next
   claim of any worker after its lease ended; [How a worker wakes without polling](waking.md)
   says when that claim comes.
-- **No lock is held across a handler.** A claim and each write are short transactions of the
-  store's own; between them the item is protected by its lease and its fence alone.
+- **No lock of the library is held across a handler.** A claim and each write are short
+  transactions of the store's own; between them the item is protected by its lease and its
+  fence alone. Under `HandleInTransaction` the handler's transaction is open while the handler
+  runs and holds the locks of the handler's own writes and enqueues; the outcome's write in
+  it, which locks the item's row, comes after the handler returned, as its last statement.

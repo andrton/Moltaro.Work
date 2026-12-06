@@ -50,17 +50,19 @@ provider and, in a generic host, on the hosting package; nothing of the library 
   `IWorkStore`.
 - **The worker.** `WorkWorker` claims, runs handlers on its lanes, keeps their leases, writes
   their outcomes, takes the reports of dead items and runs them on its lanes too, deletes expired
-  items and waits for its queue's signal. It sends every statement through `IWorkStore` and knows
-  no SQL.
+  items and waits for its queue's signal. In a queue whose `HandleInTransaction` is on, it begins a
+  transaction for each attempt, hands it to the handler, and writes the outcome in it before it
+  commits it. It sends every statement through `IWorkStore` and knows no SQL.
 - **The decisions,** in the folder `Policy`: what becomes of an attempt, when a lease ends and
   how long the worker waits. They take the time as input, depend on nothing else of the
   library, and are tested without a database. The worker asks them; they never ask the worker.
 
 ## The boundary between the core and a provider
 
-`IWorkStore` is the provider contract: enqueue, claim, heartbeat, the fenced writes, requeue,
-the look, the delete of expired items, the take and the completion of the reports of dead items,
-and applying and checking the schema. Its tables are the items, the rows of the held scopes, the
+`IWorkStore` is the provider contract: enqueue, claim, heartbeat, the begin of a handler's
+transaction, the fenced writes, in that transaction or in one of the store's own, requeue, the
+look, the delete of expired items, the take and the completion of the reports of dead items, and
+applying and checking the schema. Its tables are the items, the rows of the held scopes, the
 pending reports of dead items, which the give-up of an item that becomes dead writes, and the
 schema's version. [Storage](../storage.md#the-provider-contract) says what each operation does to
 an item and to a report. A

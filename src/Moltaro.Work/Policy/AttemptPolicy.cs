@@ -46,7 +46,7 @@ internal static class AttemptPolicy
     // GetWrite is unchanged: for a result whose write succeeds, it decides which write, this decides where.
     public static bool WritesInHandlerTransaction(bool handleInTransaction, bool returnedResult, bool enqueueFailed)
     {
-        throw new NotSupportedException("The handler's transaction is not implemented yet.");
+        return handleInTransaction && returnedResult && !enqueueFailed;
     }
 
     // The delay of a retry of attempt n: retryDelay doubled n - 1 times, at most maxRetryDelay, without overflow.

@@ -278,9 +278,22 @@ public sealed class SqlServerWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
-    public Task<DbTransaction> BeginTransactionAsync(CancellationToken cancellationToken)
+    public async Task<DbTransaction> BeginTransactionAsync(CancellationToken cancellationToken)
     {
-        throw new NotSupportedException("The handler's transaction is not implemented yet.");
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var connection = (SqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            // A pooled connection keeps the isolation of its last transaction, so the begin names it.
+            return await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     /// <inheritdoc/>
@@ -1210,10 +1223,12 @@ public sealed class SqlServerWorkStore : IWorkStore
         WHERE database_id = DB_ID();
         """;
 
-    // A fenced write of one batch, as EndingHold or CompleteCoalescingSql makes it, in a transaction of the store's
-    // own: true when the batch changed the row of the item held with the claim's fence, false when there is none and
-    // nothing was written. A given transaction is checked by the call, outside an async body, as EnqueueAsync checks
-    // its own; a write in it is not implemented yet.
+    // A fenced write of one batch, as EndingHold or CompleteCoalescingSql makes it, in the given transaction, which it
+    // leaves uncommitted, or in a transaction of the store's own: true when the batch changed the row of the item held
+    // with the claim's fence, false when there is none and nothing was written. A given transaction is checked by the
+    // call, outside an async body, as EnqueueAsync checks its own: Microsoft.Data.SqlClient sets the connection of a
+    // transaction to null once the server reported its end, by a commit, a rollback or the end of the session, so the
+    // call refuses such a transaction, sending nothing, instead of running the batch outside it.
     private Task<bool> WriteHeldAsync(
         DbTransaction? transaction,
         string sql,
@@ -1221,19 +1236,23 @@ public sealed class SqlServerWorkStore : IWorkStore
         SqlParameter[] parameters,
         CancellationToken cancellationToken)
     {
+        SqlTransaction? given = null;
+
         if (transaction is not null)
         {
-            if (transaction is not SqlTransaction || transaction.Connection is not SqlConnection)
+            if (transaction is not SqlTransaction sqlTransaction || transaction.Connection is not SqlConnection)
             {
                 throw new ArgumentException(
-                    "The transaction's connection is not one of Microsoft.Data.SqlClient: the SQL Server store writes only on SQL Server.",
+                    "The transaction's connection is not one of Microsoft.Data.SqlClient, or the transaction has ended: "
+                        + "the SQL Server store writes only on SQL Server, in an open transaction.",
                     nameof(transaction));
             }
 
-            throw new NotSupportedException("The handler's transaction is not implemented yet.");
+            given = sqlTransaction;
         }
 
-        return InOwnTransactionAsync(
+        return InTransactionAsync(
+            given,
             async (connection, transaction) =>
             {
                 await using var write = new SqlCommand(sql, connection, transaction);
@@ -1247,16 +1266,29 @@ public sealed class SqlServerWorkStore : IWorkStore
             cancellationToken);
     }
 
-    // Runs operation on a connection and in a transaction of the store's own, at READ COMMITTED, then commits that
-    // transaction, without the token when commitWithoutToken, so that an operation whose statement ran completes with
-    // its result. Under READ_COMMITTED_SNAPSHOT a plain read of that isolation reads the statement's snapshot, on which
-    // the claims and the look choose, while a read WITH (UPDLOCK) and a write lock the rows they read and judge their
-    // latest committed version. A failure of operation propagates, and the dispose of the transaction rolls it back.
+    // Runs operation in a transaction of the store's own, as InTransactionAsync says.
+    private Task<T> InOwnTransactionAsync<T>(
+        Func<SqlConnection, SqlTransaction, Task<T>> operation,
+        bool commitWithoutToken,
+        CancellationToken cancellationToken)
+    {
+        return InTransactionAsync(given: null, operation, commitWithoutToken, cancellationToken);
+    }
+
+    // Runs operation in given, a transaction of the caller that BeginTransactionAsync began, and leaves it uncommitted;
+    // or, where given is null, on a connection and in a transaction of the store's own, at READ COMMITTED, then commits
+    // that transaction, without the token when commitWithoutToken, so that an operation whose statement ran completes
+    // with its result. Under READ_COMMITTED_SNAPSHOT a plain read of that isolation reads the statement's snapshot, on
+    // which the claims and the look choose, while a read WITH (UPDLOCK) and a write lock the rows they read and judge
+    // their latest committed version. A failure of operation propagates, and the dispose of the store's own transaction
+    // rolls it back.
     //
-    // It is the one place of the cancellation rule for the store's own transactions: a token that is already
-    // cancelled ends it cancelled before it opens a connection, as IWorkStore promises for every operation, and once
-    // the token is cancelled, the driver's report of the cancelled command ends it cancelled as well.
-    private async Task<T> InOwnTransactionAsync<T>(
+    // It is the one place of the cancellation rule for the store's own transactions and for a fenced write in a given
+    // one: a token that is already cancelled ends it cancelled before it opens a connection or sends anything, as
+    // IWorkStore promises for every operation, and once the token is cancelled, the driver's report of the cancelled
+    // command ends it cancelled as well.
+    private async Task<T> InTransactionAsync<T>(
+        SqlTransaction? given,
         Func<SqlConnection, SqlTransaction, Task<T>> operation,
         bool commitWithoutToken,
         CancellationToken cancellationToken)
@@ -1265,6 +1297,12 @@ public sealed class SqlServerWorkStore : IWorkStore
 
         try
         {
+            if (given is not null)
+            {
+                // The caller checked the transaction's connection, by the call, before this ran.
+                return await operation(given.Connection!, given).ConfigureAwait(false);
+            }
+
             await using var connection = (SqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
             await using var transaction = (SqlTransaction)await connection
                 .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)

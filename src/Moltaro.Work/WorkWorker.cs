@@ -112,11 +112,6 @@ public sealed class WorkWorker
                 nameof(WorkWorkerOptions.HeartbeatInterval));
         }
 
-        if (queue.HandleInTransaction)
-        {
-            throw new NotSupportedException("The handler's transaction is not implemented yet.");
-        }
-
         Client = client;
         Handler = handler;
         Lanes = lanes;

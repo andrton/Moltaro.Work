@@ -21,21 +21,13 @@ internal static class WorkInOneTransaction
 
         await RemoveCustomerAsync(dataSource, cancellationToken);
 
-        try
-        {
-            await WorkerWithoutHost.RunWorkerAsync(
-                dataSource,
-                Queues.CustomerTotals,
-                _ => new CustomerTotalHandler(),
-                options: null,
-                OrderAndWaitAsync,
-                cancellationToken);
-        }
-        catch (NotSupportedException)
-        {
-            // Until the handler's transaction is implemented, no worker runs a queue whose HandleInTransaction is on.
-            Console.WriteLine("Stops here: the handler's transaction is not implemented yet.");
-        }
+        await WorkerWithoutHost.RunWorkerAsync(
+            dataSource,
+            Queues.CustomerTotals,
+            _ => new CustomerTotalHandler(),
+            options: null,
+            OrderAndWaitAsync,
+            cancellationToken);
 
         // While the worker runs: a commit sends the item of the customer's total, and the sample reads the total after
         // each attempt.

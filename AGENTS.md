@@ -88,11 +88,17 @@ concept.
 1. **Work lives with the data that creates it.** An item is enqueued through the caller's
    connection and transaction (ADO.NET) and exists only if that transaction commits. The
    library opens no transaction of its own around the caller's write. The application
-   commits or rolls it back; the library never does.
+   commits or rolls back every transaction it began; the library never does. The one
+   transaction that the library opens for an application's writes is a handler's, under the
+   queue's option `HandleInTransaction`: the library begins it, the handler writes and
+   enqueues in it, and the library commits it with the outcome of its attempt or rolls it
+   back.
 2. **At least once, never twice at the same time.** A handler may run again after a lost
    lease, so handlers are idempotent. Two holders never hold the same item, and every
    write of a holder is fenced: a holder whose lease was reclaimed cannot complete the
-   item.
+   item. Under `HandleInTransaction` the fence covers the handler's writes in its
+   transaction too: they commit only together with the attempt's outcome, which a holder
+   whose lease was reclaimed cannot write.
 3. **State lives in the database, not in memory.** Due times, leases, attempts, retry delays
    and dead items are columns of the item. A process can stop at any moment and nothing
    it knew is lost.
@@ -113,14 +119,18 @@ concept.
    expires, SQL decides on the database's clock (principle 9).
 9. **The database's clock decides.** Due times and lease ends are compared in SQL with the
    database's time, never with the clock of a worker.
-10. **Waiting is finite and outside locks.** No lock is held across an `await` of the
-    application's handler. Every wait honors cancellation; a wait that can be long has a
-    deadline. A timeout or a limit an application can observe — lease length, heartbeat
-    interval, attempt timeout, batch size, attempt limit, backoff, retention, idle bound,
-    lanes — is an option with a default, validated when the queue or worker is created; it
-    is never a constant in the code, unless a column of the schema fixes it — the length of
-    a queue name, a key, a scope or a reason: such a limit is part of the schema, stated in
-    `docs/storage.md`, and changes only with the schema's version.
+10. **Waiting is finite and outside locks.** No lock of the library is held across an
+    `await` of the application's handler. Under `HandleInTransaction` the handler's
+    transaction is open while the handler runs and holds the locks of the handler's writes
+    and enqueues, as a caller's transaction holds those of its enqueues; the library's
+    fenced write in it comes after the handler returned, as its last statement. Every wait
+    honors cancellation; a wait that can be long has a deadline. A timeout or a limit an
+    application can observe — lease length, heartbeat interval, attempt timeout, batch size,
+    attempt limit, backoff, retention, idle bound, lanes — is an option with a default,
+    validated when the queue or worker is created; it is never a constant in the code,
+    unless a column of the schema fixes it — the length of a queue name, a key, a scope or a
+    reason: such a limit is part of the schema, stated in `docs/storage.md`, and changes
+    only with the schema's version.
 11. **Never an approximate success.** A request is honored or refused with a code. An
     enqueue that did not reach the transaction, a completion refused by the fence and an
     item given up are distinct outcomes.

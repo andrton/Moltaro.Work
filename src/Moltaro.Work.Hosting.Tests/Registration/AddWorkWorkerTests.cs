@@ -4,7 +4,6 @@ using Microsoft.Extensions.Logging;
 using Moltaro.Signals;
 using Moltaro.Signals.Hosting;
 using Moltaro.Work.Hosting.Tests.Doubles;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Hosting.Tests.Registration;
@@ -67,7 +66,7 @@ public sealed class AddWorkWorkerTests
 
     // In a queue whose HandleInTransaction is on, the handler resolved in its scope gets the attempt's transaction, the
     // one that the store began.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_handler_resolved_in_its_scope_gets_the_transaction_of_the_attempt()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

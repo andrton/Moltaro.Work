@@ -1,5 +1,4 @@
 using Moltaro.Work.Policy;
-using Moltaro.Work.TestSupport;
 
 namespace Moltaro.Work.Tests.Policy;
 
@@ -97,7 +96,7 @@ public sealed class AttemptPolicyTests
 
     // A failure, a null result included, has no result, and a failed enqueue would commit the handler's writes without
     // its item: both are written in a transaction of the store's own, after the handler's is rolled back.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(true, true, false, true)]
     [InlineData(true, true, true, false)]
     [InlineData(true, false, false, false)]

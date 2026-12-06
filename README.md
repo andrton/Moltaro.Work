@@ -34,6 +34,9 @@ database an application can:
 - enqueue coalescing, log and run items in the transaction of its business write, and wake
   the workers after the commit;
 - run workers, in a .NET generic host or without one, each with several handlers at once;
+- have a handler write in a transaction that the worker begins for its attempt, so that its
+  writes commit only together with the outcome of its attempt, under the queue's option
+  `HandleInTransaction`;
 - have failed items retried with a backoff, given up as dead items with their reason, and
   requeue a dead item;
 - have every dead item reported to its handler, at least once, also one given up without
@@ -63,7 +66,10 @@ What the library does:
 - **Leases and fencing.** Workers claim items in batches under a lease. A holder whose lease
   was reclaimed cannot complete the item.
 - **At least once.** A handler may run again for the same item, for example after a lost
-  lease, so handlers are written to be idempotent.
+  lease, so handlers are written to be idempotent. Under the queue's option
+  `HandleInTransaction` the handler writes in a transaction that the worker begins for its
+  attempt, and its writes in that transaction commit only together with the outcome of its
+  attempt.
 - **Retries and dead items.** Failures are retried with a backoff and given up after a limit,
   with the reason kept, and every dead item is reported to the handler's `HandleDeadAsync`.
 - **Retention.** Every queue cleans up after itself.
@@ -274,6 +280,7 @@ order. `dotnet run --project Moltaro.Work.Samples`, from `src`, runs them all on
 | [`11-Metrics`](src/Moltaro.Work.Samples/11-Metrics) | The metrics of a worker, collected with OpenTelemetry |
 | [`12-Defer`](src/Moltaro.Work.Samples/12-Defer) | A build deferred while an apply of the same application runs, completed at its first attempt |
 | [`13-DeadItems`](src/Moltaro.Work.Samples/13-DeadItems) | Dead exports reported to `HandleDeadAsync`, which marks their run records failed: one given up by its handler, one failed until its attempt limit |
+| [`14-HandlerTransaction`](src/Moltaro.Work.Samples/14-HandlerTransaction) | A customer's total written through EF Core in the handler's transaction: rolled back with a failed attempt, committed with the completion of the next |
 
 ## Performance
 
@@ -331,7 +338,10 @@ from `src`, with the variables of [Building](#building).
 
 ## Limitations
 
-- At least once, never exactly once: handlers are written to be idempotent.
+- At least once, never exactly once: handlers are written to be idempotent. Under
+  `HandleInTransaction` a handler's writes in its transaction commit only together with the
+  outcome of its attempt, but its other effects may happen more than once, and the transaction
+  is open as long as the handler runs, so the option is for short items.
 - An application joins its ADO.NET `DbTransaction`; an ambient `TransactionScope` is not
   supported.
 - A scope serializes its items but does not order them; there is no ordering across scopes

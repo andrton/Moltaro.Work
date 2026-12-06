@@ -1,7 +1,6 @@
 using System.Data;
 using System.Data.Common;
 using Moltaro.Work.MySql.Tests.Database;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Conformance;
 using MySqlConnector;
 
@@ -24,7 +23,7 @@ public sealed class MySqlHandlerTransactionTests : HandlerTransactionConformance
     }
 
     // Case 5: the handler catches a deadlock of its own statement, which rolled its transaction back, and goes on.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task A_transaction_that_a_caught_deadlock_rolled_back_before_the_outcome_fails_the_outcomes_write_and_the_attempt_is_counted(bool reclaimed)
@@ -38,7 +37,7 @@ public sealed class MySqlHandlerTransactionTests : HandlerTransactionConformance
     }
 
     // Case 5: the handler runs a statement that commits implicitly, which commits its write.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task A_transaction_that_a_statement_committed_implicitly_before_the_outcome_fails_the_outcomes_write_and_the_attempt_is_counted(bool reclaimed)
@@ -53,7 +52,7 @@ public sealed class MySqlHandlerTransactionTests : HandlerTransactionConformance
 
     // MySqlConnector ends its transaction object at a commit through it, so the outcome's write in it fails and the
     // attempt is counted; the handler's write committed without the fence.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task A_handler_that_commits_and_begins_again_through_the_drivers_API_fails_the_outcomes_write(bool reclaimed)
@@ -74,7 +73,7 @@ public sealed class MySqlHandlerTransactionTests : HandlerTransactionConformance
     // MySqlConnector does not see a COMMIT and a START TRANSACTION in SQL, and the session is in a transaction again, so
     // the outcome's write passes the savepoint's check: the attempt completes, and the handler's write committed
     // without the fence. The guide states it as a limitation.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task A_handler_that_commits_and_begins_again_in_SQL_passes_the_check_and_its_write_committed_without_the_fence(bool reclaimed)

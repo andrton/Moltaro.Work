@@ -1,6 +1,5 @@
 using Moltaro.Signals;
 using Moltaro.Work.Tests.Doubles;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Tests.Workers;
@@ -31,7 +30,7 @@ public sealed class HandlerTransactionTests
     // holding the run.
     private static readonly TimeSpan Deadline = TimeSpan.FromSeconds(30);
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task With_the_option_the_worker_begins_hands_the_transaction_to_the_handler_writes_in_it_commits_it_and_wakes_after_the_commit()
     {
         var store = new HandOutWorkStore();
@@ -80,7 +79,7 @@ public sealed class HandlerTransactionTests
     }
 
     // After the stop a retry and a give-up are written as a release, which commits the handler's writes as well.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData("completed", false)]
     [InlineData("retry", false)]
     [InlineData("give-up", false)]
@@ -114,7 +113,7 @@ public sealed class HandlerTransactionTests
         Assert.Contains("commit", with.Steps);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_write_that_the_fence_refused_disposes_the_transaction_uncommitted_and_wakes_nothing()
     {
         var store = new HandOutWorkStore { RefusesWrites = true };
@@ -135,7 +134,7 @@ public sealed class HandlerTransactionTests
     // A failure of the handler, of an enqueue in its transaction, of the begin or of the outcome's write in the
     // transaction: the transaction and its connection are disposed, and then the failure is written in a transaction of
     // the store's own, a retry before the attempt limit and a give-up at it, with the failure's exception.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData("throw", 3, "retry")]
     [InlineData("throw", 1, "give-up")]
     [InlineData("null", 3, "retry")]
@@ -160,7 +159,7 @@ public sealed class HandlerTransactionTests
     }
 
     // Once the stop began, a failure is written as a release.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData("throw")]
     [InlineData("null")]
     [InlineData("enqueue")]
@@ -171,7 +170,7 @@ public sealed class HandlerTransactionTests
     }
 
     // The double commits and then throws, as a commit whose result was lost.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_commit_that_fails_raises_Failed_without_an_item_and_neither_AttemptEnded_nor_a_wake()
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -205,7 +204,7 @@ public sealed class HandlerTransactionTests
         Assert.Equal(["begin", "handler", "complete in the transaction", "commit", "dispose", "dispose connection"], store.Steps);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_claim_beyond_the_attempt_limit_begins_no_transaction()
     {
         var queue = new WorkQueue(

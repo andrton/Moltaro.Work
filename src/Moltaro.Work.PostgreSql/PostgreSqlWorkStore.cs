@@ -277,9 +277,22 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
-    public Task<DbTransaction> BeginTransactionAsync(CancellationToken cancellationToken)
+    public async Task<DbTransaction> BeginTransactionAsync(CancellationToken cancellationToken)
     {
-        throw new NotSupportedException("The handler's transaction is not implemented yet.");
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var connection = (NpgsqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            // Npgsql sends its BEGIN, with the isolation, ahead of the transaction's first command.
+            return await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            await connection.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
     }
 
     /// <inheritdoc/>
@@ -1103,10 +1116,11 @@ public sealed class PostgreSqlWorkStore : IWorkStore
             ) - statement_timestamp()) * 1000000)::bigint AS until_report
         """;
 
-    // A fenced write of one statement, as EndingHold or CompleteCoalescingSql makes it, in a transaction of the store's
-    // own: true when the statement changed the row of the item held with the claim's fence, false when there is none and
-    // nothing was written. A given transaction is checked by the call, outside an async body, as EnqueueAsync checks
-    // its own; a write in it is not implemented yet.
+    // A fenced write of one statement, as EndingHold or CompleteCoalescingSql makes it, in the given transaction, which
+    // it leaves uncommitted, or in a transaction of the store's own: true when the statement changed the row of the item
+    // held with the claim's fence, false when there is none and nothing was written. A given transaction is checked by
+    // the call, outside an async body, as EnqueueAsync checks its own. The command takes the transaction itself, so that
+    // Npgsql refuses it, sending nothing, once the transaction has ended, instead of running it outside it.
     private Task<bool> WriteHeldAsync(
         DbTransaction? transaction,
         string sql,
@@ -1114,30 +1128,44 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         NpgsqlParameter[] parameters,
         CancellationToken cancellationToken)
     {
-        if (transaction is not null)
+        if (transaction is null)
         {
-            if (transaction is not NpgsqlTransaction || transaction.Connection is not NpgsqlConnection)
-            {
-                throw new ArgumentException(
-                    "The transaction's connection is not one of Npgsql: the PostgreSQL store writes only on PostgreSQL.",
-                    nameof(transaction));
-            }
-
-            throw new NotSupportedException("The handler's transaction is not implemented yet.");
+            return InOwnTransactionAsync(
+                (connection, own) => ExecuteHeldAsync(connection, own, sql, claim, parameters, cancellationToken),
+                commitWithoutToken: false,
+                cancellationToken);
         }
 
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
-            {
-                await using var write = new NpgsqlCommand(sql, connection, transaction);
-                write.Parameters.Add(new NpgsqlParameter<long>("id", claim.Item.Id));
-                write.Parameters.Add(new NpgsqlParameter<long>("fence", claim.Fence));
-                write.Parameters.AddRange(parameters);
+        if (transaction is not NpgsqlTransaction npgsqlTransaction || transaction.Connection is not NpgsqlConnection connection)
+        {
+            throw new ArgumentException(
+                "The transaction's connection is not one of Npgsql: the PostgreSQL store writes only on PostgreSQL.",
+                nameof(transaction));
+        }
 
-                return (bool)(await write.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
-            },
-            commitWithoutToken: false,
-            cancellationToken);
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<bool>(cancellationToken);
+        }
+
+        return ExecuteHeldAsync(connection, npgsqlTransaction, sql, claim, parameters, cancellationToken);
+    }
+
+    // The one command of a fenced write, on connection in transaction.
+    private static async Task<bool> ExecuteHeldAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        string sql,
+        WorkClaim claim,
+        NpgsqlParameter[] parameters,
+        CancellationToken cancellationToken)
+    {
+        await using var write = new NpgsqlCommand(sql, connection, transaction);
+        write.Parameters.Add(new NpgsqlParameter<long>("id", claim.Item.Id));
+        write.Parameters.Add(new NpgsqlParameter<long>("fence", claim.Fence));
+        write.Parameters.AddRange(parameters);
+
+        return (bool)(await write.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     }
 
     // Runs operation on a connection and in a transaction of the store's own, then commits that transaction, without the
