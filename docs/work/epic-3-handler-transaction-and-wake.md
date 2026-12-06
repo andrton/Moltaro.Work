@@ -776,19 +776,23 @@ merged, and so `v0.2.0` tagged. The owner approved the names on 6 December 2026 
       not change, so it locks what it locked before.
     - The command's last `SELECT`, which today counts the candidates, reads `COUNT(*)` and `COALESCE(MAX(at),
       UTC_TIMESTAMP(6))` once, from a derived table over `moltaro_work_step`; error 1137 allows the temporary table
-      once per statement. It `LEFT JOIN`s the forced waiting index on `queue`, `state` 1 and `due_at` after that now,
-      with the hold check of a scoped queue in the join's condition, and orders by `due_at` with `LIMIT 1`. The hold
-      check takes the look's `NO_SEMIJOIN()`, so that no antijoin plan joins the scope rows of the whole queue.
+      once per statement. Beside them, from that row, a scalar subquery reads the forced waiting index on `queue`,
+      `state` 1 and `due_at` after that now, with the hold check of a scoped queue in its condition, ordered by
+      `due_at` with `LIMIT 1`. The hold check takes the look's `NO_SEMIJOIN()`, so that no antijoin plan joins the
+      scope rows of the whole queue.
     - It reads the earliest pending report's `due_at` (one entry of `moltaro_work_report_due`) and compares it with
       that now. Without a report, `report_due` is false.
     - It reads after `HoldScopesSql` and the update, as consistent reads, which lock nothing at READ COMMITTED.
     - A derived table of one aggregated row is materialized while the statement is optimized and read as a constant
-      table, so the join is a range of the waiting index from the claim's now and the order is the index's. The
-      implementer confirms this with `EXPLAIN` on MySQL 8.4, and `StaleStatisticsTests` holds it (Acceptance).
-    - If `EXPLAIN` shows that the derived table is not read as a constant table, the implementer stops and reports to
-      the coordinator, who decides. A correlated scalar subquery is no way out: an outer reference is no constant for
-      MySQL's range optimizer, so the subquery would read `(queue, state)` in `due_at` order from the start and walk
-      the whole due backlog.
+      table, so the subquery's outer reference is a column of a constant table: MySQL inlines the claim's now, and the
+      read is a range of the waiting index from that now, in the index's order, which stops at its first entry that
+      passes. `EXPLAIN` on MySQL 8.4.13 showed it: the derived table `system`, a range from the literal now, and no
+      entry read past the first before 100,000 items due later. `StaleStatisticsTests` holds it (Acceptance).
+    - A `LEFT JOIN` of the waiting index to that row, ordered by `due_at` with `LIMIT 1`, which this plan first named,
+      is not used: MySQL plans it as the same range followed by a filesort, so each claim reads every waiting item due
+      after its now, 100,001 index entries before 100,000 such items, and in a scoped queue a seek of the scope rows
+      for each. Ordering by the index's whole prefix or an `ORDER_INDEX` hint keeps the sort, and a `LATERAL` join
+      walks the range as well.
     - A claim that locked no candidate has no row with a now, and takes the last statement's own now. That claim took
       fewer than its count, so a look follows and replaces both values.
     - The command keeps its statements.
@@ -930,8 +934,10 @@ merged, and so `v0.2.0` tagged. The owner approved the names on 6 December 2026 
        - while an open transaction locks the report, `true`, without waiting.
   - **MySQL, `StaleStatisticsTests`:**
     1. `A_claim_behind_a_burst_of_due_items_that_the_statistics_predate_reads_its_next_due_time_from_its_now`: a claim of
-       1 behind 100,000 due items and one item due later says that item's time. The case tells a range from the
-       claim's now apart from a walk of the burst, for example by the `ROWS_EXAMINED` of the command's last statement in
+       1 behind 100,000 due items and before 100,000 items due later says the time of the first of them. The later
+       items make the case fail with the `LEFT JOIN` that the design does not use, whose sort reads them all. The case
+       tells a range from the claim's now apart from a walk of either burst, for example by the `ROWS_EXAMINED` of the
+       command's last statement in
        `performance_schema.events_statements_history`. That needs the test's database user to have `SELECT` on
        `performance_schema`. The test finds the thread of the store's pooled connection, for example by the statement
        text. The history keeps 10 statements per thread, enough for the 8 of a scoped claim if nothing else runs on that
