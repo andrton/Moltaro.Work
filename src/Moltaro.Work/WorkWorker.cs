@@ -386,7 +386,7 @@ public sealed class WorkWorker
                 subscription.Dispose();
             }
 
-            await EndAttemptsAsync(lanes).ConfigureAwait(false);
+            await EndLanesAsync(lanes).ConfigureAwait(false);
 
             // A stopping worker claims nothing, so it hands on, once, what its last writes made claimable.
             if (_endedSincePass)
@@ -550,7 +550,7 @@ public sealed class WorkWorker
             {
                 bool freedByReport = lanes.ReportEnded;
 
-                if (!await EndRunAsync(lanes).ConfigureAwait(false))
+                if (!await FreeLaneAsync(lanes).ConfigureAwait(false))
                 {
                     _passNotBefore = Client.TimeProvider.GetUtcNow() + FailureDelay;
                 }
@@ -715,7 +715,7 @@ public sealed class WorkWorker
 
         foreach (WorkClaim claim in claimed.Claims)
         {
-            lanes.Start(claim, sentAt);
+            lanes.StartAttempt(claim, sentAt);
         }
 
         _moreClaimable = claimed.MoreClaimable;
@@ -805,7 +805,7 @@ public sealed class WorkWorker
     // The stop: the tokens of the handlers and of the reports are cancelled with it, and the worker waits for every attempt
     // and every report to end, renewing the leases of the attempts meanwhile, and reports each outcome, unless the raises
     // have ended. It takes no report. Its waits are not linked to the stop, which has come.
-    private async Task EndAttemptsAsync(WorkLanes lanes)
+    private async Task EndLanesAsync(WorkLanes lanes)
     {
         while (lanes.Free < Lanes)
         {
@@ -817,7 +817,7 @@ public sealed class WorkWorker
 
             if (ended.IsCompletedSuccessfully)
             {
-                await EndRunAsync(lanes).ConfigureAwait(false);
+                await FreeLaneAsync(lanes).ConfigureAwait(false);
             }
 
             if (heartbeat is { IsCompletedSuccessfully: true } && lanes.Free < Lanes)
@@ -829,7 +829,7 @@ public sealed class WorkWorker
 
     // Takes the attempt or the report that ended out of the lanes and reports how it ended. False when a statement
     // failed: the write of the attempt's outcome, or the completion of the report.
-    private async Task<bool> EndRunAsync(WorkLanes lanes)
+    private async Task<bool> FreeLaneAsync(WorkLanes lanes)
     {
         if (lanes.ReportEnded)
         {
@@ -875,7 +875,7 @@ public sealed class WorkWorker
     // failed.
     private async Task<bool> EndAttemptAsync(WorkLanes lanes)
     {
-        Task<WorkAttemptEndedEventArgs> ended = lanes.TakeEnded();
+        Task<WorkAttemptEndedEventArgs> ended = lanes.TakeEndedAttempt();
 
         if (ended.IsFaulted)
         {
