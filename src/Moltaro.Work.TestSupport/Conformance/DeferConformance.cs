@@ -16,9 +16,6 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // statement, RetriesConformance states with the other fenced writes.
 public abstract class DeferConformance
 {
-    // How far before the end of a long duration the database's clock is moved first, where the duration has not ended.
-    private static readonly TimeSpan BeforeTheEnd = TimeSpan.FromMinutes(1);
-
     // The delay of a defer that a case moves the database's clock by, as the retries of the suite use theirs.
     private static readonly TimeSpan Delay = TimeSpan.FromSeconds(10);
 
@@ -42,9 +39,13 @@ public abstract class DeferConformance
         WorkClaim claim = await ClaimOneAsync(store, queue, cancellationToken);
 
         Assert.True(await store.ReleaseAsync(claim, LongDelay, cancellationToken));
-        Assert.False(await ClaimsAnyAsync(store, queue, cancellationToken));
+        Assert.False(await ConformanceDatabase.ClaimsAnyAsync(store, queue, cancellationToken));
 
-        await AssertEndsAtItsWholeDurationAsync(queue, LongDelay, () => ClaimsAnyAsync(store, queue, cancellationToken), cancellationToken);
+        await _database.AssertEndsAtItsWholeDurationAsync(
+            queue,
+            LongDelay,
+            () => ConformanceDatabase.ClaimsAnyAsync(store, queue, cancellationToken),
+            cancellationToken);
     }
 
     // The longest delay of a defer, the longest of an enqueue, is counted on the database's clock to its end.
@@ -60,7 +61,11 @@ public abstract class DeferConformance
 
         Assert.True(await store.ReleaseAsync(claim, delay, cancellationToken));
 
-        await AssertEndsAtItsWholeDurationAsync(queue, delay, () => ClaimsAnyAsync(store, queue, cancellationToken), cancellationToken);
+        await _database.AssertEndsAtItsWholeDurationAsync(
+            queue,
+            delay,
+            () => ConformanceDatabase.ClaimsAnyAsync(store, queue, cancellationToken),
+            cancellationToken);
     }
 
     // The defer gives its attempt back: the claim after it has the number of the attempt that deferred, the first
@@ -171,7 +176,11 @@ public abstract class DeferConformance
             cancellationToken);
 
         Assert.Equal(WorkEnqueueStatusEnum.Coalesced, later.Status);
-        await AssertEndsAtItsWholeDurationAsync(queue, LongDelay, () => ClaimsAnyAsync(store, queue, cancellationToken), cancellationToken);
+        await _database.AssertEndsAtItsWholeDurationAsync(
+            queue,
+            LongDelay,
+            () => ConformanceDatabase.ClaimsAnyAsync(store, queue, cancellationToken),
+            cancellationToken);
     }
 
     // After a failed attempt the deferred item waits with that attempt counted, as an item that waits for its retry, so
@@ -192,8 +201,12 @@ public abstract class DeferConformance
         WorkEnqueueResult enqueued = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
 
         Assert.Equal(WorkEnqueueStatusEnum.Coalesced, enqueued.Status);
-        Assert.False(await ClaimsAnyAsync(store, queue, cancellationToken));
-        await AssertEndsAtItsWholeDurationAsync(queue, LongDelay, () => ClaimsAnyAsync(store, queue, cancellationToken), cancellationToken);
+        Assert.False(await ConformanceDatabase.ClaimsAnyAsync(store, queue, cancellationToken));
+        await _database.AssertEndsAtItsWholeDurationAsync(
+            queue,
+            LongDelay,
+            () => ConformanceDatabase.ClaimsAnyAsync(store, queue, cancellationToken),
+            cancellationToken);
     }
 
     // An enqueue while the item is held marks it to run again. The defer keeps the mark: once the deferred run
@@ -211,7 +224,7 @@ public abstract class DeferConformance
         Assert.Equal(WorkEnqueueStatusEnum.Coalesced, marked.Status);
 
         Assert.True(await store.ReleaseAsync(first, Delay, cancellationToken));
-        Assert.False(await ClaimsAnyAsync(store, queue, cancellationToken));
+        Assert.False(await ConformanceDatabase.ClaimsAnyAsync(store, queue, cancellationToken));
 
         await _database.MoveClockAsync(queue, Delay, cancellationToken);
         WorkClaim deferredRun = await ClaimOneAsync(store, queue, cancellationToken);
@@ -438,7 +451,7 @@ public abstract class DeferConformance
         WorkAttemptEndedEventArgs ended = await worker.NextAttemptEndedAsync(cancellationToken);
 
         Assert.Equal(WorkAttemptOutcomeEnum.Deferred, ended.Outcome);
-        Assert.False(await ClaimsAnyAsync(store, queue, cancellationToken));
+        Assert.False(await ConformanceDatabase.ClaimsAnyAsync(store, queue, cancellationToken));
 
         await _database.MoveClockAsync(queue, LongDelay, cancellationToken);
         WorkClaim next = await ClaimOneAsync(store, queue, cancellationToken);
@@ -526,26 +539,6 @@ public abstract class DeferConformance
     private static async Task<WorkClaim> ClaimOneAsync(IWorkStore store, WorkQueue queue, CancellationToken cancellationToken)
     {
         return Assert.Single((await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
-    }
-
-    private static async Task<bool> ClaimsAnyAsync(IWorkStore store, WorkQueue queue, CancellationToken cancellationToken)
-    {
-        return (await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims.Count > 0;
-    }
-
-    // Moves the database's clock of the queue to a minute before the end of duration, where ended is false, and then to
-    // the end, where it is true.
-    private async Task AssertEndsAtItsWholeDurationAsync(
-        WorkQueue queue,
-        TimeSpan duration,
-        Func<Task<bool>> ended,
-        CancellationToken cancellationToken)
-    {
-        await _database.MoveClockAsync(queue, duration - BeforeTheEnd, cancellationToken);
-        Assert.False(await ended());
-
-        await _database.MoveClockAsync(queue, BeforeTheEnd, cancellationToken);
-        Assert.True(await ended());
     }
 
     // The reason of an item, as an application reads its tables with its own SQL, the same SQL in every provider.

@@ -17,9 +17,6 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // after an attempt's timeout is recorded as the timeout, and a handler that outlives its lease loses the item.
 public abstract class RetriesConformance
 {
-    // How far before the end of a long duration the database's clock is moved first, where the duration has not ended.
-    private static readonly TimeSpan BeforeTheEnd = TimeSpan.FromMinutes(1);
-
     private readonly ConformanceDatabase _database;
 
     protected RetriesConformance(ConformanceDatabase database)
@@ -695,7 +692,7 @@ public abstract class RetriesConformance
     [InlineData("give-up")]
     [InlineData("release")]
     [InlineData("defer")]
-    public async Task A_retry_a_give_up_or_a_release_with_a_reclaimed_fence_is_refused_and_writes_nothing(string write)
+    public async Task A_retry_a_give_up_a_release_or_a_defer_with_a_reclaimed_fence_is_refused_and_writes_nothing(string write)
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
@@ -849,7 +846,11 @@ public abstract class RetriesConformance
             await transaction.CommitAsync(cancellationToken);
         }
 
-        await AssertEndsAtItsWholeDurationAsync(queue, delay, () => ClaimsAnyAsync(store, queue, cancellationToken), cancellationToken);
+        await _database.AssertEndsAtItsWholeDurationAsync(
+            queue,
+            delay,
+            () => ConformanceDatabase.ClaimsAnyAsync(store, queue, cancellationToken),
+            cancellationToken);
     }
 
     [Fact]
@@ -864,7 +865,11 @@ public abstract class RetriesConformance
 
         Assert.True(await store.RetryAsync(claim, delay, "The invoice is locked.", cancellationToken));
 
-        await AssertEndsAtItsWholeDurationAsync(queue, delay, () => ClaimsAnyAsync(store, queue, cancellationToken), cancellationToken);
+        await _database.AssertEndsAtItsWholeDurationAsync(
+            queue,
+            delay,
+            () => ConformanceDatabase.ClaimsAnyAsync(store, queue, cancellationToken),
+            cancellationToken);
     }
 
     // The lease ends: the item is claimed again, as its next attempt.
@@ -878,7 +883,11 @@ public abstract class RetriesConformance
         await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
         Assert.Single((await store.ClaimAsync(queue, 1, lease, cancellationToken)).Claims);
 
-        await AssertEndsAtItsWholeDurationAsync(queue, lease, () => ClaimsAnyAsync(store, queue, cancellationToken), cancellationToken);
+        await _database.AssertEndsAtItsWholeDurationAsync(
+            queue,
+            lease,
+            () => ConformanceDatabase.ClaimsAnyAsync(store, queue, cancellationToken),
+            cancellationToken);
     }
 
     // The dead item expires: the next expiry is due.
@@ -894,9 +903,9 @@ public abstract class RetriesConformance
         Assert.True(await store.GiveUpAsync(claim, "The invoice is gone.", cancellationToken));
 
         TimeSpan? untilExpired = (await store.GetNextDueAsync(queue, cancellationToken)).UntilExpired;
-        Assert.InRange(untilExpired!.Value, retention - BeforeTheEnd, retention);
+        Assert.InRange(untilExpired!.Value, retention - ConformanceDatabase.BeforeTheEnd, retention);
 
-        await AssertEndsAtItsWholeDurationAsync(
+        await _database.AssertEndsAtItsWholeDurationAsync(
             queue,
             retention,
             async () => (await store.GetNextDueAsync(queue, cancellationToken)).UntilExpired == TimeSpan.Zero,
@@ -907,7 +916,7 @@ public abstract class RetriesConformance
     // items, as workers and an application do: each write is one statement, as the rule "Statements" of docs/storage.md
     // fixes it. A defer is a release with a delay.
     [Fact]
-    public async Task A_retry_a_release_a_give_up_and_a_requeue_each_cost_one_statement_per_item()
+    public async Task A_retry_a_release_a_defer_a_give_up_and_a_requeue_each_cost_one_statement_per_item()
     {
         const int batch = 10;
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -1021,26 +1030,6 @@ public abstract class RetriesConformance
             Assert.Equal(WorkEnqueueStatusEnum.Added, next.Status);
             Assert.NotEqual(claim.Item.Id, next.ItemId);
         }
-    }
-
-    // Moves the database's clock of the queue to a minute before the end of duration, where ended is false, and then to
-    // the end, where it is true.
-    private async Task AssertEndsAtItsWholeDurationAsync(
-        WorkQueue queue,
-        TimeSpan duration,
-        Func<Task<bool>> ended,
-        CancellationToken cancellationToken)
-    {
-        await _database.MoveClockAsync(queue, duration - BeforeTheEnd, cancellationToken);
-        Assert.False(await ended());
-
-        await _database.MoveClockAsync(queue, BeforeTheEnd, cancellationToken);
-        Assert.True(await ended());
-    }
-
-    private static async Task<bool> ClaimsAnyAsync(IWorkStore store, WorkQueue queue, CancellationToken cancellationToken)
-    {
-        return (await store.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims.Count > 0;
     }
 
     // A collector of the queue's measurements of moltaro.work.retries whose work takes "collecting" of the clock: it

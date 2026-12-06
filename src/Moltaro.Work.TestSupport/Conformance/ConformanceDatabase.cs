@@ -18,6 +18,9 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     // a lock.
     public static readonly TimeSpan Deadline = TimeSpan.FromSeconds(30);
 
+    // How far before the end of a long duration the database's clock is moved first, where the duration has not ended.
+    public static readonly TimeSpan BeforeTheEnd = TimeSpan.FromMinutes(1);
+
     // A new store of the provider over the database, as another process would create it.
     public abstract IWorkStore CreateStore();
 
@@ -86,6 +89,21 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     // retention: every time of the queue's items, and the due time of each of its pending reports, is shifted back by
     // "by".
     public abstract Task MoveClockAsync(WorkQueue queue, TimeSpan by, CancellationToken cancellationToken);
+
+    // Moves the database's clock of the queue to a minute before the end of duration, where ended is false, and then to
+    // the end, where it is true.
+    public async Task AssertEndsAtItsWholeDurationAsync(
+        WorkQueue queue,
+        TimeSpan duration,
+        Func<Task<bool>> ended,
+        CancellationToken cancellationToken)
+    {
+        await MoveClockAsync(queue, duration - BeforeTheEnd, cancellationToken);
+        Assert.False(await ended());
+
+        await MoveClockAsync(queue, BeforeTheEnd, cancellationToken);
+        Assert.True(await ended());
+    }
 
     // A queue of a name of its own, so that a test sees only its own items.
     public static WorkQueue CreateQueue(WorkShapeEnum shape, WorkQueueOptions? options = null)
@@ -202,6 +220,12 @@ public abstract class ConformanceDatabase : IAsyncDisposable
         await work.WakeAsync(cancellationToken);
 
         return enqueued;
+    }
+
+    // Whether a claim of one item takes one.
+    public static async Task<bool> ClaimsAnyAsync(IWorkStore store, WorkQueue queue, CancellationToken cancellationToken)
+    {
+        return (await store.ClaimAsync(queue, 1, Lease, cancellationToken)).Claims.Count > 0;
     }
 
     // Claims a batch, which takes the count it asks for.
