@@ -445,7 +445,7 @@ before `v0.2.0` is tagged, and is merged only after it.
   - Worker tests over doubles, in `Moltaro.Work.Tests`. `HandOutWorkStore` records the transaction of each fenced write
     and begins a `FakeDbTransaction`, which records its commit and dispose and can commit and then throw:
     1. With the option: the begin, the handler with `item.Transaction` over that transaction, the write with it, the
-       commit, the wake of the queues enqueued into, the dispose, in that order; `AttemptEnded` carries an item without a
+       commit, the dispose, the wake of the queues enqueued into, in that order, as step 3 says; `AttemptEnded` carries an item without a
        transaction. Without it: no begin, and `item.Transaction` is `null`.
     2. Each result makes the same write with the same arguments with the option on and off, but for its transaction.
     3. A refused write: disposed uncommitted, `Refused`, no wake.
