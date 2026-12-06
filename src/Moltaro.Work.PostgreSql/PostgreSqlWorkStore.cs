@@ -281,7 +281,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     {
         return claim.Item.Queue.Shape switch
         {
-            WorkShapeEnum.Coalescing => CompleteCoalescingAsync(claim, cancellationToken),
+            WorkShapeEnum.Coalescing => WriteHeldAsync(CompleteCoalescingSql, claim, [], cancellationToken),
             WorkShapeEnum.Log => WriteHeldAsync(DeleteLogSql, claim, [], cancellationToken),
             _ => WriteHeldAsync(FinishRunSql, claim, [], cancellationToken),
         };
@@ -1092,25 +1092,9 @@ public sealed class PostgreSqlWorkStore : IWorkStore
             ) - statement_timestamp()) * 1000000)::bigint AS until_report
         """;
 
-    // Completes a coalescing item, in a transaction of the store's own, as CompleteCoalescingSql says.
-    private Task<bool> CompleteCoalescingAsync(WorkClaim claim, CancellationToken cancellationToken)
-    {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
-            {
-                await using var complete = new NpgsqlCommand(CompleteCoalescingSql, connection, transaction);
-                complete.Parameters.Add(new NpgsqlParameter<long>("id", claim.Item.Id));
-                complete.Parameters.Add(new NpgsqlParameter<long>("fence", claim.Fence));
-
-                return (bool)(await complete.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
-            },
-            commitWithoutToken: false,
-            cancellationToken);
-    }
-
-    // A fenced write of one statement, as EndingHold makes it, in a transaction of the store's own: true when the
-    // statement changed the row of the item held with the claim's fence, false when there is none and nothing was
-    // written.
+    // A fenced write of one statement, as EndingHold or CompleteCoalescingSql makes it, in a transaction of the store's
+    // own: true when the statement changed the row of the item held with the claim's fence, false when there is none and
+    // nothing was written.
     private Task<bool> WriteHeldAsync(
         string sql,
         WorkClaim claim,
