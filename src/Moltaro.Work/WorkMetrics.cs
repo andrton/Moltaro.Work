@@ -65,6 +65,15 @@ namespace Moltaro.Work;
 /// rises while a long item holds its scope, which is the scope's serialization, not a backlog.
 /// </description>
 /// </item>
+/// <item>
+/// <term><c>moltaro.work.dead_items</c>, a <c>Gauge&lt;long&gt;</c> in <c>{item}</c></term>
+/// <description>
+/// The number of the queue's dead items, at each look of the worker: each one the queue keeps, however long ago it
+/// died, until a requeue, or an enqueue that revives a coalescing one, makes it wait again, or retention deletes it
+/// after the queue's <see cref="WorkQueue.DeadRetention"/>. <c>moltaro.work.dead</c> counts the items as they die; this
+/// gauge shows those still kept, also one that died before the worker started.
+/// </description>
+/// </item>
 /// </list>
 /// <para>
 /// A look is the worker's question to the database of when the queue next has an item to claim, a report to take or
@@ -125,6 +134,11 @@ public static class WorkMetrics
         "moltaro.work.oldest_due_age",
         "s",
         "The time since the due time of the queue's earliest due waiting item, 0 when none is due, at a worker's look.");
+
+    internal static readonly Gauge<long> DeadItems = Meter.CreateGauge<long>(
+        "moltaro.work.dead_items",
+        "{item}",
+        "The number of the queue's dead items, at a worker's look.");
 
     // The tag of every measurement of a worker of the queue.
     internal static KeyValuePair<string, object?> Tag(WorkQueue queue)

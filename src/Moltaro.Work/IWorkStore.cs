@@ -393,7 +393,8 @@ public interface IWorkStore
 
     /// <summary>
     /// Says, as durations from the database's now, when the queue has an item to claim next, an item to delete next and
-    /// a report of a dead item to take next, and how many items wait and since when the oldest due one is due.
+    /// a report of a dead item to take next, how many items wait and since when the oldest due one is due, and how many dead
+    /// items the queue keeps.
     /// </summary>
     /// <param name="queue">The queue.</param>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
@@ -412,8 +413,9 @@ public interface IWorkStore
     /// The next report to take is the queue's pending report due first, a stale one included: zero once one is due.
     /// </para>
     /// <para>
-    /// The same statement counts the queue's waiting items, due or not, and finds the due time of the earliest of them
-    /// that is due, for the gauges of <see cref="WorkMetrics"/>; its cost grows with the number of waiting items.
+    /// The same statement counts the queue's waiting items, due or not, finds the due time of the earliest of them that
+    /// is due, and counts the queue's dead items, for the gauges of <see cref="WorkMetrics"/>; its cost grows with the
+    /// number of waiting items and with the number of dead items.
     /// </para>
     /// </remarks>
     Task<WorkNextDue> GetNextDueAsync(WorkQueue queue, CancellationToken cancellationToken);

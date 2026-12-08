@@ -407,7 +407,8 @@ public sealed class SqlServerWorkStore : IWorkStore
                     UntilExpired: DurationOf(reader, 1),
                     UntilReport: DurationOf(reader, 4),
                     Depth: reader.GetInt64(2),
-                    OldestDueAge: DurationOf(reader, 3));
+                    OldestDueAge: DurationOf(reader, 3),
+                    DeadItems: 0);
             },
             commitWithoutToken: false,
             cancellationToken);

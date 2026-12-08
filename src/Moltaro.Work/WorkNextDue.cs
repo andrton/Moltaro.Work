@@ -28,16 +28,22 @@ namespace Moltaro.Work;
 /// waited, by the database's clock; <see langword="null"/> when no waiting item is due. It counts every waiting item,
 /// one whose scope is held included, and no held item whose lease has ended.
 /// </param>
+/// <param name="DeadItems">
+/// The number of the queue's dead items: each one the queue keeps, however long ago it died, until a requeue, or an
+/// enqueue that revives a coalescing one, makes it wait again, or retention deletes it after its
+/// <see cref="WorkQueue.DeadRetention"/>. Waiting, held and finished items do not count.
+/// </param>
 /// <remarks>
 /// The times are durations, not instants, so that no two clocks are compared: the worker adds the shortest of
 /// <paramref name="UntilClaimable"/>, <paramref name="UntilReport"/> and <paramref name="UntilExpired"/>, bounded by its
 /// idle bound, to the now of its client's clock to find the deadline of its wait; <paramref name="UntilReport"/> only
-/// while it has a free lane. <paramref name="Depth"/> and <paramref name="OldestDueAge"/> are
-/// what the gauges of <see cref="WorkMetrics"/> report.
+/// while it has a free lane. <paramref name="Depth"/>, <paramref name="OldestDueAge"/> and
+/// <paramref name="DeadItems"/> are what the gauges of <see cref="WorkMetrics"/> report.
 /// </remarks>
 public readonly record struct WorkNextDue(
     TimeSpan? UntilClaimable,
     TimeSpan? UntilExpired,
     TimeSpan? UntilReport,
     long Depth,
-    TimeSpan? OldestDueAge);
+    TimeSpan? OldestDueAge,
+    long DeadItems);

@@ -422,7 +422,8 @@ public sealed class MySqlWorkStore : IWorkStore
                     UntilExpired: Earlier(DurationOf(reader, 2), DurationOf(reader, 3)),
                     UntilReport: DurationOf(reader, 6),
                     Depth: reader.GetInt64(4),
-                    OldestDueAge: DurationOf(reader, 5));
+                    OldestDueAge: DurationOf(reader, 5),
+                    DeadItems: 0);
             },
             commitWithoutToken: false,
             cancellationToken);

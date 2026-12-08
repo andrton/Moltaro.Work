@@ -406,7 +406,8 @@ public sealed class HandOutWorkStore : IWorkStore
     }
 
     // Claimable at once while claims are left to hand out, each a waiting item due now; otherwise nothing is claimable.
-    // The next report is the one due first, zero once it is due.
+    // The next report is the one due first, zero once it is due. No dead item is counted: no test of this store reads
+    // the gauge.
     public Task<WorkNextDue> GetNextDueAsync(WorkQueue queue, CancellationToken cancellationToken)
     {
         DateTimeOffset now = Clock.GetUtcNow();
@@ -427,7 +428,8 @@ public sealed class HandOutWorkStore : IWorkStore
                 UntilExpired: null,
                 untilReport,
                 Depth: _claims.Count,
-                OldestDueAge: untilClaimable));
+                OldestDueAge: untilClaimable,
+                DeadItems: 0));
         }
     }
 
