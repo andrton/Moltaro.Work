@@ -1,11 +1,13 @@
 using Moltaro.Work.Policy;
+using Moltaro.Work.TestSupport;
 
 namespace Moltaro.Work.Tests.Policy;
 
 // What becomes of an attempt (rules 6 and 7 of concept section 3, the remarks of WorkWorker.RunAsync, of IWorkHandler
 // and of WorkHandlerResult.Defer): a claim beyond the attempt limit is given up before its handler; after the handler a
-// completion completes and a defer defers, also during a stop and at the limit, anything else is released once the stop
-// began, a give-up gives up, and a retry or a failure retries until the limit, where it gives up; the outcome is written
+// completion completes and a defer defers, also during a stop and at the limit, anything else is released while the
+// worker is releasing, at the stop or, in a batch, after a refusal of another claim before the timeout, a give-up gives
+// up, and a retry or a failure retries until the limit, where it gives up; the outcome is written
 // in the handler's transaction only with the queue's option, after a result and while no enqueue in it failed; a retry
 // waits the first delay doubled after each further attempt, up to the longest delay.
 public sealed class AttemptPolicyTests
@@ -92,6 +94,43 @@ public sealed class AttemptPolicyTests
         AttemptEndEnum end = givenUp ? AttemptEndEnum.GiveUp : AttemptEndEnum.Retry;
 
         Assert.Equal(AttemptWriteEnum.Release, AttemptPolicy.GetWrite(end, attempt, 10, releasing: true));
+    }
+
+    // The stop, not the item, ended the attempt, also after the timeout, after a refusal of a claim of the batch and for
+    // a claim whose own lease ended: every claim is releasing.
+    [Theory(Skip = SkipReason.NotImplemented)]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public void At_the_stop_every_claim_is_releasing(bool refusedBeforeTimeout, bool leaseEnded)
+    {
+        Assert.True(AttemptPolicy.IsReleasing(stopping: true, refusedBeforeTimeout, leaseEnded));
+    }
+
+    // Another worker took a claim of the batch, so the batch is given up as at a stop: a claim whose lease holds was
+    // ended by its batch-mate's refusal, not by its item.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public void After_a_refusal_before_the_timeout_a_claim_whose_lease_holds_is_releasing()
+    {
+        Assert.True(AttemptPolicy.IsReleasing(stopping: false, refusedBeforeTimeout: true, leaseEnded: false));
+    }
+
+    // The refused claim itself, and any other whose own lease ended, may be held by another worker already: its result
+    // counts, as for a single attempt whose claim was refused.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public void After_a_refusal_before_the_timeout_a_claim_whose_own_lease_ended_is_not_releasing()
+    {
+        Assert.False(AttemptPolicy.IsReleasing(stopping: false, refusedBeforeTimeout: true, leaseEnded: true));
+    }
+
+    // Without a stop or a refusal before the timeout, an ended lease or the timeout itself leaves every result counted.
+    [Theory(Skip = SkipReason.NotImplemented)]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Without_a_stop_or_a_refusal_before_the_timeout_no_claim_is_releasing(bool leaseEnded)
+    {
+        Assert.False(AttemptPolicy.IsReleasing(stopping: false, refusedBeforeTimeout: false, leaseEnded));
     }
 
     // A failure, a null result included, has no result, and a failed enqueue would commit the handler's writes without

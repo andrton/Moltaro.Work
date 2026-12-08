@@ -4,7 +4,7 @@ using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Hosting.Tests.Arguments;
 
-// The argument checks of AddWork and AddWorkWorker.
+// The argument checks of AddWork, AddWorkWorker and AddWorkBatchWorker.
 public sealed class ArgumentTests
 {
     private static readonly WorkQueue Balances = new("balances", WorkShapeEnum.Coalescing);
@@ -37,5 +37,21 @@ public sealed class ArgumentTests
         Assert.Throws<ArgumentNullException>(
             "queue",
             () => new ServiceCollection().AddWorkWorker<CompletingHandler>(null!));
+    }
+
+    [Fact]
+    public void AddWorkBatchWorker_refuses_null_services()
+    {
+        Assert.Throws<ArgumentNullException>(
+            "services",
+            () => WorkServiceCollectionExtensions.AddWorkBatchWorker<CompletingBatchHandler>(null!, Balances));
+    }
+
+    [Fact]
+    public void AddWorkBatchWorker_refuses_a_null_queue()
+    {
+        Assert.Throws<ArgumentNullException>(
+            "queue",
+            () => new ServiceCollection().AddWorkBatchWorker<CompletingBatchHandler>(null!));
     }
 }

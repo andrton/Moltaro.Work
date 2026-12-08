@@ -4,11 +4,11 @@ using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.TestSupport.Conformance;
 
-// A worker of one queue that runs for one case of the suite, as an application runs one: over a store of the
-// database and a signal host of its own on the system clock, or over a client of the case, whose signal host and
-// FakeClock the case shares with other workers and moves itself. It keeps every attempt that AttemptEnded reports and
-// every failure that Failed reports, in order, so that the case waits for the next one; stopping it stops the worker as
-// an application does and waits for its run to end.
+// A worker of one queue that runs for one case of the suite, as an application runs one, over a handler of one item or
+// a batch handler: over a store of the database and a signal host of its own on the system clock, or over a client of
+// the case, whose signal host and FakeClock the case shares with other workers and moves itself. It keeps every attempt
+// that AttemptEnded reports and every failure that Failed reports, in order, so that the case waits for the next one;
+// stopping it stops the worker as an application does and waits for its run to end.
 public sealed class ConformanceWorker : IAsyncDisposable
 {
     // The signal host the worker made for itself, which it disposes; null over a client of the case.
@@ -23,16 +23,10 @@ public sealed class ConformanceWorker : IAsyncDisposable
 
     private readonly Task _run;
 
-    private ConformanceWorker(
-        WorkClient client,
-        WorkQueue queue,
-        IWorkHandler handler,
-        WorkWorkerOptions? options,
-        SignalHost? signals)
+    private ConformanceWorker(WorkWorker worker, SignalHost? signals)
     {
         _signals = signals;
 
-        var worker = new WorkWorker(client, queue, handler, options);
         worker.AttemptEnded += (_, ended) => _attempts.Writer.TryWrite(ended);
         worker.Failed += (_, failed) => _failures.Writer.TryWrite(failed);
 
@@ -48,7 +42,7 @@ public sealed class ConformanceWorker : IAsyncDisposable
     {
         SignalHost signals = LoopbackSignalHost.Create();
 
-        return new ConformanceWorker(new WorkClient(store, signals), queue, handler, options, signals);
+        return new ConformanceWorker(new WorkWorker(new WorkClient(store, signals), queue, handler, options), signals);
     }
 
     // Creates the worker over the client of the case, and starts its run. The case disposes the client's signal host.
@@ -58,7 +52,17 @@ public sealed class ConformanceWorker : IAsyncDisposable
         IWorkHandler handler,
         WorkWorkerOptions? options = null)
     {
-        return new ConformanceWorker(client, queue, handler, options, signals: null);
+        return new ConformanceWorker(new WorkWorker(client, queue, handler, options), signals: null);
+    }
+
+    // As above, over a batch handler.
+    public static ConformanceWorker Start(
+        WorkClient client,
+        WorkQueue queue,
+        IWorkBatchHandler handler,
+        WorkWorkerOptions? options = null)
+    {
+        return new ConformanceWorker(new WorkWorker(client, queue, handler, options), signals: null);
     }
 
     // The next attempt that ended, in the order the worker reported them.
