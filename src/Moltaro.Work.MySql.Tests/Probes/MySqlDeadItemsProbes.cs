@@ -12,14 +12,4 @@ public sealed class MySqlDeadItemsProbes : DeadItemsProbes, IClassFixture<MySqlD
         : base(database)
     {
     }
-
-    protected override string DeadBurstSql =>
-        """
-        SET SESSION cte_max_recursion_depth = 1000000;
-        INSERT INTO moltaro_work_item (queue, state, payload, due_at, enqueued_at, attempts, claimed_at, finished_at, reason)
-        WITH RECURSIVE numbers (g) AS (SELECT 1 UNION ALL SELECT g + 1 FROM numbers WHERE g < @count)
-        SELECT @queue, 4, '{}', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), 1, UTC_TIMESTAMP(6),
-            UTC_TIMESTAMP(6) - INTERVAL g * 1000 MICROSECOND, 'The file is gone.'
-        FROM numbers
-        """;
 }

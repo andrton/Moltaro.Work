@@ -740,7 +740,7 @@ of the package `OpenTelemetry.Extensions.Hosting` does the same.
 | `moltaro.work.idle_claims` | Counter, `{item}` | `moltaro_work_idle_claims_total` | The items a worker found only at its idle bound |
 | `moltaro.work.depth` | Gauge, `{item}` | `moltaro_work_depth` | The queue's waiting items, due or not |
 | `moltaro.work.oldest_due_age` | Gauge, `s` | `moltaro_work_oldest_due_age_seconds` | How long the oldest due item has waited, 0 when none is due |
-| `moltaro.work.dead_items` | Gauge, `{item}` | `moltaro_work_dead_items` | The dead items that the queue keeps, however long ago they died |
+| `moltaro.work.dead_items` | Gauge, `{item}` | `moltaro_work_dead_items` | The dead items that the queue keeps, however long ago they died: exact up to 10,000; 10,001 means more than 10,000 |
 
 What to know when reading them:
 
@@ -753,7 +753,9 @@ What to know when reading them:
   to `HandleDeadAsync` included. It falls only when a requeue, or an enqueue that revives a
   coalescing one, makes an item wait again, or when retention deletes it after the queue's
   `DeadRetention`, 30 days by default. A coalescing item that its give-up revived counts in
-  `dead` only, because it is waiting again.
+  `dead` only, because it is waiting again. `dead_items` is exact up to 10,000; 10,001 means more
+  than 10,000, because a look counts no further, so that the dead items that a broken handler
+  piles up within the retention cost each look no more than 10,001 do.
 - The gauges come with the question a worker already asks the database, of when its queue
   next has an item to claim, a report to take or an item to delete, so they cost no statement
   more.
@@ -828,8 +830,10 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   at most 200, and a key or a scope does not end with a space, because SQL Server ignores
   trailing spaces when it compares. [The schema](storage.md#the-schema-version-2).
 - **The question for the next due time grows with the queue:** it counts the queue's waiting
-  items and its dead items, so its cost grows with them.
-  [The provider contract](storage.md#the-provider-contract).
+  items, and its dead items up to 10,001, so its cost grows with them: at a queue that keeps
+  20,000 dead items it took 4.2 ms on PostgreSQL, 6.7 ms on SQL Server and 4.5 ms on MySQL,
+  against 1.6, 3.5 and 3.1 ms at an empty queue, on the machine of
+  [Performance](../README.md#performance). [The provider contract](storage.md#the-provider-contract).
 - **A scoped claim reads past a crowded scope:** where many items of one scope fall due before
   those of other scopes, a claim reads each of them, and its next due time reads each later item
   of a held scope that falls due before the first item of a free scope.

@@ -302,13 +302,15 @@ Times depend on the machine. The program in `src/Moltaro.Work.Measurements` meas
 | From a commit and its wake to the handler's start, largest | 14.5 ms | 9.7 ms | 13.6 ms |
 | From the lease end of a dead holder to the handler's start | 8.01 s | 8.02 s | 8.03 s |
 | A worker's question for its next due time, 100,000 items waiting | 25.1 ms | 12.6 ms | 20.8 ms |
+| A worker's question for its next due time, 20,000 dead items kept | 4.2 ms | 6.7 ms | 4.5 ms |
+| The same question, of an empty queue, in turn with it | 1.6 ms | 3.5 ms | 3.1 ms |
 | Enqueues per second, without a scope | 13,527 | 2,107 | 7,245 |
 | Enqueues per second, in 1,000 scopes | 10,540 | 2,056 | 7,262 |
 | One claim of 20 from a scoped backlog of 100,000 | 5.3 ms | 10.6 ms | 11.6 ms |
 | Items per second that one worker drains, without a scope | 219 | 116 | 83 |
 | Items per second that one worker drains, in 1,000 scopes | 232 | 102 | 80 |
 
-Measured on 6 December 2026 on an Intel Core i9-13900H with 20 logical processors, Windows
+Measured on 6 December 2026, and the question over dead items on 8 December, on an Intel Core i9-13900H with 20 logical processors, Windows
 10.0.26300 and .NET 10.0.15, with PostgreSQL 15.20, SQL Server 2019 CU32-GDR (15.0.4510.2) and
 MySQL 8.4.13 in Docker on the same machine, through Npgsql 10.0.0, Microsoft.Data.SqlClient
 6.1.1 and MySqlConnector 2.6.1.
@@ -321,8 +323,12 @@ MySQL 8.4.13 in Docker on the same machine, through Npgsql 10.0.0, Microsoft.Dat
   from the end of its lease to the start of the handler in an idle worker, at most its idle
   bound of 10 seconds.
 - **The question for the next due time:** the statement an idle worker sends once per idle
-  bound, over 100,000 waiting items; the mean of 10. Its cost grows with the waiting items and
-  the dead items.
+  bound, over 100,000 waiting items; the mean of 10. Its cost grows with the waiting items, and
+  with the dead items up to 10,001.
+- **The question over dead items:** the same statement at a queue that keeps 20,000 dead items
+  and nothing waiting, given up through the store, in turn with as many at an empty queue; the
+  median of 100 each. It counts the dead items up to 10,001, which means more than 10,000, so
+  more of them cost no more.
 - **Enqueues per second:** 20 transactions at once, each enqueuing 5,000 new keys, without a
   scope and in 1,000 scopes. On SQL Server concurrent enqueues wait for each other in tempdb,
   as [storage](docs/storage.md#sql-server) says.

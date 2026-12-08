@@ -31,7 +31,8 @@ namespace Moltaro.Work;
 /// <param name="DeadItems">
 /// The number of the queue's dead items: each one the queue keeps, however long ago it died, until a requeue, or an
 /// enqueue that revives a coalescing one, makes it wait again, or retention deletes it after its
-/// <see cref="WorkQueue.DeadRetention"/>. Waiting, held and finished items do not count.
+/// <see cref="WorkQueue.DeadRetention"/>. Waiting, held and finished items do not count. It is exact up to 10,000;
+/// 10,001, <see cref="MaxDeadItems"/>, means more than 10,000.
 /// </param>
 /// <remarks>
 /// The times are durations, not instants, so that no two clocks are compared: the worker adds the shortest of
@@ -46,4 +47,12 @@ public readonly record struct WorkNextDue(
     TimeSpan? UntilReport,
     long Depth,
     TimeSpan? OldestDueAge,
-    long DeadItems);
+    long DeadItems)
+{
+    /// <summary>
+    /// The most that <see cref="DeadItems"/> says: the count of the dead items is exact up to 10,000, and 10,001 means
+    /// more than 10,000. A store counts at most this many of the queue's dead items, so that the cost of a look stops
+    /// growing with them there.
+    /// </summary>
+    public const long MaxDeadItems = 10_001;
+}

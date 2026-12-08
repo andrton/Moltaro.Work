@@ -167,8 +167,13 @@ the dead retention; and until the queue's next pending report may be taken, zero
 a stale one included, and none while none is pending. The same statement returns what the worker's gauges report: the number of the
 queue's waiting items, due or not; the time since the due time of the earliest of them that is
 due, none when no waiting item is due; and the number of the queue's dead items, each one until a
-requeue or a revive makes it wait again or retention deletes it. It counts the waiting and the
-dead items, so its cost grows with them.
+requeue or a revive makes it wait again or retention deletes it, exact up to 10,000; 10,001 means
+more than 10,000. The statement counts at most `WorkNextDue.MaxDeadItems`, 10,001, of the dead
+items, through the range of their state in an index, so that a pile of them costs no more than
+that. It counts the waiting items, and the dead items up to that bound, so its cost grows with
+them: at a queue that keeps 20,000 dead items a look took 4.2 ms on PostgreSQL, 6.7 ms on SQL
+Server and 4.5 ms on MySQL, against 1.6, 3.5 and 3.1 ms at an empty queue, on the machine of
+[Performance](../README.md#performance).
 
 ### A fenced write in a given transaction
 
@@ -648,7 +653,7 @@ per state. The scoped index, `queue`, `state`, `scope`, `due_at` and `id`, holds
 so every enqueue and every change of an item's state updates it, the price of a scoped claim that
 checks with one seek that no earlier due item of an item's scope waits. Because the four indexes
 hold every row, the counts of the waiting and the dead items that `GetNextDueAsync` returns read
-the range of their state in whichever of them the optimizer picks.
+the range of their state in whichever of them the optimizer picks, the dead items up to 10,001.
 `datetime(6)` keeps microseconds and holds UTC, because it has no time zone. The collations
 `ascii_bin` and `utf8mb4_0900_bin` compare bytes and code points, and `utf8mb4_0900_bin` does not
 pad.

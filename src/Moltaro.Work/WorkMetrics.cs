@@ -70,8 +70,9 @@ namespace Moltaro.Work;
 /// <description>
 /// The number of the queue's dead items, at each look of the worker: each one the queue keeps, however long ago it
 /// died, until a requeue, or an enqueue that revives a coalescing one, makes it wait again, or retention deletes it
-/// after the queue's <see cref="WorkQueue.DeadRetention"/>. <c>moltaro.work.dead</c> counts the items as they die; this
-/// gauge shows those still kept, also one that died before the worker started.
+/// after the queue's <see cref="WorkQueue.DeadRetention"/>. It is exact up to 10,000; 10,001,
+/// <see cref="WorkNextDue.MaxDeadItems"/>, means more than 10,000. <c>moltaro.work.dead</c> counts the items as they
+/// die; this gauge shows those still kept, also one that died before the worker started.
 /// </description>
 /// </item>
 /// </list>

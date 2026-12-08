@@ -414,8 +414,9 @@ public interface IWorkStore
     /// </para>
     /// <para>
     /// The same statement counts the queue's waiting items, due or not, finds the due time of the earliest of them that
-    /// is due, and counts the queue's dead items, for the gauges of <see cref="WorkMetrics"/>; its cost grows with the
-    /// number of waiting items and with the number of dead items.
+    /// is due, and counts the queue's dead items, at most <see cref="WorkNextDue.MaxDeadItems"/> of them, for the gauges
+    /// of <see cref="WorkMetrics"/>: the count of the dead items is exact up to 10,000, and 10,001 means more than
+    /// 10,000. Its cost grows with the number of waiting items, and with the number of dead items up to that bound.
     /// </para>
     /// </remarks>
     Task<WorkNextDue> GetNextDueAsync(WorkQueue queue, CancellationToken cancellationToken);

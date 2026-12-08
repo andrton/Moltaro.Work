@@ -98,6 +98,11 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     // "by".
     public abstract Task MoveClockAsync(WorkQueue queue, TimeSpan by, CancellationToken cancellationToken);
 
+    // Writes count dead runs of the queue, without a key, ended in the last count milliseconds, with one command of the
+    // provider's SQL: much faster than as many give-ups, and the rows they leave, but without their reports. The command
+    // may take five minutes, because a million rows take longer than a driver's default of 30 seconds.
+    public abstract Task InsertDeadAsync(WorkQueue queue, int count, CancellationToken cancellationToken);
+
     // Moves the database's clock of the queue to a minute before the end of duration, where ended is false, and then to
     // the end, where it is true.
     public async Task AssertEndsAtItsWholeDurationAsync(

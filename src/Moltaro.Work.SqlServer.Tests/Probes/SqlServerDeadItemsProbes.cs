@@ -13,15 +13,4 @@ public sealed class SqlServerDeadItemsProbes : DeadItemsProbes
         : base(database)
     {
     }
-
-    protected override string DeadBurstSql =>
-        """
-        INSERT INTO moltaro_work_item (queue, state, payload, due_at, enqueued_at, attempts, claimed_at, finished_at, reason)
-        SELECT @queue, 4, N'{}', SYSUTCDATETIME(), SYSUTCDATETIME(), 1, SYSUTCDATETIME(), DATEADD(millisecond, -g, SYSUTCDATETIME()),
-            N'The file is gone.'
-        FROM (
-            SELECT TOP (@count) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS g
-            FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b
-        ) AS numbers
-        """;
 }

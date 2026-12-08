@@ -13,11 +13,4 @@ public sealed class PostgreSqlDeadItemsProbes : DeadItemsProbes
         : base(database)
     {
     }
-
-    protected override string DeadBurstSql =>
-        """
-        INSERT INTO moltaro_work_item (queue, state, payload, due_at, enqueued_at, attempts, claimed_at, finished_at, reason)
-        SELECT @queue, 4, '{}', now(), now(), 1, now(), now() - g * interval '1 millisecond', 'The file is gone.'
-        FROM generate_series(1, @count) AS g
-        """;
 }

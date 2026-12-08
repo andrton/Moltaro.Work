@@ -1203,9 +1203,9 @@ public sealed class SqlServerWorkStore : IWorkStore
     // delete pass reads it while the range is largest. For the gauges, the batch counts the queue's waiting items
     // through the waiting index, whose time grows with them, and reads the earliest due one from its first entry; the
     // age is NULL when no waiting item is due. It counts the queue's dead items through their range of the ended index,
-    // whose time grows with them too. The next report is the earliest due_at of the queue's pending reports, read from
-    // the first entry of its range of the index on queue and due_at, a stale report included. Each statement reads its
-    // own snapshot, a moment apart.
+    // and stops at WorkNextDue.MaxDeadItems of them, so that its time grows with them only up to that bound. The next
+    // report is the earliest due_at of the queue's pending reports, read from the first entry of its range of the index
+    // on queue and due_at, a stale report included. Each statement reads its own snapshot, a moment apart.
     private static readonly string NextDueSql =
         $"""
         SET NOCOUNT ON;
@@ -1265,7 +1265,14 @@ public sealed class SqlServerWorkStore : IWorkStore
                     WHERE queue = @queue
                     ORDER BY due_at
                 )),
-            (SELECT COUNT_BIG(*) FROM moltaro_work_item WHERE queue = @queue AND state = 4);
+            (
+                SELECT COUNT_BIG(*)
+                FROM (
+                    SELECT TOP ({WorkNextDue.MaxDeadItems}) 1 AS item
+                    FROM moltaro_work_item
+                    WHERE queue = @queue AND state = 4
+                ) AS dead
+            );
         """;
 
     // The schema's version, NULL where the schema is missing: no table moltaro_work_schema in the connection's default

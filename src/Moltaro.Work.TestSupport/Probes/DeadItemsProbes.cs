@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using System.Data;
 using System.Data.Common;
 using System.Diagnostics;
 using System.Threading.Channels;
@@ -14,8 +13,9 @@ namespace Moltaro.Work.TestSupport.Probes;
 // its real database: the count is the queue's dead items at the look and no item in another state or of another queue; a
 // requeue and a revive take an item out of it and a refused requeue does not; retention takes out each item it deletes;
 // items that die and wait again while others look keep every count within the queue and leave it exact; a burst of dead
-// items is counted within the bound the suite sets for a look, in the statement the look already sends; a worker reports
-// the gauge at each look; and a store built as 0.3 allowed behaves as the changelog says.
+// items is counted up to WorkNextDue.MaxDeadItems within the bound the suite sets for a look, in the statement the look
+// already sends; a worker reports the gauge at each look; and a store built as 0.3 allowed behaves as the changelog
+// says.
 public abstract class DeadItemsProbes
 {
     private const string DeadItemsGauge = "moltaro.work.dead_items";
@@ -31,10 +31,6 @@ public abstract class DeadItemsProbes
     {
         _database = database;
     }
-
-    // The provider's SQL that inserts @count dead run items of @queue, without a key, ended in the last @count
-    // milliseconds.
-    protected abstract string DeadBurstSql { get; }
 
     // Every state of every shape beside two dead items: one waiting and due, one due in an hour, one held, one whose
     // lease ended, one waiting for its retry, one deferred, one completed, and for a coalescing queue one that its
@@ -293,13 +289,15 @@ public abstract class DeadItemsProbes
         Assert.Equal(items, (await store.GetNextDueAsync(queue, cancellationToken)).DeadItems);
     }
 
-    // 100,000 dead runs of the queue and as many of another queue, in a database of its own: the look counts the queue's
-    // within the bound of the suite for a look over a burst, in the one statement that a look of an empty queue sends; one
-    // more death adds one, a requeue takes one out, and a delete of 1,000 expired items takes 1,000 out.
+    // 100,000 dead runs of the queue and as many of another queue, in a database of its own: the look reads 10,001, more
+    // than 10,000, within the bound of the suite for a look over a burst, in the one statement that a look of an empty
+    // queue sends; one more death, a requeue and a delete of 1,000 expired items leave it there, and the other queue reads
+    // 10,001 too.
     [Fact]
-    public async Task A_look_over_100000_dead_items_counts_each_within_the_bound_of_a_look_in_the_statement_it_already_sends()
+    public async Task A_look_over_100000_dead_items_reads_more_than_10000_within_the_bound_of_a_look_in_the_statement_it_already_sends()
     {
         const int burst = 100000;
+        const long moreThan10000 = 10001;
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         await using ConformanceDatabase database = await _database.CreateEmptyDatabaseAsync(cancellationToken);
         IWorkStore store = database.CreateStore();
@@ -308,8 +306,8 @@ public abstract class DeadItemsProbes
         WorkQueue other = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run);
         WorkQueue empty = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run);
         await database.EnqueueCommittedAsync(store, queue, "import-later", null, TimeSpan.FromHours(1), cancellationToken);
-        await InsertDeadAsync(database, queue, burst, cancellationToken);
-        await InsertDeadAsync(database, other, burst, cancellationToken);
+        await database.InsertDeadAsync(queue, burst, cancellationToken);
+        await database.InsertDeadAsync(other, burst, cancellationToken);
         var statements = new StatementCount();
         IWorkStore counted = database.CreateStore(statements);
         await counted.GetNextDueAsync(empty, cancellationToken);
@@ -322,24 +320,24 @@ public abstract class DeadItemsProbes
         WorkNextDue next = await counted.GetNextDueAsync(queue, cancellationToken).WaitAsync(Bound, cancellationToken);
         TestContext.Current.TestOutputHelper?.WriteLine($"The look took {watch.Elapsed.TotalMilliseconds} ms.");
 
-        Assert.Equal(burst, next.DeadItems);
+        Assert.Equal(moreThan10000, next.DeadItems);
         Assert.Equal(1, next.Depth);
         Assert.Equal(perLook, statements.Value - before);
 
         watch.Restart();
-        Assert.Equal(burst, (await counted.GetNextDueAsync(queue, cancellationToken).WaitAsync(Bound, cancellationToken)).DeadItems);
+        Assert.Equal(moreThan10000, (await counted.GetNextDueAsync(queue, cancellationToken).WaitAsync(Bound, cancellationToken)).DeadItems);
         TestContext.Current.TestOutputHelper?.WriteLine($"The second look took {watch.Elapsed.TotalMilliseconds} ms.");
 
         WorkEnqueueResult dead = await database.EnqueueDeadAsync(store, queue, "import-dead", cancellationToken);
-        Assert.Equal(burst + 1, (await store.GetNextDueAsync(queue, cancellationToken)).DeadItems);
+        Assert.Equal(moreThan10000, (await store.GetNextDueAsync(queue, cancellationToken)).DeadItems);
 
         Assert.Equal(WorkRequeueStatusEnum.Requeued, await store.RequeueAsync(queue, dead.ItemId, cancellationToken));
-        Assert.Equal(burst, (await store.GetNextDueAsync(queue, cancellationToken)).DeadItems);
+        Assert.Equal(moreThan10000, (await store.GetNextDueAsync(queue, cancellationToken)).DeadItems);
 
         await database.MoveClockAsync(queue, queue.DeadRetention + TimeSpan.FromSeconds(1), cancellationToken);
         Assert.Equal(1000, await store.DeleteExpiredAsync(queue, 1000, cancellationToken));
-        Assert.Equal(burst - 1000, (await store.GetNextDueAsync(queue, cancellationToken)).DeadItems);
-        Assert.Equal(burst, (await store.GetNextDueAsync(other, cancellationToken)).DeadItems);
+        Assert.Equal(moreThan10000, (await store.GetNextDueAsync(queue, cancellationToken)).DeadItems);
+        Assert.Equal(moreThan10000, (await store.GetNextDueAsync(other, cancellationToken)).DeadItems);
     }
 
     // A caller's transaction revives a dead coalescing item, and the transaction of a give-up writes another item dead,
@@ -403,7 +401,7 @@ public abstract class DeadItemsProbes
         await store.GetNextDueAsync(queue, cancellationToken);
         TestContext.Current.TestOutputHelper?.WriteLine($"The look before the burst took {watch.Elapsed.TotalMilliseconds} ms.");
 
-        await InsertDeadAsync(database, other, 1000000, cancellationToken);
+        await database.InsertDeadAsync(other, 1000000, cancellationToken);
 
         watch.Restart();
         WorkNextDue next = await store.GetNextDueAsync(queue, cancellationToken).WaitAsync(Bound, cancellationToken);
@@ -596,7 +594,7 @@ public abstract class DeadItemsProbes
         TimeSpan retention = TimeSpan.FromSeconds(30);
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run, new WorkQueueOptions { DeadRetention = retention });
         IWorkStore store = _database.CreateStore();
-        await InsertDeadAsync(_database, queue, 2500, cancellationToken);
+        await _database.InsertDeadAsync(queue, 2500, cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
@@ -648,29 +646,5 @@ public abstract class DeadItemsProbes
         await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
         Assert.Equal(1, measurements.Count(DeadItemsGauge));
         Assert.Equal(1, measurements.Last(DeadItemsGauge));
-    }
-
-    // Inserts count dead runs of the queue with the provider's SQL, which is faster than as many give-ups and leaves the
-    // same rows.
-    private async Task InsertDeadAsync(ConformanceDatabase database, WorkQueue queue, int count, CancellationToken cancellationToken)
-    {
-        await using DbConnection connection = await database.OpenConnectionAsync(cancellationToken);
-        await using DbCommand command = connection.CreateCommand();
-        command.CommandText = DeadBurstSql;
-        command.CommandTimeout = 300;
-
-        DbParameter queueName = command.CreateParameter();
-        queueName.ParameterName = "@queue";
-        queueName.DbType = DbType.AnsiString;
-        queueName.Value = queue.Name;
-        command.Parameters.Add(queueName);
-
-        DbParameter rows = command.CreateParameter();
-        rows.ParameterName = "@count";
-        rows.DbType = DbType.Int32;
-        rows.Value = count;
-        command.Parameters.Add(rows);
-
-        await command.ExecuteNonQueryAsync(cancellationToken);
     }
 }
