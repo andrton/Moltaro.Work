@@ -296,8 +296,8 @@ PostgreSQL, then the other providers, then the batch enqueue.
 | Sprint | Result | Track | Status |
 | --- | --- | --- | --- |
 | S1 | Batch handler on PostgreSQL | Full | Done: three review rounds, and the breaker's probes all passed. The contract states the lock order that holds: the scope rows and reports of the written items after every item, in an order no other statement inverts. Sample 16 gives up an item whose payload is not a line change instead of failing its batch |
-| S2 | Batch outcome on SQL Server and MySQL | Full | Not started |
-| S3 | Batch enqueue | Full | Waiting for S2 |
+| S2 | Batch outcome on SQL Server and MySQL | Full | Done: three review rounds, and the breaker's probes all passed. A refusal without a lock, added for a test helper, hid the lock order of keyless items from the two-batch cases; it was removed, SQL Server's wait for blocked sessions follows a chain of waiters, and both two-batch cases now assert that the old holder's outcome waits. SQL Server's BIN2 orders keys by UTF-16 code units, PostgreSQL's and MySQL's collations by code point |
+| S3 | Batch enqueue | Full | Not started |
 | S3R | The architect's list, if an entry is taken | Refactoring | – |
 | S4 | Measurement, documents and the release of 0.5.0 | Light | Waiting for stage 1 |
 
