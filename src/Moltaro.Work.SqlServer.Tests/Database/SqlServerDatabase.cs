@@ -205,9 +205,9 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         };
     }
 
-    // Completes once count requests of the server, other than those of the session of except, wait for a lock that the
-    // session of one of blockers holds, at most Deadline after its call: a case of this project that orders several
-    // sessions waits for each of them so.
+    // Completes once count sessions of the server, other than the session of except, wait for a lock that the session
+    // of one of blockers holds, also one queued behind another session that waits for it, at most Deadline after its
+    // call: a case of this project that orders several sessions waits for each of them so.
     public async Task WaitUntilBlockedAsync(
         int count,
         IReadOnlyList<DbConnection> blockers,
@@ -224,9 +224,11 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         return WaitForBlockedRequestsAsync(count, [blocker], except: null, cancellationToken);
     }
 
-    // Asks at once, again and again, how many requests of the server wait for a lock of one of the blockers' sessions,
-    // leaving out those of except's session, until count do: blocking_session_id names the session that holds the lock a
-    // request waits for. The batch reads at READ COMMITTED, whatever the pooled connection last ran at.
+    // Asks at once, again and again, how many sessions of the server wait for a lock of one of the blockers' sessions,
+    // also through a chain of waiters, leaving out except's session, until count do: blocking_session_id names the
+    // session that a request waits for, which is the session queued ahead of it where it waits behind another waiter.
+    // The loop follows the chain one link per statement and adds each session once, so a cycle ends it. The batch reads
+    // at READ COMMITTED, whatever the pooled connection last ran at.
     private async Task WaitForBlockedRequestsAsync(
         int count,
         IReadOnlyList<DbConnection> blockers,
@@ -236,12 +238,26 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         await using DbConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
         await using var blocked = new SqlCommand(
             $"""
+            SET NOCOUNT ON;
             SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 
-            SELECT COUNT(*)
+            DECLARE @waiting TABLE (session_id int PRIMARY KEY);
+
+            INSERT INTO @waiting (session_id)
+            SELECT DISTINCT session_id
             FROM sys.dm_exec_requests
             WHERE blocking_session_id IN ({string.Join(", ", blockers.Select((_, index) => $"@blocker{index}"))})
                 AND session_id <> @except;
+
+            WHILE @@ROWCOUNT > 0
+                INSERT INTO @waiting (session_id)
+                SELECT DISTINCT request.session_id
+                FROM sys.dm_exec_requests AS request
+                JOIN @waiting AS waiting ON waiting.session_id = request.blocking_session_id
+                WHERE request.session_id <> @except
+                    AND NOT EXISTS (SELECT 1 FROM @waiting AS known WHERE known.session_id = request.session_id);
+
+            SELECT COUNT(*) FROM @waiting;
             """,
             (SqlConnection)connection);
 
@@ -320,6 +336,22 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         command.CommandTimeout = 300;
 
         await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
+    public override async Task<HashSet<long>> ReadKeyHoldersAsync(WorkQueue queue, CancellationToken cancellationToken)
+    {
+        await using DbCommand command = DataSource.CreateCommand(
+            "SELECT id FROM moltaro_work_item WHERE queue = @queue AND active_key IS NOT NULL");
+        command.Parameters.Add(new SqlParameter("@queue", SqlDbType.VarChar, 100) { Value = queue.Name });
+        await using DbDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+        var ids = new HashSet<long>();
+
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            ids.Add(reader.GetInt64(0));
+        }
+
+        return ids;
     }
 
     // Adds one to the count of the store whose connection sent the command, and to none for a command of another

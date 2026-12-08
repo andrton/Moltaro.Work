@@ -8,8 +8,7 @@ decision D18 of [concept §6](../concept.md#6-decisions) and [concept §3, "Rule
 [batches.html](https://andrton.github.io/Moltaro.Work/explanations/batches.html).
 
 Every step below is held by a test of the worker, which runs without a database, or by a case
-of the conformance suite, which runs on each database that writes the outcomes of a batch:
-PostgreSQL for now.
+of the conformance suite, which each provider passes on its real database.
 
 ## The idea
 

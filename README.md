@@ -17,8 +17,9 @@ TCP whose host runs in one of your processes.
 
 ## Status
 
-Version 0.4.0; the [changelog](CHANGELOG.md) says what changed in each version. Versions stay
-0.x until a first production adopter runs on the library, so the API may still change.
+Version 0.4.0; the [changelog](CHANGELOG.md) says what changed in each version. The batch
+handler, below, is on `main` and comes with the next version. Versions stay 0.x until a first
+production adopter runs on the library, so the API may still change.
 
 It runs on .NET 10 with one of three databases:
 
@@ -36,6 +37,8 @@ database an application can:
 - wake the workers of a queue without an enqueue, for work that another process committed
   without a wake that reached them, or once its signal client is connected again;
 - run workers, in a .NET generic host or without one, each with several handlers at once;
+- have a batch handler take up to `BatchSize` items in one call, so that a batch costs one claim
+  and one outcome command;
 - have a handler write in a transaction that the worker begins for its attempt, under the
   queue's option `HandleInTransaction`;
 - have failed items retried with a backoff, given up as dead items with their reason, and

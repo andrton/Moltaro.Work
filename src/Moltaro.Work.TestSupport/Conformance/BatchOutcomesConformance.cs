@@ -5,15 +5,16 @@ namespace Moltaro.Work.TestSupport.Conformance;
 
 // The outcomes of a batch (R6 of Epic 4 and the remarks of IWorkStore.WriteOutcomesAsync): one command writes the
 // outcomes of a batch of any size and any mix of kinds; each outcome leaves the rows that its single write leaves, the
-// item's, its report's and its scope's, also for a coalescing item marked to run again; each is fenced on its own, so
-// that a claim whose fence no longer holds is refused while the others are written, and an old holder's batch after a
-// takeover changes nothing; and the command locks in key order, never in its input's, so that it and a caller's
-// transaction that enqueues its keys in key order both commit, and so do two batches over the same items in opposite
-// orders, with a key or without.
+// item's, its report's and its scope's, also for a coalescing item marked to run again, and its reason reaches the item
+// whole, whatever its characters, also in the largest batch, of 1,000 outcomes with reasons of 4,000 characters; each
+// is fenced on its own, so that a claim whose fence no longer holds is refused while the others are written, and an
+// old holder's batch after a takeover changes nothing; and the command locks in key order, never in its input's, so
+// that it and a caller's transaction that enqueues its keys in key order both commit, and so do two batches over the
+// same items in opposite orders, with a key or without.
 //
 // A case writes twins: two items of one shape, claimed together, one written by its single write and the other by
 // the batch, each named by its key. The rows are read with the same SQL in every provider, as an application reads the
-// tables.
+// tables, except whether an item holds its key, which each provider's schema records in its own way.
 public abstract class BatchOutcomesConformance
 {
     // The writes of ConformanceDatabase.WriteAsync, each of which an outcome of the batch matches with the same values.
@@ -88,6 +89,33 @@ public abstract class BatchOutcomesConformance
         Assert.Equal(1, statements.Value);
     }
 
+    // Reasons that a list of text may lose or change on its way to the database: the control character U+0001, the
+    // noncharacter U+FFFF, the line break CR LF, and all of them among words with a character outside the Basic
+    // Multilingual Plane. Each is written by a retry and by a give-up.
+    [Fact]
+    public async Task Reasons_holding_U0001_UFFFF_and_CR_LF_leave_the_rows_of_their_single_writes()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        string[] reasons = ["\u0001", "\uFFFF", "\r\n", "The invoice\u0001was\uFFFFlocked.\r\nAgain \U0001F600"];
+
+        await AssertSameReasonsAsync(
+            [.. reasons.SelectMany(reason => new[] { (WorkOutcomeKindEnum.Retry, reason), (WorkOutcomeKindEnum.GiveUp, reason) })],
+            cancellationToken);
+    }
+
+    // The largest batch, 1,000 outcomes, each with a reason of its own of 4,000 characters, the most that a reason holds,
+    // made of the characters of the case above. They are give-ups, whose rows keep the due times of their enqueues: the
+    // due time of a retry is counted from its write, and 1,000 single writes take longer than the tolerance of a twin's.
+    [Fact]
+    public async Task A_batch_of_1000_outcomes_with_reasons_of_4000_characters_leaves_the_rows_of_their_single_writes()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+
+        await AssertSameReasonsAsync(
+            [.. Enumerable.Range(0, 1000).Select(position => (WorkOutcomeKindEnum.GiveUp, LongReason(position)))],
+            cancellationToken);
+    }
+
     // The second claim's item is released by its single write and claimed again by another store, a takeover with a new
     // fence; the batch's outcome of it is refused and changes nothing of the new holder's claim.
     [Fact]
@@ -116,9 +144,11 @@ public abstract class BatchOutcomesConformance
         Assert.Equal(claims.Select(claim => claim != reclaimed), written);
 
         // The completed coalescing items are deleted, and the new holder still holds its item.
+        Dictionary<long, ItemRows> rows = await ReadRowsAsync(queue, cancellationToken);
+
         foreach (WorkClaim claim in claims.Where(claim => claim != reclaimed))
         {
-            Assert.Null(await ReadRowsAsync(queue, claim.Item.Id, cancellationToken));
+            Assert.Null(rows.GetValueOrDefault(claim.Item.Id));
         }
 
         Assert.Same(taken, Assert.Single((await other.HeartbeatAsync([taken], ConformanceDatabase.Lease, cancellationToken)).Renewed));
@@ -146,10 +176,11 @@ public abstract class BatchOutcomesConformance
             cancellationToken);
 
         Assert.Equal([false, false], written);
+        Dictionary<long, ItemRows> read = await ReadRowsAsync(queue, cancellationToken);
 
         foreach (WorkClaim claim in current)
         {
-            ItemRows rows = (await ReadRowsAsync(queue, claim.Item.Id, cancellationToken))!;
+            ItemRows rows = read[claim.Item.Id];
             Assert.Equal(2, rows.State);
             Assert.Equal(2, rows.Attempts);
             Assert.Equal(claim.Fence, rows.Fence);
@@ -205,8 +236,7 @@ public abstract class BatchOutcomesConformance
 
     // The old holder's batch and the new holder's name the pair in opposite orders. A caller's transaction that enqueues
     // both keys holds both items, so that the batches wait for it together; batches that locked in their input's order
-    // would then deadlock once it commits. A provider may refuse an old claim from the version of the item that its
-    // statement reads, without a lock: the old holder's batch then ends at once.
+    // would then deadlock once it commits.
     [Fact]
     public async Task Two_batches_over_one_reclaimed_pair_in_opposite_orders_both_commit()
     {
@@ -240,14 +270,8 @@ public abstract class BatchOutcomesConformance
                 [.. old.OrderBy(claim => claim.Item.Key, StringComparer.Ordinal).Select(claim => OutcomeOf(claim, "complete"))],
                 cancellationToken);
 
-            using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
-            {
-                Task bothBlocked = _database.WaitUntilBlockedAsync(2, connection, waiting.Token);
-                await Task.WhenAny(oldOutcome, bothBlocked);
-                await waiting.CancelAsync();
-                await Task.WhenAny(bothBlocked);
-            }
-
+            await _database.WaitUntilBlockedAsync(2, connection, cancellationToken);
+            Assert.False(oldOutcome.IsCompleted);
             Assert.False(currentOutcome.IsCompleted);
             await transaction.CommitAsync(cancellationToken);
         }
@@ -305,14 +329,8 @@ public abstract class BatchOutcomesConformance
                 [.. old.OrderBy(claim => claim.Item.Id).Select(claim => OutcomeOf(claim, "complete"))],
                 cancellationToken);
 
-            using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
-            {
-                Task bothBlocked = _database.WaitUntilBlockedAsync(2, connection, waiting.Token);
-                await Task.WhenAny(oldOutcome, bothBlocked);
-                await waiting.CancelAsync();
-                await Task.WhenAny(bothBlocked);
-            }
-
+            await _database.WaitUntilBlockedAsync(2, connection, cancellationToken);
+            Assert.False(oldOutcome.IsCompleted);
             Assert.False(currentOutcome.IsCompleted);
             await transaction.CommitAsync(cancellationToken);
         }
@@ -394,70 +412,175 @@ public abstract class BatchOutcomesConformance
         ];
 
         Assert.Equal(Enumerable.Repeat(true, writes.Count), await store.WriteOutcomesAsync(outcomes, cancellationToken));
+        Dictionary<long, ItemRows> rows = await ReadRowsAsync(queue, cancellationToken);
 
         foreach (string write in writes)
         {
-            ItemRows? single = await ReadRowsAsync(queue, byKey[$"single-{write}"].Item.Id, cancellationToken);
-            ItemRows? batch = await ReadRowsAsync(queue, byKey[$"batch-{write}"].Item.Id, cancellationToken);
-
-            Assert.Equal(single is null, batch is null);
-
-            if (single is not null)
-            {
-                Assert.Equal(single with { DueAt = default }, batch! with { DueAt = default });
-                Assert.InRange((batch.DueAt - single.DueAt).Duration(), TimeSpan.Zero, DueTolerance);
-            }
+            AssertSameRows(rows, byKey[$"single-{write}"].Item.Id, byKey[$"batch-{write}"].Item.Id);
         }
     }
 
-    // The row of an item as another connection sees it, with its report and its scope row; null once the item is
-    // deleted.
-    private async Task<ItemRows?> ReadRowsAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
+    // Twins in a log queue, one pair per outcome, each named by its key and enqueued one after the other, all in one
+    // transaction, so that their due times are a moment apart. The claims take at most 1,000 items each, so the twins
+    // are claimed in two. The single writes go first, one by one, then the batch in one command, in the order of the
+    // outcomes; each twin of the batch then has the rows of its twin of the single write, its reason whole.
+    private async Task AssertSameReasonsAsync(
+        IReadOnlyList<(WorkOutcomeKindEnum Kind, string Reason)> twins,
+        CancellationToken cancellationToken)
     {
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Log);
+        IWorkStore store = _database.CreateStore();
+
+        await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
+        {
+            await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+            for (int position = 0; position < twins.Count; position++)
+            {
+                await store.EnqueueAsync(transaction, queue, $"single-{position}", null, "{}", null, cancellationToken);
+                await store.EnqueueAsync(transaction, queue, $"batch-{position}", null, "{}", null, cancellationToken);
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        WorkClaim[] claims =
+        [
+            .. await ConformanceDatabase.ClaimBatchAsync(store, queue, twins.Count, cancellationToken),
+            .. await ConformanceDatabase.ClaimBatchAsync(store, queue, twins.Count, cancellationToken),
+        ];
+        Dictionary<string, WorkClaim> byKey = claims.ToDictionary(claim => claim.Item.Key!);
+        var outcomes = new WorkOutcome[twins.Count];
+
+        for (int position = 0; position < twins.Count; position++)
+        {
+            (WorkOutcomeKindEnum kind, string reason) = twins[position];
+            WorkClaim single = byKey[$"single-{position}"];
+            WorkClaim batch = byKey[$"batch-{position}"];
+
+            if (kind == WorkOutcomeKindEnum.Retry)
+            {
+                Assert.True(await store.RetryAsync(null, single, TimeSpan.FromSeconds(10), reason, cancellationToken));
+                outcomes[position] = new WorkOutcome(batch, kind, TimeSpan.FromSeconds(10), reason);
+            }
+            else
+            {
+                Assert.True(await store.GiveUpAsync(null, single, reason, cancellationToken));
+                outcomes[position] = new WorkOutcome(batch, kind, Reason: reason);
+            }
+        }
+
+        var statements = new StatementCount();
+
+        IReadOnlyList<bool> written = await _database.CreateStore(statements).WriteOutcomesAsync(outcomes, cancellationToken);
+
+        Assert.Equal(Enumerable.Repeat(true, twins.Count), written);
+        Assert.Equal(1, statements.Value);
+        Dictionary<long, ItemRows> rows = await ReadRowsAsync(queue, cancellationToken);
+
+        for (int position = 0; position < twins.Count; position++)
+        {
+            long batchId = byKey[$"batch-{position}"].Item.Id;
+
+            AssertSameRows(rows, byKey[$"single-{position}"].Item.Id, batchId);
+            Assert.Equal(twins[position].Reason, rows[batchId].Reason);
+        }
+    }
+
+    // The twin of the batch has the rows of its twin of the single write: both deleted, or both rows the same, their due
+    // times a moment apart.
+    private static void AssertSameRows(Dictionary<long, ItemRows> rows, long singleId, long batchId)
+    {
+        ItemRows? single = rows.GetValueOrDefault(singleId);
+        ItemRows? batch = rows.GetValueOrDefault(batchId);
+
+        Assert.Equal(single is null, batch is null);
+
+        if (single is not null)
+        {
+            Assert.Equal(single with { DueAt = default }, batch! with { DueAt = default });
+            Assert.InRange((batch.DueAt - single.DueAt).Duration(), TimeSpan.Zero, DueTolerance);
+        }
+    }
+
+    // A reason of 4,000 characters, as many as a reason holds, of its own by the position at its start: the characters
+    // of the reasons of the case of U+0001, U+FFFF and CR LF, the pair of the character outside the Basic Multilingual
+    // Plane whole at its end.
+    private static string LongReason(int position)
+    {
+        string reason = position.ToString("D3", CultureInfo.InvariantCulture)
+            + string.Concat(Enumerable.Repeat("\u0001\uFFFF\r\n\U0001F600a", 571));
+        Assert.Equal(4000, reason.Length);
+
+        return reason;
+    }
+
+    // The rows of the queue's items as another connection sees them, by id, each with its report and the count of its
+    // scope rows; a deleted item has none.
+    private async Task<Dictionary<long, ItemRows>> ReadRowsAsync(WorkQueue queue, CancellationToken cancellationToken)
+    {
+        HashSet<long> keyHolders = await _database.ReadKeyHoldersAsync(queue, cancellationToken);
         await using DbConnection connection = await _database.OpenConnectionAsync(cancellationToken);
-        ItemRows rows;
+        var rows = new Dictionary<long, ItemRows>();
 
         await using (DbCommand read = connection.CreateCommand())
         {
-            read.CommandText = "SELECT state, attempts, reason, active_key, again_due_at, lease_until, finished_at, fence, due_at "
-                + "FROM moltaro_work_item WHERE id = @id";
-            AddParameter(read, "@id", itemId);
+            read.CommandText = "SELECT id, state, attempts, reason, again_due_at, lease_until, finished_at, fence, due_at "
+                + "FROM moltaro_work_item WHERE queue = @queue";
+            AddParameter(read, "@queue", queue.Name);
             await using DbDataReader reader = await read.ExecuteReaderAsync(cancellationToken);
 
-            if (!await reader.ReadAsync(cancellationToken))
+            while (await reader.ReadAsync(cancellationToken))
             {
-                return null;
-            }
+                long id = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
 
-            rows = new ItemRows(
-                State: Convert.ToInt32(reader.GetValue(0), CultureInfo.InvariantCulture),
-                Attempts: Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture),
-                Reason: reader.IsDBNull(2) ? null : reader.GetString(2),
-                HasActiveKey: !reader.IsDBNull(3),
-                HasMark: !reader.IsDBNull(4),
-                Leased: !reader.IsDBNull(5),
-                Finished: !reader.IsDBNull(6),
-                Fence: Convert.ToInt64(reader.GetValue(7), CultureInfo.InvariantCulture),
-                DueAt: reader.GetDateTime(8),
-                ReportFence: null,
-                ScopeRows: 0);
+                rows[id] = new ItemRows(
+                    State: Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture),
+                    Attempts: Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture),
+                    Reason: reader.IsDBNull(3) ? null : reader.GetString(3),
+                    HasActiveKey: keyHolders.Contains(id),
+                    HasMark: !reader.IsDBNull(4),
+                    Leased: !reader.IsDBNull(5),
+                    Finished: !reader.IsDBNull(6),
+                    Fence: Convert.ToInt64(reader.GetValue(7), CultureInfo.InvariantCulture),
+                    DueAt: reader.GetDateTime(8),
+                    ReportFence: null,
+                    ScopeRows: 0);
+            }
         }
 
         await using (DbCommand report = connection.CreateCommand())
         {
-            report.CommandText = "SELECT fence FROM moltaro_work_report WHERE item_id = @id";
-            AddParameter(report, "@id", itemId);
-            object? fence = await report.ExecuteScalarAsync(cancellationToken);
-            rows = rows with { ReportFence = fence is null ? null : Convert.ToInt64(fence, CultureInfo.InvariantCulture) };
+            report.CommandText = "SELECT item_id, fence FROM moltaro_work_report WHERE queue = @queue";
+            AddParameter(report, "@queue", queue.Name);
+            await using DbDataReader reader = await report.ExecuteReaderAsync(cancellationToken);
+
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                long id = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
+
+                if (rows.TryGetValue(id, out ItemRows? item))
+                {
+                    rows[id] = item with { ReportFence = Convert.ToInt64(reader.GetValue(1), CultureInfo.InvariantCulture) };
+                }
+            }
         }
 
         await using (DbCommand scope = connection.CreateCommand())
         {
-            scope.CommandText = "SELECT COUNT(*) FROM moltaro_work_scope WHERE queue = @queue AND item_id = @id";
+            scope.CommandText = "SELECT item_id FROM moltaro_work_scope WHERE queue = @queue";
             AddParameter(scope, "@queue", queue.Name);
-            AddParameter(scope, "@id", itemId);
-            object? count = await scope.ExecuteScalarAsync(cancellationToken);
-            rows = rows with { ScopeRows = Convert.ToInt32(count, CultureInfo.InvariantCulture) };
+            await using DbDataReader reader = await scope.ExecuteReaderAsync(cancellationToken);
+
+            while (await reader.ReadAsync(cancellationToken))
+            {
+                long id = Convert.ToInt64(reader.GetValue(0), CultureInfo.InvariantCulture);
+
+                if (rows.TryGetValue(id, out ItemRows? item))
+                {
+                    rows[id] = item with { ScopeRows = item.ScopeRows + 1 };
+                }
+            }
         }
 
         return rows;

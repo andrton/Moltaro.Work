@@ -247,6 +247,22 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    public override async Task<HashSet<long>> ReadKeyHoldersAsync(WorkQueue queue, CancellationToken cancellationToken)
+    {
+        await using NpgsqlCommand command = DataSource.CreateCommand(
+            "SELECT id FROM moltaro_work_item WHERE queue = @queue AND active_key IS NOT NULL");
+        command.Parameters.AddWithValue("queue", queue.Name);
+        await using NpgsqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+        var ids = new HashSet<long>();
+
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            ids.Add(reader.GetInt64(0));
+        }
+
+        return ids;
+    }
+
     private static bool Count(StatementCount statements)
     {
         statements.Add();

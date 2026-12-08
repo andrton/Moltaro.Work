@@ -324,6 +324,30 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    // An item holds its key while the key's row exists and the row that names the item has that key.
+    public override async Task<HashSet<long>> ReadKeyHoldersAsync(WorkQueue queue, CancellationToken cancellationToken)
+    {
+        await using MySqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
+        await using var command = new MySqlCommand(
+            """
+            SELECT held_item.item_id
+            FROM moltaro_work_key_item AS held_item
+            JOIN moltaro_work_active_key AS held_key ON held_key.queue = held_item.queue AND held_key.item_key = held_item.item_key
+            WHERE held_item.queue = @queue
+            """,
+            connection);
+        command.Parameters.Add(new MySqlParameter("@queue", MySqlDbType.VarChar) { Value = queue.Name });
+        await using MySqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+        var ids = new HashSet<long>();
+
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            ids.Add(reader.GetInt64(0));
+        }
+
+        return ids;
+    }
+
     // Adds one to the count of the store whose connection executes the command, and to none for a command of another
     // connection or for anything else MySqlConnector traces. Called on the thread that sends the command, by every
     // connection of the process.
