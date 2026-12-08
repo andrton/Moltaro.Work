@@ -20,10 +20,6 @@ public abstract class BatchOutcomesConformance
     // The writes of ConformanceDatabase.WriteAsync, each of which an outcome of the batch matches with the same values.
     private static readonly string[] Writes = ["complete", "retry", "give-up", "release", "defer"];
 
-    // The most that the due times of two twins may differ: their writes are a moment apart, and a wrong delay of a retry
-    // or a defer is 10 seconds off.
-    private static readonly TimeSpan DueTolerance = TimeSpan.FromSeconds(5);
-
     private readonly ConformanceDatabase _database;
 
     protected BatchOutcomesConformance(ConformanceDatabase database)
@@ -104,8 +100,7 @@ public abstract class BatchOutcomesConformance
     }
 
     // The largest batch, 1,000 outcomes, each with a reason of its own of 4,000 characters, the most that a reason holds,
-    // made of the characters of the case above. They are give-ups, whose rows keep the due times of their enqueues: the
-    // due time of a retry is counted from its write, and 1,000 single writes take longer than the tolerance of a twin's.
+    // made of the characters of the case above. They are give-ups.
     [Fact]
     public async Task A_batch_of_1000_outcomes_with_reasons_of_4000_characters_leaves_the_rows_of_their_single_writes()
     {
@@ -370,7 +365,8 @@ public abstract class BatchOutcomesConformance
     // Twins of each write in a scoped queue of the shape, each item in a scope of its own, so that one claim takes them
     // all and each holds a scope row; marked, each is enqueued again while held. The single writes go first, one by one,
     // then the batch in one command, in the order of the claim; each twin of the batch then has the rows of its twin of
-    // the single write.
+    // the single write. Every write of the case, the enqueues among them, falls between the database's two times read
+    // around them, which bound how far apart the due times of twins are.
     private async Task AssertSameRowsAsync(
         WorkShapeEnum shape,
         IReadOnlyList<string> writes,
@@ -379,6 +375,7 @@ public abstract class BatchOutcomesConformance
     {
         WorkQueue queue = ConformanceDatabase.CreateQueue(shape, new WorkQueueOptions { Scoped = true });
         IWorkStore store = _database.CreateStore();
+        DateTime start = await _database.ReadNowAsync(cancellationToken);
 
         foreach (string write in writes)
         {
@@ -412,24 +409,27 @@ public abstract class BatchOutcomesConformance
         ];
 
         Assert.Equal(Enumerable.Repeat(true, writes.Count), await store.WriteOutcomesAsync(outcomes, cancellationToken));
+        TimeSpan span = await _database.ReadNowAsync(cancellationToken) - start;
         Dictionary<long, ItemRows> rows = await ReadRowsAsync(queue, cancellationToken);
 
         foreach (string write in writes)
         {
-            AssertSameRows(rows, byKey[$"single-{write}"].Item.Id, byKey[$"batch-{write}"].Item.Id);
+            AssertSameRows(rows, byKey[$"single-{write}"].Item.Id, byKey[$"batch-{write}"].Item.Id, span);
         }
     }
 
     // Twins in a log queue, one pair per outcome, each named by its key and enqueued one after the other, all in one
     // transaction, so that their due times are a moment apart. The claims take at most 1,000 items each, so the twins
     // are claimed in two. The single writes go first, one by one, then the batch in one command, in the order of the
-    // outcomes; each twin of the batch then has the rows of its twin of the single write, its reason whole.
+    // outcomes; each twin of the batch then has the rows of its twin of the single write, its reason whole, their due
+    // times bounded as in AssertSameRowsAsync.
     private async Task AssertSameReasonsAsync(
         IReadOnlyList<(WorkOutcomeKindEnum Kind, string Reason)> twins,
         CancellationToken cancellationToken)
     {
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Log);
         IWorkStore store = _database.CreateStore();
+        DateTime start = await _database.ReadNowAsync(cancellationToken);
 
         await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
         {
@@ -476,20 +476,23 @@ public abstract class BatchOutcomesConformance
 
         Assert.Equal(Enumerable.Repeat(true, twins.Count), written);
         Assert.Equal(1, statements.Value);
+        TimeSpan span = await _database.ReadNowAsync(cancellationToken) - start;
         Dictionary<long, ItemRows> rows = await ReadRowsAsync(queue, cancellationToken);
 
         for (int position = 0; position < twins.Count; position++)
         {
             long batchId = byKey[$"batch-{position}"].Item.Id;
 
-            AssertSameRows(rows, byKey[$"single-{position}"].Item.Id, batchId);
+            AssertSameRows(rows, byKey[$"single-{position}"].Item.Id, batchId, span);
             Assert.Equal(twins[position].Reason, rows[batchId].Reason);
         }
     }
 
     // The twin of the batch has the rows of its twin of the single write: both deleted, or both rows the same, their due
-    // times a moment apart.
-    private static void AssertSameRows(Dictionary<long, ItemRows> rows, long singleId, long batchId)
+    // times at most span apart. A due time is the database's now of the write that set it, an enqueue's or an outcome's,
+    // plus the same delay in both twins, and every write of the case falls within span; a wrong delay is off by more,
+    // however long the writes take.
+    private static void AssertSameRows(Dictionary<long, ItemRows> rows, long singleId, long batchId, TimeSpan span)
     {
         ItemRows? single = rows.GetValueOrDefault(singleId);
         ItemRows? batch = rows.GetValueOrDefault(batchId);
@@ -499,7 +502,7 @@ public abstract class BatchOutcomesConformance
         if (single is not null)
         {
             Assert.Equal(single with { DueAt = default }, batch! with { DueAt = default });
-            Assert.InRange((batch.DueAt - single.DueAt).Duration(), TimeSpan.Zero, DueTolerance);
+            Assert.InRange((batch.DueAt - single.DueAt).Duration(), TimeSpan.Zero, span);
         }
     }
 

@@ -104,6 +104,10 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     // may take five minutes, because a million rows take longer than a driver's default of 30 seconds.
     public abstract Task InsertDeadAsync(WorkQueue queue, int count, CancellationToken cancellationToken);
 
+    // The database's clock now, as the provider's SQL reads it, so that a case bounds a time that a write counted from
+    // the database's now by the database's times before and after the write, never by a span of real time.
+    public abstract Task<DateTime> ReadNowAsync(CancellationToken cancellationToken);
+
     // The ids of the queue's items that hold their key, as the provider's schema records it: the column active_key on
     // PostgreSQL and SQL Server, the tables of the active keys on MySQL, which has no such column.
     public abstract Task<HashSet<long>> ReadKeyHoldersAsync(WorkQueue queue, CancellationToken cancellationToken);
