@@ -601,7 +601,17 @@ The result is the `SignalSetResult` of Moltaro.Signals' set:
   its connection was lost before the host's answer, when the set may have taken effect. Calling
   again once the client is connected is harmless; otherwise the idle bound covers it.
 
+### Upgrading from 0.3
+
+0.4 changes no schema: it needs schema version 2, as 0.2 and 0.3 do, so the upgrade is a package
+update. Processes of 0.3 and 0.4 work side by side on version 2, because a look of 0.4 only reads
+more, and a rollback to 0.3 needs nothing of the database. Only the workers of 0.4 report the
+gauge `moltaro.work.dead_items`. A class that implements `IWorkStore` and constructs `WorkNextDue`
+passes its new `DeadItems`, as the [changelog's section of 0.4.0](../CHANGELOG.md#040) says.
+
 ### Upgrading from 0.2
+
+0.4 needs the same schema version 2, so what this section says of 0.3 holds for 0.4.
 
 0.3 changes no schema: it needs schema version 2, as 0.2 does, so the upgrade is a package
 update. Processes of 0.2 and 0.3 work side by side on version 2, because a claim of 0.3 only
@@ -613,7 +623,7 @@ that a class implementing `IWorkStore` meets, are listed in the
 
 ### Upgrading from 0.1
 
-0.3 needs the same schema version 2, so what this section says of 0.2 holds for 0.3.
+0.3 and 0.4 need the same schema version 2, so what this section says of 0.2 holds for them.
 
 0.2 needs schema version 2, which adds one table, `moltaro_work_report`, to the tables of 0.1;
 its workers refuse version 1 at their start. So the database comes first, then the workers:
@@ -659,8 +669,8 @@ versions 1 and 2 to a new database, the script of version 2 to a database of 0.1
 
 The changes of the public contract, among them a new outcome `Deferred` that `AttemptEnded`
 reports and a `Failed` that is also raised for a report, are listed in the
-[changelog's section of 0.2.0](../CHANGELOG.md#020), and those of 0.3 in its
-[section of 0.3.0](../CHANGELOG.md#030).
+[changelog's section of 0.2.0](../CHANGELOG.md#020), and those of 0.3 and 0.4 in its sections of
+[0.3.0](../CHANGELOG.md#030) and [0.4.0](../CHANGELOG.md#040).
 
 ## Log lines
 

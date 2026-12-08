@@ -3,6 +3,20 @@
 
 What changed for a user in each version of Moltaro.Work, newest first.
 
+## 0.4.0
+
+What is new, on all three databases:
+
+- The new gauge `moltaro.work.dead_items`, a `Gauge<long>` in `{item}` tagged with the queue like the others, reports at each look of a worker the dead items that its queue keeps, however long ago they died. An item counts until a requeue, or an enqueue that revives a coalescing one, makes it wait again, or until retention deletes it after the queue's `DeadRetention`. The counter `moltaro.work.dead` counts the items as they die, so an item that died before the range a collector reads, such as before a restart, shows only in the gauge. The look counts them in the statement it already sends, so no statement is added, and its cost grows with the dead items as it does with the waiting ones. See [Metrics](https://github.com/andrton/Moltaro.Work/blob/v0.4.0/docs/guide.md#metrics).
+
+Changes of the public contract that an application of 0.3 may meet:
+
+- `WorkNextDue`, which `IWorkStore.GetNextDueAsync` returns, has a new positional parameter, `DeadItems`, last, after `OldestDueAge`. A class that implements `IWorkStore` and constructs `WorkNextDue`, such as a provider outside this repository or a test double, no longer compiles until it passes it, nor does any other positional construction or deconstruction. A decorator that passes on the `WorkNextDue` of the store it wraps needs no change.
+
+The schema stays at version 2, so the upgrade is a package update. Processes of 0.3 and 0.4 work side by side, and a rollback goes to 0.3 with nothing to do in the database. Only the workers of 0.4 report `moltaro.work.dead_items`, as [Upgrading from 0.3](https://github.com/andrton/Moltaro.Work/blob/v0.4.0/docs/guide.md#upgrading-from-03) says.
+
+The supported versions are those of 0.3.0, unchanged: .NET 10; PostgreSQL 15, SQL Server 2019 or Azure SQL Database, and MySQL 8.4, or later; Npgsql 10.0.0, Microsoft.Data.SqlClient 6.1.1 with System.Security.Cryptography.Pkcs 10.0.13, MySqlConnector 2.6.1 and the Microsoft.Extensions abstractions 10.0.0, or later; in a generic host, Moltaro.Signals.Hosting 0.1.0 needs Microsoft.Extensions.Hosting.Abstractions 10.0.15.
+
 ## 0.3.0
 
 What is new, on all three databases:
