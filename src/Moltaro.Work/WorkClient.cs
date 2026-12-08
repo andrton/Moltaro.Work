@@ -76,7 +76,9 @@ public sealed class WorkClient
     /// <remarks>
     /// <para>
     /// It reads the transaction's <see cref="DbTransaction.Connection"/> once and remembers it, so that an enqueue
-    /// after the transaction ended is refused, as <see cref="WorkTransaction.EnqueueAsync"/> says; it changes nothing.
+    /// after the transaction ended is refused, as
+    /// <see cref="WorkTransaction.EnqueueAsync(WorkQueue, string, string, string, TimeSpan?, CancellationToken)"/> says;
+    /// it changes nothing.
     /// Each call returns a new object.
     /// </para>
     /// <para>

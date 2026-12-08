@@ -47,6 +47,15 @@ internal sealed class CountingWorkStore : IWorkStore
         return _store.EnqueueAsync(transaction, queue, key, scope, payload, delay, cancellationToken);
     }
 
+    // As a single enqueue, a batch enqueue runs in the caller's transaction, so it counts nothing.
+    public Task<IReadOnlyList<WorkEnqueueResult>> EnqueueManyAsync(
+        DbTransaction transaction,
+        IReadOnlyList<WorkEnqueueRequest> requests,
+        CancellationToken cancellationToken)
+    {
+        return _store.EnqueueManyAsync(transaction, requests, cancellationToken);
+    }
+
     public async Task<WorkClaimResult> ClaimAsync(WorkQueue queue, int count, TimeSpan lease, CancellationToken cancellationToken)
     {
         WorkClaimResult claimed = await _store.ClaimAsync(queue, count, lease, cancellationToken);

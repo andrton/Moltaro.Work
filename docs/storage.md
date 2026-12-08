@@ -638,7 +638,10 @@ instead of failing with a unique violation.
   `ConnectionReset`, on by default, makes it do.
 - **Rights.** The store's own operations pass ids from one statement to the next through a
   temporary table of the session, so the database user needs, besides its rights on the tables,
-  the right CREATE TEMPORARY TABLES; without it they fail with error 1044.
+  the right CREATE TEMPORARY TABLES; without it they fail with error 1044. A batch enqueue
+  passes its requests and their results through such a table on the caller's connection, so the
+  user through which an application enqueues a batch needs that right too, which a single
+  enqueue does not need.
 - **The claim's now.** Each statement of a command has its own `UTC_TIMESTAMP(6)`, so the claim's
   lock statement writes its now into each candidate it records in the temporary table, and the
   command's last `SELECT` reads that now from there for the next due time and the due report: each

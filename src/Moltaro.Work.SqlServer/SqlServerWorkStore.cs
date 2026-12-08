@@ -188,6 +188,15 @@ public sealed class SqlServerWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
+    public Task<IReadOnlyList<WorkEnqueueResult>> EnqueueManyAsync(
+        DbTransaction transaction,
+        IReadOnlyList<WorkEnqueueRequest> requests,
+        CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("The batch enqueue is not implemented on SQL Server yet.");
+    }
+
+    /// <inheritdoc/>
     public Task<WorkClaimResult> ClaimAsync(
         WorkQueue queue,
         int count,

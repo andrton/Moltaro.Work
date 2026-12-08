@@ -42,6 +42,14 @@ internal sealed class RecordingWorkStore : IWorkStore
         return EnqueueResult;
     }
 
+    public Task<IReadOnlyList<WorkEnqueueResult>> EnqueueManyAsync(
+        DbTransaction transaction,
+        IReadOnlyList<WorkEnqueueRequest> requests,
+        CancellationToken cancellationToken)
+    {
+        throw NotExpected();
+    }
+
     public Task ApplySchemaAsync(CancellationToken cancellationToken)
     {
         throw NotExpected();

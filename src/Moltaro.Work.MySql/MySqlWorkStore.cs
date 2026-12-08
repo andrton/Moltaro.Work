@@ -209,6 +209,15 @@ public sealed class MySqlWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
+    public Task<IReadOnlyList<WorkEnqueueResult>> EnqueueManyAsync(
+        DbTransaction transaction,
+        IReadOnlyList<WorkEnqueueRequest> requests,
+        CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("The batch enqueue is not implemented on MySQL yet.");
+    }
+
+    /// <inheritdoc/>
     public Task<WorkClaimResult> ClaimAsync(
         WorkQueue queue,
         int count,

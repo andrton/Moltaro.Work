@@ -256,6 +256,15 @@ public sealed class HandOutWorkStore : IWorkStore
         }
     }
 
+    // No test of a worker or of the hosting package enqueues a batch.
+    public Task<IReadOnlyList<WorkEnqueueResult>> EnqueueManyAsync(
+        DbTransaction transaction,
+        IReadOnlyList<WorkEnqueueRequest> requests,
+        CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("No test of a worker enqueues a batch.");
+    }
+
     // More is claimable while claims are left to hand out, which a claim leaves only when it took its count. The next
     // due time is UntilDue, and a report is due once its due time is reached by the now of Clock.
     public Task<WorkClaimResult> ClaimAsync(

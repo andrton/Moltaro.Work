@@ -101,8 +101,9 @@ The details are in [storage, SQL Server](storage.md#sql-server).
   items of its batch run again after their leases: where a server sets it lower, raise it, or
   choose a smaller `BatchSize`.
 - **Rights.** Besides its rights on the tables, the database user needs CREATE TEMPORARY
-  TABLES; without it the store's operations fail with error 1044. Applying the schema needs
-  the right to create tables.
+  TABLES; without it the store's operations fail with error 1044. A batch enqueue needs it too,
+  on the user of the caller's connection, where an application enqueues as another user; a
+  single enqueue does not. Applying the schema needs the right to create tables.
 - **Schema.** `ApplySchemaAsync` applies it in the connection's database and brings a schema of
   version 1 up. MySQL commits every `CREATE TABLE` at once, so a run that fails halfway leaves
   tables behind, and the next `ApplySchemaAsync` completes them. A user without the right to
