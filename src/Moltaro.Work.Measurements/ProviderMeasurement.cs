@@ -37,6 +37,13 @@ internal sealed class ProviderMeasurement
     // The looks over the unscoped backlog, after one more that is not timed.
     private const int Looks = 10;
 
+    // The dead items of a queue whose look counts them up to the bound of the count, WorkNextDue.MaxDeadItems.
+    private const int DeadItems = 20_000;
+
+    // The looks at those dead items, and as many at an empty queue in turn with them: more than the looks over the
+    // backlog, because each is short and the other work of the machine varies it.
+    private const int DeadLooks = 100;
+
     // The claims of the owner's rule: ten claims of 20 over the scoped backlog, each batch completed before the next.
     private const int Claims = 10;
 
@@ -110,16 +117,21 @@ internal sealed class ProviderMeasurement
             $"{Seconds(dead)} (at most the worker's idle bound, {Seconds(DeadIdleBound)})");
 
         var unscoped = new WorkQueue(NewQueueName("unscoped"), WorkShapeEnum.Coalescing);
-        double unscopedRate = await WriteBacklogAsync(unscoped, cancellationToken);
+        double unscopedRate = await WriteBacklogAsync(unscoped, BacklogItems, cancellationToken);
         Write($"Enqueues per second, {Count(BacklogItems)} items without a scope", Count(unscopedRate));
 
         TimeSpan look = await MeasureLookAsync(unscoped, cancellationToken);
         Write($"A look over {Count(BacklogItems)} waiting items, the mean of {Looks}", Milliseconds(look));
 
+        (TimeSpan deadLook, TimeSpan emptyLook) = await MeasureDeadLookAsync(cancellationToken);
+        Write(
+            $"A look at a queue that keeps {Count(DeadItems)} dead items and nothing waiting, the median of {DeadLooks}",
+            $"{Milliseconds(deadLook)}, and at an empty queue between them {Milliseconds(emptyLook)}");
+
         // Both backlogs are written before either drain, so that every figure but the drains comes within minutes. Each
         // queue reads its own range of the indexes, so the other backlog changes no figure of a queue.
         var scoped = new WorkQueue(NewQueueName("scoped"), WorkShapeEnum.Coalescing, new WorkQueueOptions { Scoped = true });
-        double scopedRate = await WriteBacklogAsync(scoped, cancellationToken);
+        double scopedRate = await WriteBacklogAsync(scoped, BacklogItems, cancellationToken);
         Write($"Enqueues per second, {Count(BacklogItems)} items in {Count(Scopes)} scopes", Count(scopedRate));
 
         List<TimeSpan> claims = await MeasureScopedClaimsAsync(scoped, cancellationToken);
@@ -233,9 +245,10 @@ internal sealed class ProviderMeasurement
         return Stopwatch.GetElapsedTime(claimedAt, startedAt) - DeadLease;
     }
 
-    // Writes a backlog through the public API, as an application writes it: Writers transactions at once, each joining
-    // the client, enqueuing its share of new keys due at once, committing and waking. Returns the enqueues per second.
-    private async Task<double> WriteBacklogAsync(WorkQueue queue, CancellationToken cancellationToken)
+    // Writes a backlog of items through the public API, as an application writes it: Writers transactions at once, each
+    // joining the client, enqueuing its share of new keys due at once, committing and waking. Returns the enqueues per
+    // second.
+    private async Task<double> WriteBacklogAsync(WorkQueue queue, int items, CancellationToken cancellationToken)
     {
         long startedAt = Stopwatch.GetTimestamp();
 
@@ -245,7 +258,7 @@ internal sealed class ProviderMeasurement
             await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
             WorkTransaction work = _client.Join(transaction);
 
-            for (int invoice = writer; invoice < BacklogItems; invoice += Writers)
+            for (int invoice = writer; invoice < items; invoice += Writers)
             {
                 string? scope = queue.Scoped ? $"customer-{invoice % Scopes}" : null;
                 await work.EnqueueAsync(queue, key: $"invoice-{invoice}", scope: scope, cancellationToken: cancellationToken);
@@ -255,7 +268,7 @@ internal sealed class ProviderMeasurement
             await work.WakeAsync(cancellationToken);
         })).WaitAsync(Bound, cancellationToken);
 
-        return BacklogItems / Stopwatch.GetElapsedTime(startedAt).TotalSeconds;
+        return items / Stopwatch.GetElapsedTime(startedAt).TotalSeconds;
     }
 
     // The mean of Looks looks at the backlog, after one that warms the connection and checks that every item waits.
@@ -277,6 +290,64 @@ internal sealed class ProviderMeasurement
         }
 
         return Stopwatch.GetElapsedTime(startedAt) / Looks;
+    }
+
+    // A queue whose items, DeadItems of them, were written as a backlog and given up through the store, Writers stores
+    // at once, each claiming ClaimBatch at a time. Its looks take turns with as many at an empty queue, so that the
+    // machine's other work slows both alike and the medians say what the count of the dead items adds to a look. The
+    // first look at each is not timed: it warms the connection, and at the dead items it checks that their count stopped
+    // at its bound.
+    private async Task<(TimeSpan Dead, TimeSpan Empty)> MeasureDeadLookAsync(CancellationToken cancellationToken)
+    {
+        var queue = new WorkQueue(NewQueueName("dead"), WorkShapeEnum.Coalescing);
+        await WriteBacklogAsync(queue, DeadItems, cancellationToken);
+
+        await Task.WhenAll(Enumerable.Range(0, Writers).Select(async _ =>
+        {
+            IWorkStore giver = _database.CreateStore();
+
+            while (true)
+            {
+                WorkClaimResult claimed = await giver.ClaimAsync(queue, ClaimBatch, ClaimLease, cancellationToken);
+
+                if (claimed.Claims.Count == 0)
+                {
+                    return;
+                }
+
+                foreach (WorkClaim held in claimed.Claims)
+                {
+                    await giver.GiveUpAsync(null, held, "The invoice is gone.", cancellationToken);
+                }
+            }
+        })).WaitAsync(Bound, cancellationToken);
+
+        var empty = new WorkQueue(NewQueueName("empty"), WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        WorkNextDue first = await store.GetNextDueAsync(queue, cancellationToken);
+
+        if (first.DeadItems != WorkNextDue.MaxDeadItems || first.Depth != 0)
+        {
+            throw new InvalidOperationException(
+                $"The queue of dead items has {first.DeadItems} dead and {first.Depth} waiting items, not {WorkNextDue.MaxDeadItems} and none.");
+        }
+
+        await store.GetNextDueAsync(empty, cancellationToken);
+        var deadLooks = new List<TimeSpan>();
+        var emptyLooks = new List<TimeSpan>();
+
+        for (int look = 0; look < DeadLooks; look++)
+        {
+            long deadAt = Stopwatch.GetTimestamp();
+            await store.GetNextDueAsync(queue, cancellationToken);
+            deadLooks.Add(Stopwatch.GetElapsedTime(deadAt));
+
+            long emptyAt = Stopwatch.GetTimestamp();
+            await store.GetNextDueAsync(empty, cancellationToken);
+            emptyLooks.Add(Stopwatch.GetElapsedTime(emptyAt));
+        }
+
+        return (Median(deadLooks), Median(emptyLooks));
     }
 
     // Claims ClaimBatch items of the scoped backlog through the store, Claims times, and completes each batch before the

@@ -302,6 +302,26 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    // The rows are numbered from a cross join of a catalog view with itself, which has far more rows than a case needs.
+    public override async Task InsertDeadAsync(WorkQueue queue, int count, CancellationToken cancellationToken)
+    {
+        await using DbCommand command = DataSource.CreateCommand(
+            """
+            INSERT INTO moltaro_work_item (queue, state, payload, due_at, enqueued_at, attempts, claimed_at, finished_at, reason)
+            SELECT @queue, 4, N'{}', SYSUTCDATETIME(), SYSUTCDATETIME(), 1, SYSUTCDATETIME(), DATEADD(millisecond, -g, SYSUTCDATETIME()),
+                N'The file is gone.'
+            FROM (
+                SELECT TOP (@count) ROW_NUMBER() OVER (ORDER BY (SELECT NULL)) AS g
+                FROM sys.all_objects AS a CROSS JOIN sys.all_objects AS b
+            ) AS numbers
+            """);
+        command.Parameters.Add(new SqlParameter("@queue", SqlDbType.VarChar, 100) { Value = queue.Name });
+        command.Parameters.Add(new SqlParameter("@count", SqlDbType.Int) { Value = count });
+        command.CommandTimeout = 300;
+
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     // Adds one to the count of the store whose connection sent the command, and to none for a command of another
     // connection. Called on the thread that sends the command, by every connection of the process.
     private void Count(SqlClientCommandBefore before)

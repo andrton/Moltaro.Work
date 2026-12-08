@@ -422,7 +422,8 @@ public sealed class MySqlWorkStore : IWorkStore
                     UntilExpired: Earlier(DurationOf(reader, 2), DurationOf(reader, 3)),
                     UntilReport: DurationOf(reader, 6),
                     Depth: reader.GetInt64(4),
-                    OldestDueAge: DurationOf(reader, 5));
+                    OldestDueAge: DurationOf(reader, 5),
+                    DeadItems: reader.GetInt64(7));
             },
             commitWithoutToken: false,
             cancellationToken);
@@ -1274,12 +1275,14 @@ public sealed class MySqlWorkStore : IWorkStore
     // falls due before that item. A queue that is not scoped leaves the scope rows out (@scoped) and takes the first
     // waiting item, one with a scope as well, which a process that declared the queue scoped may have left and which
     // ClaimSql claims. The earliest finished and dead item are each read in order from the first entry of its range of
-    // an index. For the gauges, the statement counts the queue's waiting items through the waiting index, whose time
-    // grows with them, and reads the earliest due one; the age is NULL when no waiting item is due. The next report is
-    // the earliest due_at of the queue's pending reports, read from the first entry of its range of the index on queue
-    // and due_at, a stale report included.
-    private const string NextDueSql =
-        """
+    // an index. For the gauges, the statement counts the queue's waiting items and its dead items, each through its
+    // range of whichever of the four indexes that begin with queue and state the optimizer picks, so that its time
+    // grows with them, the dead items only up to WorkNextDue.MaxDeadItems, where it stops counting them; it reads the
+    // earliest due waiting item, and the age is NULL when no waiting item is due. The next report is the earliest due_at
+    // of the queue's pending reports, read from the first entry of its range of the index on queue and due_at, a stale
+    // report included.
+    private static readonly string NextDueSql =
+        $"""
         SELECT
             EXISTS (
                 SELECT 1 FROM moltaro_work_item
@@ -1327,7 +1330,16 @@ public sealed class MySqlWorkStore : IWorkStore
                 WHERE queue = @queue
                 ORDER BY due_at
                 LIMIT 1
-            )) AS until_report
+            )) AS until_report,
+            (
+                SELECT COUNT(*)
+                FROM (
+                    SELECT 1
+                    FROM moltaro_work_item
+                    WHERE queue = @queue AND state = 4
+                    LIMIT {WorkNextDue.MaxDeadItems}
+                ) AS dead
+            ) AS dead_items
         """;
 
     // Whether the connection's database, its default schema, has the version table.

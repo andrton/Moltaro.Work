@@ -303,6 +303,27 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
         await transaction.CommitAsync(cancellationToken);
     }
 
+    // The recursion that numbers the rows is as deep as count, beyond the server's default of 1,000.
+    public override async Task InsertDeadAsync(WorkQueue queue, int count, CancellationToken cancellationToken)
+    {
+        await using MySqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
+        await using var command = new MySqlCommand(
+            """
+            SET SESSION cte_max_recursion_depth = @count;
+            INSERT INTO moltaro_work_item (queue, state, payload, due_at, enqueued_at, attempts, claimed_at, finished_at, reason)
+            WITH RECURSIVE numbers (g) AS (SELECT 1 UNION ALL SELECT g + 1 FROM numbers WHERE g < @count)
+            SELECT @queue, 4, '{}', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6), 1, UTC_TIMESTAMP(6),
+                UTC_TIMESTAMP(6) - INTERVAL g * 1000 MICROSECOND, 'The file is gone.'
+            FROM numbers
+            """,
+            connection);
+        command.Parameters.Add(new MySqlParameter("@queue", MySqlDbType.VarChar) { Value = queue.Name });
+        command.Parameters.Add(new MySqlParameter("@count", MySqlDbType.Int32) { Value = count });
+        command.CommandTimeout = 300;
+
+        await command.ExecuteNonQueryAsync(cancellationToken);
+    }
+
     // Adds one to the count of the store whose connection executes the command, and to none for a command of another
     // connection or for anything else MySqlConnector traces. Called on the thread that sends the command, by every
     // connection of the process.

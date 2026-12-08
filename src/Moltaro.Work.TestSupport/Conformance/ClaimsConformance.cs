@@ -9,10 +9,11 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // makes the item claimable again as another attempt and is taken first, only the current holder writes, a transaction
 // that locks an item delays its completion but no heartbeat, a completion that waits for such a transaction ends
 // cancelled when its token is cancelled and writes nothing (docs/storage.md, "Cancellation"), and the next claimable
-// time is the earliest due time or an ended lease, never a lease end to come; a look also counts the waiting items and
-// says since when the oldest due one is due. A claim also says how long until the earliest waiting item that was not
-// due at its now falls due, counting no due item that a transaction locks and waiting for no lock. Every operation of
-// the store called with a token that is already cancelled ends cancelled and sends no statement.
+// time is the earliest due time or an ended lease, never a lease end to come; a look also counts the waiting items,
+// says since when the oldest due one is due, and counts the dead items, exactly up to 10,000 and as 10,001 above. A claim
+// also says how long until the earliest waiting item that was not due at its now falls due, counting no due item that a
+// transaction locks and waiting for no lock. Every operation of the store called with a token that is already cancelled
+// ends cancelled and sends no statement.
 public abstract class ClaimsConformance
 {
     private readonly ConformanceDatabase _database;
@@ -672,6 +673,56 @@ public abstract class ClaimsConformance
         WorkNextDue dead = await store.GetNextDueAsync(queue, cancellationToken);
         Assert.Equal(1, dead.Depth);
         Assert.InRange(dead.OldestDueAge!.Value, TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20));
+    }
+
+    // The queue of runs has a waiting, a held, a finished and two dead items, and another queue a dead item of its own:
+    // only the two dead items of the queue count.
+    [Fact]
+    public async Task The_dead_items_count_the_dead_items_of_the_queue_and_no_waiting_held_or_finished_one()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run);
+        WorkQueue otherQueue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run);
+        IWorkStore store = _database.CreateStore();
+        Assert.Equal(0, (await store.GetNextDueAsync(queue, cancellationToken)).DeadItems);
+
+        await _database.EnqueueDeadAsync(store, otherQueue, "import-other", cancellationToken);
+        string[] keys = ["import-held", "import-finished", "import-dead-1", "import-dead-2"];
+
+        foreach (string key in keys)
+        {
+            await _database.EnqueueCommittedAsync(store, queue, key, null, cancellationToken);
+        }
+
+        IReadOnlyList<WorkClaim> claims = (await store.ClaimAsync(queue, keys.Length, ConformanceDatabase.Lease, cancellationToken)).Claims;
+        Assert.Equal(keys.Length, claims.Count);
+        WorkClaim finished = claims.Single(claim => claim.Item.Key == "import-finished");
+        Assert.True(await store.CompleteAsync(null, finished, cancellationToken));
+
+        foreach (WorkClaim dead in claims.Where(claim => claim.Item.Key is "import-dead-1" or "import-dead-2"))
+        {
+            Assert.True(await store.GiveUpAsync(null, dead, "The file is gone.", cancellationToken));
+        }
+
+        await _database.EnqueueCommittedAsync(store, queue, "import-waiting", null, cancellationToken);
+
+        Assert.Equal(2, (await store.GetNextDueAsync(queue, cancellationToken)).DeadItems);
+    }
+
+    // The count is exact up to 10,000 and stops at 10,001, which means more than 10,000, so that a look over a pile of
+    // dead items costs no more than over 10,001.
+    [Theory]
+    [InlineData(10000, 10000)]
+    [InlineData(10001, 10001)]
+    [InlineData(10002, 10001)]
+    public async Task The_dead_items_are_counted_exactly_up_to_10000_and_as_10001_above(int dead, long counted)
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run);
+        IWorkStore store = _database.CreateStore();
+        await _database.InsertDeadAsync(queue, dead, cancellationToken);
+
+        Assert.Equal(counted, (await store.GetNextDueAsync(queue, cancellationToken)).DeadItems);
     }
 
     // The contract of IWorkStore: a token that is already cancelled gives a cancelled task, and nothing is written. The

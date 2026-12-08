@@ -287,4 +287,5 @@ measurement program, never by a gating test:
 **Observability.** `System.Diagnostics.Metrics` per queue:
 - depth;
 - the age of the oldest due item;
-- claims, completions, retries, deferrals and dead items.
+- the number of dead items a queue keeps, exact up to 10,000; 10,001 means more than 10,000;
+- claims, completions, retries, deferrals and the items that die.

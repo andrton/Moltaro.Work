@@ -796,6 +796,7 @@ public sealed class WorkWorker
         KeyValuePair<string, object?> tag = WorkMetrics.Tag(Queue);
         WorkMetrics.Depth.Record(next.Depth, tag);
         WorkMetrics.OldestDueAge.Record(next.OldestDueAge?.TotalSeconds ?? 0, tag);
+        WorkMetrics.DeadItems.Record(next.DeadItems, tag);
     }
 
     // Sets the queue's key, so that another member of the group takes claimable work this worker does not. A

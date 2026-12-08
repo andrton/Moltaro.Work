@@ -3,6 +3,20 @@
 
 What changed for a user in each version of Moltaro.Work, newest first.
 
+## 0.4.0
+
+What is new, on all three databases:
+
+- The new gauge `moltaro.work.dead_items`, a `Gauge<long>` in `{item}` tagged with the queue like the others, reports at each look of a worker the number of dead items that its queue keeps, however long ago they died, those already reported to `HandleDeadAsync` included. It is exact up to 10,000; 10,001 means more than 10,000, as `WorkNextDue.MaxDeadItems` says. An item counts until a requeue, or an enqueue that revives a coalescing one, makes it wait again, or until retention deletes it after the queue's `DeadRetention`. The counter `moltaro.work.dead` counts the items as they die, so an item that died before the time range a query reads, or before the process that counted it restarted, shows only in the gauge. The look counts them in the statement it already sends, so no statement is added, but the count adds to the time of every look, up to 10,001 dead items: a look at a queue that keeps 20,000 dead items and nothing waiting took 4.2 ms on PostgreSQL, 6.7 ms on SQL Server and 4.5 ms on MySQL, against 1.6, 3.5 and 3.1 ms at an empty queue, on the machine of [Performance](https://github.com/andrton/Moltaro.Work/blob/v0.4.0/README.md#performance). A backlog of waiting items fills a worker's lanes, so a worker whose claims fill them looks about once per idle bound; dead items fill no lane, so a worker that keeps up with its queue counts them at every look: after each attempt or report that frees a lane when its last claim found nothing more, after each claim or take of reports that took fewer items than its free lanes, and after every batch of a delete pass, besides the look at each idle bound. See [Metrics](https://github.com/andrton/Moltaro.Work/blob/v0.4.0/docs/guide.md#metrics).
+
+Changes of the public contract that an application of 0.3 may meet:
+
+- `WorkNextDue`, which `IWorkStore.GetNextDueAsync` returns, has a new positional parameter, `DeadItems`, last, after `OldestDueAge`, and it is a `required` member. A class that implements `IWorkStore` and constructs `WorkNextDue`, such as a provider outside this repository or a test double, no longer compiles until it sets it, the queue's dead items counted up to the new constant `WorkNextDue.MaxDeadItems`, whichever way it builds the value: a positional construction or a deconstruction of the five values of 0.3 does not compile, and neither does `new WorkNextDue()` or an object initializer that does not set `DeadItems`; `default(WorkNextDue)` still compiles and holds 0 dead items, and a `with` expression keeps the `DeadItems` of the value it copies. An assembly built against 0.3 and not rebuilt fails with a `MissingMethodException` where it constructs or deconstructs `WorkNextDue` positionally, but one that builds it with an object initializer runs and leaves `DeadItems` at 0, so that its workers report `moltaro.work.dead_items` as 0 whatever the queue keeps. A decorator that passes on the `WorkNextDue` of the store it wraps needs no change.
+
+The schema stays at version 2, so the upgrade is a package update, of every Moltaro.Work package of a process together: a provider of 0.3 beside the core of 0.4, which an update of `Moltaro.Work.Hosting` alone brings in, fails at each look of its workers. Processes of 0.3 and 0.4 work side by side, and a rollback goes to 0.3 with nothing to do in the database. Only the workers of 0.4 report `moltaro.work.dead_items`, as [Upgrading from 0.3](https://github.com/andrton/Moltaro.Work/blob/v0.4.0/docs/guide.md#upgrading-from-03) says.
+
+The supported versions are those of 0.3.0, unchanged: .NET 10; PostgreSQL 15, SQL Server 2019 or Azure SQL Database, and MySQL 8.4, or later; Npgsql 10.0.0, Microsoft.Data.SqlClient 6.1.1 with System.Security.Cryptography.Pkcs 10.0.13, MySqlConnector 2.6.1 and the Microsoft.Extensions abstractions 10.0.0, or later; in a generic host, Moltaro.Signals.Hosting 0.1.0 needs Microsoft.Extensions.Hosting.Abstractions 10.0.15.
+
 ## 0.3.0
 
 What is new, on all three databases:

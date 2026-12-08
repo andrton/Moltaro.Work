@@ -601,7 +601,24 @@ The result is the `SignalSetResult` of Moltaro.Signals' set:
   its connection was lost before the host's answer, when the set may have taken effect. Calling
   again once the client is connected is harmless; otherwise the idle bound covers it.
 
+### Upgrading from 0.3
+
+0.4 changes no schema: it needs schema version 2, as 0.2 and 0.3 do, so the upgrade is a package
+update, of every Moltaro.Work package of a process together. A provider of 0.3 beside the core of
+0.4, which an update of `Moltaro.Work.Hosting` alone brings in, fails at each look of its workers
+with a `MissingMethodException`, because the `WorkNextDue` that it constructs has changed.
+Processes of 0.3 and 0.4 work side by side on version 2, because a look of 0.4 only reads
+more, and a rollback to 0.3 needs nothing of the database. Only the workers of 0.4 report the
+gauge `moltaro.work.dead_items`. A class that implements `IWorkStore` and constructs `WorkNextDue`
+sets its new `DeadItems`, which the compiler requires of a positional construction and of an
+object initializer alike. Built against 0.3 and not rebuilt, it fails with a
+`MissingMethodException` where it constructs or deconstructs `WorkNextDue` positionally, and
+reports no dead items where it builds it with an object initializer, as the
+[changelog's section of 0.4.0](../CHANGELOG.md#040) says.
+
 ### Upgrading from 0.2
+
+0.4 needs the same schema version 2, so what this section says of 0.3 holds for 0.4.
 
 0.3 changes no schema: it needs schema version 2, as 0.2 does, so the upgrade is a package
 update. Processes of 0.2 and 0.3 work side by side on version 2, because a claim of 0.3 only
@@ -609,11 +626,12 @@ reads more, and a rollback to 0.2 needs nothing of the database. A queue turns
 `HandleInTransaction` on once every process of the queue runs 0.3, because every process
 declares a queue with the same options. The changes of the public contract, among them those
 that a class implementing `IWorkStore` meets, are listed in the
-[changelog's section of 0.3.0](../CHANGELOG.md#030).
+[changelog's section of 0.3.0](../CHANGELOG.md#030), and those of 0.4 in its
+[section of 0.4.0](../CHANGELOG.md#040).
 
 ### Upgrading from 0.1
 
-0.3 needs the same schema version 2, so what this section says of 0.2 holds for 0.3.
+0.3 and 0.4 need the same schema version 2, so what this section says of 0.2 holds for them.
 
 0.2 needs schema version 2, which adds one table, `moltaro_work_report`, to the tables of 0.1;
 its workers refuse version 1 at their start. So the database comes first, then the workers:
@@ -659,8 +677,8 @@ versions 1 and 2 to a new database, the script of version 2 to a database of 0.1
 
 The changes of the public contract, among them a new outcome `Deferred` that `AttemptEnded`
 reports and a `Failed` that is also raised for a report, are listed in the
-[changelog's section of 0.2.0](../CHANGELOG.md#020), and those of 0.3 in its
-[section of 0.3.0](../CHANGELOG.md#030).
+[changelog's section of 0.2.0](../CHANGELOG.md#020), and those of 0.3 and 0.4 in its sections of
+[0.3.0](../CHANGELOG.md#030) and [0.4.0](../CHANGELOG.md#040).
 
 ## Log lines
 
@@ -726,15 +744,26 @@ of the package `OpenTelemetry.Extensions.Hosting` does the same.
 | `moltaro.work.idle_claims` | Counter, `{item}` | `moltaro_work_idle_claims_total` | The items a worker found only at its idle bound |
 | `moltaro.work.depth` | Gauge, `{item}` | `moltaro_work_depth` | The queue's waiting items, due or not |
 | `moltaro.work.oldest_due_age` | Gauge, `s` | `moltaro_work_oldest_due_age_seconds` | How long the oldest due item has waited, 0 when none is due |
+| `moltaro.work.dead_items` | Gauge, `{item}` | `moltaro_work_dead_items` | The dead items that the queue keeps, however long ago they died: exact up to 10,000; 10,001 means more than 10,000 |
 
 What to know when reading them:
 
 - An item that a signal and the idle bound bring at the same moment counts as an idle claim.
 - `oldest_due_age` includes an item behind a held scope. It rises while a long item holds
   its scope, which is serialization, not a backlog.
+- `dead` counts the items as they die: an increase over a time range misses an item that died
+  before the range began, and a process that restarts counts from zero again. `dead_items`
+  counts the dead items that the queue keeps, however long ago they died, those already reported
+  to `HandleDeadAsync` included. It falls only when a requeue, or an enqueue that revives a
+  coalescing one, makes an item wait again, or when retention deletes it after the queue's
+  `DeadRetention`, 30 days by default. A coalescing item that its give-up revived counts in
+  `dead` only, because it is waiting again. `dead_items` is exact up to 10,000; 10,001 means more
+  than 10,000, because a look counts no further, so that the dead items that a broken handler
+  piles up within the retention cost each look no more than 10,001 do.
 - The gauges come with the question a worker already asks the database, of when its queue
   next has an item to claim, a report to take or an item to delete, so they cost no statement
-  more.
+  more. The count of the dead items adds to the time of every such question, as
+  [Limitations](#limitations) says.
 - Each process reports what its workers last found: the workers of one queue in one process
   write one series.
 - Under a steady backlog, while every claim fills the worker's free lanes, the gauges are
@@ -805,8 +834,16 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **Limits that the schema fixes:** a queue name is at most 100 characters, a key and a scope
   at most 200, and a key or a scope does not end with a space, because SQL Server ignores
   trailing spaces when it compares. [The schema](storage.md#the-schema-version-2).
-- **The question for the next due time grows with the queue:** it counts the queue's waiting
-  items, so its cost grows with them. [The provider contract](storage.md#the-provider-contract).
+- **The question for the next due time grows with the queue:** it counts the queue's waiting items,
+  and its dead items up to 10,001, so its cost grows with them. A backlog of waiting items fills a
+  worker's lanes, so a worker whose claims fill them asks about once per idle bound. Dead items fill
+  no lane, so a worker that keeps up with its queue counts them at every look: after each attempt or
+  report that frees a lane when its last claim found nothing more, after each claim or take of
+  reports that took fewer items than its free lanes, and after every batch of a delete pass, besides
+  the look at each idle bound. At a queue that keeps 20,000 dead items and nothing waiting a look
+  took 4.2 ms on PostgreSQL, 6.7 ms on SQL Server and 4.5 ms on MySQL, against 1.6, 3.5 and 3.1 ms
+  at an empty queue, on the machine of [Performance](../README.md#performance).
+  [The provider contract](storage.md#the-provider-contract).
 - **A scoped claim reads past a crowded scope:** where many items of one scope fall due before
   those of other scopes, a claim reads each of them, and its next due time reads each later item
   of a held scope that falls due before the first item of a free scope.
