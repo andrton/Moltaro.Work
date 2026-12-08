@@ -355,9 +355,9 @@ public abstract class BatchOutcomesConformance
         return write switch
         {
             "complete" => new WorkOutcome(claim, WorkOutcomeKindEnum.Complete),
-            "retry" => new WorkOutcome(claim, WorkOutcomeKindEnum.Retry, TimeSpan.FromSeconds(10), "The invoice was locked."),
+            "retry" => new WorkOutcome(claim, WorkOutcomeKindEnum.Retry, ConformanceDatabase.WriteDelay, "The invoice was locked."),
             "give-up" => new WorkOutcome(claim, WorkOutcomeKindEnum.GiveUp, Reason: "The invoice is gone."),
-            "defer" => new WorkOutcome(claim, WorkOutcomeKindEnum.Release, TimeSpan.FromSeconds(10)),
+            "defer" => new WorkOutcome(claim, WorkOutcomeKindEnum.Release, ConformanceDatabase.WriteDelay),
             _ => new WorkOutcome(claim, WorkOutcomeKindEnum.Release),
         };
     }
@@ -460,8 +460,8 @@ public abstract class BatchOutcomesConformance
 
             if (kind == WorkOutcomeKindEnum.Retry)
             {
-                Assert.True(await store.RetryAsync(null, single, TimeSpan.FromSeconds(10), reason, cancellationToken));
-                outcomes[position] = new WorkOutcome(batch, kind, TimeSpan.FromSeconds(10), reason);
+                Assert.True(await store.RetryAsync(null, single, ConformanceDatabase.WriteDelay, reason, cancellationToken));
+                outcomes[position] = new WorkOutcome(batch, kind, ConformanceDatabase.WriteDelay, reason);
             }
             else
             {
@@ -490,8 +490,9 @@ public abstract class BatchOutcomesConformance
 
     // The twin of the batch has the rows of its twin of the single write: both deleted, or both rows the same, their due
     // times at most span apart. A due time is the database's now of the write that set it, an enqueue's or an outcome's,
-    // plus the same delay in both twins, and every write of the case falls within span; a wrong delay is off by more,
-    // however long the writes take.
+    // plus the same delay in both twins, and every write of the case falls within span. A dropped delay is off by
+    // ConformanceDatabase.WriteDelay, an hour, far longer than any run of a case, so it fails however long the writes
+    // take.
     private static void AssertSameRows(Dictionary<long, ItemRows> rows, long singleId, long batchId, TimeSpan span)
     {
         ItemRows? single = rows.GetValueOrDefault(singleId);

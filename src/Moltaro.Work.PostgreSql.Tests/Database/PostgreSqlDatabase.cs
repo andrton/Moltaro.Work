@@ -249,7 +249,7 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
 
     public override async Task<DateTime> ReadNowAsync(CancellationToken cancellationToken)
     {
-        await using NpgsqlCommand command = DataSource.CreateCommand("SELECT now()");
+        await using NpgsqlCommand command = DataSource.CreateCommand("SELECT statement_timestamp()");
 
         return (DateTime)(await command.ExecuteScalarAsync(cancellationToken))!;
     }
