@@ -43,11 +43,10 @@ wait for the idle bound.
   *Expired*, to delete a batch of expired items; and *Report*, to take due reports, only while a
   lane is free. `GetDeadline` chooses it.
 - **Lanes.** The attempts and reports a worker runs at once; for a batch handler a lane runs one
-  call with a batch of items, one attempt of each, as [How a worker runs a batch](batches.md)
-  shows. A claim fills
-  the lanes when it takes all the items it asked for. While a lane is free the worker waits for
-  its signal with the deadline; while none is free it waits for an attempt or a report to end,
-  with a timer for the deadline, and leaves the signal to another worker.
+  call with a batch of items, one attempt of each, as [How a worker runs a batch](batches.md) shows.
+  A claim fills the lanes when it takes all the items it asked for. While a lane is free the worker
+  waits for its signal with the deadline; while none is free it waits for an attempt or a report to
+  end, with a timer for the deadline, and leaves the signal to another worker.
 
 ## Step by step
 

@@ -1061,7 +1061,8 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // GiveUpSql writes it. reported adds the pending report of each item that became dead, in id order, and freed
     // deletes the scope rows that name the written items, as EndingHold does. The main query reads neither, so
     // PostgreSQL runs them after it in an order it chooses, today freed before reported, as in GiveUpSql. Either order
-    // is safe: no statement of the library locks a report and then a scope row. The statement returns the position of
+    // is safe: every report and scope row of an item is written only under that item's row lock, which this statement
+    // takes first, while a take locks reports alone and a claim locks no report. The statement returns the position of
     // each outcome it wrote, which names the outcome as in HeartbeatSql.
     private const string WriteOutcomesSql =
         """

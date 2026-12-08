@@ -6,7 +6,11 @@ namespace Moltaro.Work.Samples.BatchHandler;
 // {"order":17,"line":3,"quantity":2}.
 internal sealed record LineChange(long Order, int Line, int Quantity)
 {
-    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    // A payload that lacks a field is no line change, so the three are required.
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        RespectRequiredConstructorParameters = true,
+    };
 
     // The change that the payload holds, or null when it holds none.
     public static LineChange? TryParse(string? payload)

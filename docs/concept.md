@@ -69,7 +69,7 @@ dashboard.
 | Lease | The time a claimed item belongs to one worker |
 | Fence | A token issued with each claim; every later write of that holder must present it |
 | Attempt | One claim of an item |
-| Batch | The items of one call of a batch handler |
+| Batch | The items of one call of a batch handler; the bounded batches in which retention deletes are another use of the word |
 | Handler's transaction | Under the queue's option `HandleInTransaction`, the transaction that the worker begins for an attempt: the handler writes and enqueues in it, and the worker writes the attempt's outcome in it, as its last statement, and commits it or rolls it back |
 | Dead item | An item given up after its last attempt, kept with its reason |
 | Report | The call of the queue's handler for a dead item, with the item and its reason: pending from the give-up that made the item dead until a call succeeds |

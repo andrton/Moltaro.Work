@@ -164,7 +164,7 @@ it, as sample 03 does.
 
 | Option of `WorkWorkerOptions` | Default | Range | What it sets |
 | --- | --- | --- | --- |
-| `Lanes` | 1 | 1 to 1000 | The calls of the handler that run at once, each on a lane: an attempt of an item, or for a batch handler one call with a batch, one attempt of each of its items, and reports of dead items. A claim asks for the free lanes times `BatchSize` items, and a take for as many reports as there are free lanes |
+| `Lanes` | 1 | 1 to 1000 | The calls of the handler that run at once, each on a lane: an attempt of an item, or for a batch handler one call with a batch (one attempt of each of its items), and reports of dead items. A claim asks for the free lanes times `BatchSize` items, and a take for as many reports as there are free lanes |
 | `BatchSize` | 1 | 1 to 1000, and `Lanes` × `BatchSize` at most 1000 | The most items one call of a batch handler gets, as [Batch handlers](#batch-handlers) says. A worker on `IWorkHandler` runs one item per call and takes only 1 |
 | `LeaseDuration` | 30 seconds | Above zero, at most the longest timer | The lease that each claim and each heartbeat sets, by the database's clock; also the lease of a report of a dead item, after which another worker may take it |
 | `HeartbeatInterval` | 10 seconds | Above zero, at most half of `LeaseDuration` | How often the worker renews the leases of the items it holds |
@@ -537,14 +537,15 @@ would lose, because it carries no payload, so it enqueues a log item per change.
 
 **How a handler groups its items.** The worker hands the items over in the order of the claim and
 groups nothing: the handler groups them by its own data, as sample 16 groups the changes by their
-order. The items of one group may come in several batches: a group larger than `BatchSize`,
-items that fall due apart, or a claim split over lanes. So a handler's work on a group must hold
-when the group comes in parts, as sample 16's total does, because it recomputes the total of an
-order from the application's rows. The library keeps no order between calls, so two changes of one
-line that come in separate calls may be applied in either order; a handler whose later change must
-win carries a version in its payload and writes only a newer one. On a scoped queue a claim takes
-at most one item per scope, so a batch holds at most one item of each scope, and the items of one
-scope come in separate calls, one after the other.
+order. The items of one group may come in several batches: a group larger than `BatchSize`, items
+that fall due apart, or a claim split over lanes. So a handler's work on a group must hold when the
+group comes in parts, as sample 16's total does, because it recomputes the total of an order from
+the application's rows. The library keeps no order between calls, so two changes of one line that
+come in separate calls may be applied in either order; a handler whose later change must win
+carries a version in its payload and writes only a newer one. Sample 16's lines carry no version,
+so it keeps whichever change it applied last. On a scoped queue a claim takes at most one item per
+scope, so a batch holds at most one item of each scope, and the items of one scope come in separate
+calls, one after the other.
 
 **How batches fill.** The worker never waits to fill a batch: a call gets what was claimable
 together. A batch fills when that many items are due at once: in a backlog, after one transaction
@@ -632,7 +633,8 @@ the lease was not renewed in time. What the worker then writes:
 
 A handler that stops at its token returns `Completed` for the items it finished and `Retry` for the
 rest instead of throwing, so that the finished items are not run again; while the worker releases,
-the rest are released.
+the rest are released. Sample 16 lets its call throw at the token, which is harmless there, because
+applying a change again leaves the same rows.
 
 `AttemptEnded`, the log lines, the counters and the gauges stay per item: a batch raises
 `AttemptEnded` for each of its items after its one outcome command, in the batch's order. An

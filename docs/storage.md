@@ -162,17 +162,17 @@ give-up that replaces a stale report that a take has locked waits for that take,
 item as still held and deletes the report, and then adds the new one; a take skips a report that a
 give-up holds, and no two operations wait for each other in a cycle.
 
-A write of outcomes locks in an order that its SQL takes, never its input's: the items with a key
-in key order, the order of the provider's index of the active keys under its binary collation, then
-the items without a key in id order; after every item, the scope rows and the reports of the items
-it wrote, in an order that no other statement of the library inverts. Each
-provider locks a key through the protocol by which its single writes lock it: PostgreSQL locks the
-item's row. So two writes of outcomes over shared
-items, and a write of outcomes and a caller's transaction that enqueues the batch's keys in key
-order, never wait for each other in a cycle; a single write locks one item, and a heartbeat, a
-claim and a delete of expired items skip a row that another transaction locks. A caller's
-transaction that enqueues several keys of a held batch out of key order can deadlock with the write
-of its outcomes; the database ends one of them, and an ended write of outcomes writes nothing.
+A write of outcomes locks in an order that its SQL takes, never its input's: the items with a key in
+key order, the order of the provider's index of the active keys under its binary collation, then the
+items without a key in id order; after every item, the scope rows and the reports of the items it
+wrote, in an order that no other statement of the library inverts. Each provider locks a key through
+the protocol by which its single writes lock it: PostgreSQL locks the item's row. So two writes of
+outcomes over shared items, and a write of outcomes and a caller's transaction that enqueues the
+batch's keys in key order, never wait for each other in a cycle; a single write locks one item, and
+a heartbeat, a claim and a delete of expired items skip a row that another transaction locks. A
+caller's transaction that enqueues several keys of a held batch out of key order can deadlock with
+the write of its outcomes; the database ends one of them, and an ended write of outcomes writes
+nothing.
 
 PostgreSQL writes the outcomes of a batch; the stores of SQL Server and MySQL do not yet, and their
 `WriteOutcomesAsync` throws `NotSupportedException`.
@@ -259,13 +259,13 @@ costs. A worker sends no statement while it waits; an idle one looks once per id
   reads each later waiting item of a held scope that falls due before the first item of a free
   scope, with a seek of the scope rows for each. A worker whose claim fills its lanes, for a batch
   worker a claim that returns its free lanes × `BatchSize` items, hands that due time on once, at
-  that time, while no lane is free: a set, no statement. When another worker took
-  the item first, that wake costs the woken worker a claim and a look that find nothing, at most
-  once per busy worker that found that time. An item that waits behind a due item of its scope that
-  the claim did not take, because a transaction locks that item, another claim takes it or it lies
-  beyond the claim's count, is counted: its time costs one hand-on, and the woken worker a claim and
-  a look that find nothing, besides what that due item costs already. The next claim does not count
-  it again, because it is due then.
+  that time, while no lane is free: a set, no statement. When another worker took the item first,
+  that wake costs the woken worker a claim and a look that find nothing, at most once per busy
+  worker that found that time. An item that waits behind a due item of its scope that the claim did
+  not take, because a transaction locks that item, another claim takes it or it lies beyond the
+  claim's count, is counted: its time costs one hand-on, and the woken worker a claim and a look
+  that find nothing, besides what that due item costs already. The next claim does not count it
+  again, because it is due then.
 - **A stop.** A stopping worker claims nothing, so it hands on, once, what its last writes made
   claimable and a due time that it knows, such as that of a delayed item whose wake reached only
   it. A hand-on for nothing costs another worker a claim and a look, once per stop; a worker that

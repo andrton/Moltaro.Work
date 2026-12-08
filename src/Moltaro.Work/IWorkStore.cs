@@ -405,10 +405,12 @@ public interface IWorkStore
     /// It locks in an order of its own SQL, never in the order of <paramref name="outcomes"/>: first the items with a
     /// key, in key order, the order of the provider's index of the active keys under its binary collation, through the
     /// protocol by which the provider's single writes lock a key; then the items without a key, in the order of their
-    /// ids; after every item, the scope rows and the reports of the items it wrote, in an order that no other statement of
-    /// the library inverts. Two batch outcomes, or a batch outcome and the single writes, a claim, a heartbeat, a take of
-    /// reports or a delete of expired items, thus never wait for each other in a cycle. A caller's transaction that locks several items of a held batch in another order, such as by enqueues of
-    /// their keys out of key order, can deadlock with it; the command then fails.
+    /// ids; after every item, the scope rows and the reports of the items it wrote, in an order that no other statement
+    /// of the library inverts. Two batch outcomes, or a batch outcome and the single writes, a claim, a heartbeat, a
+    /// take of reports or a delete of expired items, thus never wait for each other in a cycle. A caller's transaction
+    /// that locks several items of a held batch in another order, such as by enqueues of their keys out of key order,
+    /// can deadlock with it. The database then ends one of the two: the caller's transaction, whose enqueue fails with
+    /// the driver's deadlock error, or this command, which writes nothing.
     /// </para>
     /// <para>
     /// A failure leaves every item as it was: the command's transaction is rolled back, and the provider does not try
