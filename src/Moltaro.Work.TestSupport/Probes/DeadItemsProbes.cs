@@ -14,8 +14,8 @@ namespace Moltaro.Work.TestSupport.Probes;
 // requeue and a revive take an item out of it and a refused requeue does not; retention takes out each item it deletes;
 // items that die and wait again while others look keep every count within the queue and leave it exact; a burst of dead
 // items is counted up to WorkNextDue.MaxDeadItems within the bound the suite sets for a look, in the statement the look
-// already sends; a worker reports the gauge at each look; and a store built as 0.3 allowed behaves as the changelog
-// says.
+// already sends; and a worker reports the gauge at each look. That a store cannot leave DeadItems out of an object
+// initializer, WorkNextDueTests of Moltaro.Work.Tests states.
 public abstract class DeadItemsProbes
 {
     private const string DeadItemsGauge = "moltaro.work.dead_items";
@@ -619,32 +619,5 @@ public abstract class DeadItemsProbes
         Assert.Equal(4, measurements.Count(DeadItemsGauge));
         Assert.Equal(2500 + 1500 + 500 + 0, measurements.Sum(DeadItemsGauge));
         Assert.Equal(measurements.Count(DepthGauge), measurements.Count(DeadItemsGauge));
-    }
-
-    // A store written against 0.3 that builds WorkNextDue with an object initializer, as UnfilledDeadItemsWorkStore does,
-    // compiles against 0.4 unchanged, although the changelog says such a class no longer compiles until it passes
-    // DeadItems. Its worker reports the gauge from the default it leaves, for a queue that keeps one dead item.
-    [Fact]
-    public async Task A_store_that_builds_WorkNextDue_as_0_3_allowed_does_not_report_a_queue_with_a_dead_item_as_having_none()
-    {
-        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
-        CancellationToken cancellationToken = deadline.Token;
-        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
-        IWorkStore store = _database.CreateStore();
-        await _database.EnqueueDeadAsync(store, queue, "invoice-7", cancellationToken);
-        await _database.CompleteReportsAsync(queue, cancellationToken);
-        var clock = new FakeClock();
-        DateTimeOffset start = clock.GetUtcNow();
-        await using SignalHost signals = LoopbackSignalHost.Create(clock);
-        var client = new WorkClient(new UnfilledDeadItemsWorkStore(store), signals, clock);
-        var handler = new DelegateHandler((_, _) => Task.FromResult(WorkHandlerResult.Completed));
-        var options = new WorkWorkerOptions();
-        using var measurements = new WorkMeasurements(queue);
-
-        await using var worker = ConformanceWorker.Start(client, queue, handler, options);
-
-        await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
-        Assert.Equal(1, measurements.Count(DeadItemsGauge));
-        Assert.Equal(1, measurements.Last(DeadItemsGauge));
     }
 }

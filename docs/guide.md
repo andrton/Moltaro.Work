@@ -610,7 +610,11 @@ with a `MissingMethodException`, because the `WorkNextDue` that it constructs ha
 Processes of 0.3 and 0.4 work side by side on version 2, because a look of 0.4 only reads
 more, and a rollback to 0.3 needs nothing of the database. Only the workers of 0.4 report the
 gauge `moltaro.work.dead_items`. A class that implements `IWorkStore` and constructs `WorkNextDue`
-passes its new `DeadItems`, as the [changelog's section of 0.4.0](../CHANGELOG.md#040) says.
+sets its new `DeadItems`, which the compiler requires of a positional construction and of an
+object initializer alike. Built against 0.3 and not rebuilt, it fails with a
+`MissingMethodException` where it constructs or deconstructs `WorkNextDue` positionally, and
+reports no dead items where it builds it with an object initializer, as the
+[changelog's section of 0.4.0](../CHANGELOG.md#040) says.
 
 ### Upgrading from 0.2
 
