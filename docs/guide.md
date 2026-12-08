@@ -95,7 +95,10 @@ The details are in [storage, SQL Server](storage.md#sql-server).
 - **Version.** MySQL 8.4 or later, with InnoDB tables. MariaDB is not supported.
 - **Server.** Where binary logging is on, it is row-based, because reads that skip locked rows
   are unsafe for statement-based replication; the worker's check refuses another
-  `binlog_format`.
+  `binlog_format`. Its `max_allowed_packet` holds the outcome command of a batch handler: about
+  28 KB per item at most, when each character of a reason of 4,000 is escaped, so 28 MB for a
+  batch of 1,000, within MySQL's default of 64 MB. A larger command fails, and the items of its
+  batch run again after their leases.
 - **Rights.** Besides its rights on the tables, the database user needs CREATE TEMPORARY
   TABLES; without it the store's operations fail with error 1044. Applying the schema needs
   the right to create tables.
@@ -521,9 +524,8 @@ into batches of at most `BatchSize`, the last one the shorter, and runs each bat
 one lane. It writes the outcomes of a batch in one command, each with its claim's fence. A batch
 of any size costs one claim and one outcome command, and one heartbeat per heartbeat interval
 renews the leases of every item the worker holds; a worker of `BatchSize` 1 sends as many
-statements as a worker on `IWorkHandler`. The outcome command runs on PostgreSQL; the stores of SQL
-Server and MySQL do not write it yet, and their `WriteOutcomesAsync` throws `NotSupportedException`.
-[How a worker runs a batch](explanations/batches.md) follows a batch step by step.
+statements as a worker on `IWorkHandler`. [How a worker runs a batch](explanations/batches.md)
+follows a batch step by step.
 
 **When to use one.** For many small items, where one claim, one call and one outcome command per
 item cost more than the work, and for items that are cheaper to handle together, such as the
@@ -1012,11 +1014,8 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **A batch is never filled by waiting:** a call gets the items that were claimable together, and
   items enqueued apart go to separate calls unless their enqueues delay them to one instant.
   [Batch handlers](#batch-handlers).
-- **No batch handler under `HandleInTransaction`,** and the outcomes of a batch are written on
-  PostgreSQL only: the stores of SQL Server and MySQL do not write them yet, so a batch worker there
-  runs its handler and every outcome command fails, and its items run again after each lease and
-  never finish or die.
-  [Batch handlers](#batch-handlers).
+- **No batch handler under `HandleInTransaction`:** the constructor of a batch worker refuses such a
+  queue, whose items are handled one per transaction. [Batch handlers](#batch-handlers).
 - **A lost lease cancels a whole batch:** the lease of one item that ends cancels the call of its
   batch, and if the handler then throws, every item of the batch spends an attempt.
   [Batch handlers](#batch-handlers).

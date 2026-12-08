@@ -166,16 +166,14 @@ A write of outcomes locks in an order that its SQL takes, never its input's: the
 key order, the order of the provider's index of the active keys under its binary collation, then the
 items without a key in id order; after every item, the scope rows and the reports of the items it
 wrote, in an order that no other statement of the library inverts. Each provider locks a key through
-the protocol by which its single writes lock it: PostgreSQL locks the item's row. So two writes of
-outcomes over shared items, and a write of outcomes and a caller's transaction that enqueues the
-batch's keys in key order, never wait for each other in a cycle; a single write locks one item, and
-a heartbeat, a claim and a delete of expired items skip a row that another transaction locks. A
-caller's transaction that enqueues several keys of a held batch out of key order can deadlock with
-the write of its outcomes; the database ends one of them, and an ended write of outcomes writes
-nothing.
-
-PostgreSQL writes the outcomes of a batch; the stores of SQL Server and MySQL do not yet, and their
-`WriteOutcomesAsync` throws `NotSupportedException`.
+the protocol by which its single writes lock it: PostgreSQL locks the item's row, SQL Server the
+key's entry in the unique index of the active keys and then the row, and MySQL the key's row, the
+row that names the item and then the item's row. So two writes of outcomes over shared items, and
+a write of outcomes and a caller's transaction that enqueues the batch's keys in key order, never
+wait for each other in a cycle; a single write locks one item, and a heartbeat, a claim and a
+delete of expired items skip a row that another transaction locks. A caller's transaction that
+enqueues several keys of a held batch out of key order can deadlock with the write of its
+outcomes; the database ends one of them, and an ended write of outcomes writes nothing.
 
 Three operations change neither an item nor a report. `ApplySchemaAsync` brings the schema to the version that the
 store needs where it is missing or older, through the step of each version it lacks, in order,
@@ -537,8 +535,8 @@ bytes.
   sets the SET options itself, because `sqlcmd` leaves QUOTED_IDENTIFIER OFF. The tables are
   created in the connection's default schema, where the store looks for them. Lock escalation is
   off for the item table, so that a large claim or delete never locks every queue. The report table
-  keeps the default: a statement of a take locks at most 1,000 reports, at most three locks each,
-  below the 5,000 locks of one statement at which SQL Server escalates.
+  keeps the default: a statement of a take or of a write of outcomes locks at most 1,000 reports,
+  at most three locks each, below the 5,000 locks of one statement at which SQL Server escalates.
 - **Isolation.** The store's own transactions run at READ COMMITTED. The caller's transaction of an
   enqueue may run at any isolation.
 - **Errors of an enqueue.** At any isolation an enqueue may fail as a deadlock victim (1205), and
@@ -555,6 +553,20 @@ bytes.
   `SqlException` of error number 0 or 3980, with "Operation cancelled by user." among its errors,
   and of a command not yet sent as an `InvalidOperationException`: that is the caller's
   cancellation, not a database error.
+- **The outcomes of a batch.** One batch of statements. The outcomes travel as one XML parameter,
+  an element per outcome, because SQL Server takes at most 2,100 parameters, and a reason as the
+  base64 of its UTF-16, because XML cannot carry every character, such as U+0001 or U+FFFF, and
+  its parser turns CR LF into LF. A first statement keeps, in a table variable, the outcomes
+  whose item its snapshot shows held with the claim's fence, in the lock order, and the others are
+  refused without a lock: a hold that ended in a commit never comes back, since every claim gives
+  the item a new fence, so the batch of an old holder after a takeover ends at once. A loop then
+  locks the kept items one at a time, in that order, each as its single write locks it: the key's
+  entry in the unique index of the active keys and then the item's row, both `WITH (UPDLOCK)`, so
+  that the row is judged by its latest committed version. One statement would lock in the order of
+  its plan, which no `ORDER BY` fixes. Every item is locked before the deletes and the update of the
+  items, the reports of the give-ups and the deletes of the scope rows. Each outcome's flag comes
+  from the position that the batch returns. A caller's enqueue of the batch's keys out of key
+  order may end it as a deadlock victim (1205).
 - **The handler's transaction.** `BeginTransactionAsync` opens a connection of the store's own and
   begins at READ COMMITTED, which it names, because a pooled connection keeps the isolation of its
   last transaction; under READ_COMMITTED_SNAPSHOT the handler's reads see the latest committed rows
@@ -671,6 +683,23 @@ and, once it committed, leaves its item out with a warning instead of failing wi
   other claims of the queue wait for that row, InnoDB keeps their locks on it as gap locks, and one
   of the two fails as a deadlock victim (1213), as a `MySqlException`: its worker reports it
   through `Failed` and claims again after its `FailureDelay`.
+- **The outcomes of a batch.** One command. The outcomes travel as one JSON parameter, an array
+  per outcome, which `JSON_TABLE` reads; every character of a reason outside ASCII is escaped, so a
+  reason of any character comes back whole. Each character takes at most 7 bytes in the command,
+  6 of its escape and 1 of MySqlConnector's escape of the backslash, so 1,000 outcomes with
+  reasons of 4,000 characters take at most about 28 MB, within the default `max_allowed_packet` of
+  64 MB; a server set lower than a command refuses it, and the items of its batch run again after
+  their leases. The command records in the temporary table the outcomes whose item a consistent
+  read shows held with the claim's fence, and refuses the others without a lock, as on SQL Server.
+  Two single-table `UPDATE … ORDER BY` statements then lock the recorded items one at a time, in
+  the order of their sort, which such an update follows row by row, each through the locking read
+  of a subquery, as its single write locks it: the items with a key in key order, through the
+  key's row, the row that names the item and the item's row, then the items without a key in id
+  order, through the item's row. A third records the mark of each held item, because MySQL assigns
+  the columns of an update of several tables in no promised order. The deletes and the update of
+  the items, the reports of the give-ups in id order and the deletes of the key's rows and of the
+  scope rows come after every lock. A caller's enqueue of the batch's keys out of key order may
+  end it as a deadlock (1213).
 - **The handler's transaction.** `BeginTransactionAsync` opens a connection of the store's own and
   begins at READ COMMITTED, which MySqlConnector sets for the session. MySqlConnector does not see a
   transaction end by a statement of the session, by a statement that commits implicitly or by a

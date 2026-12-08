@@ -360,7 +360,30 @@ public sealed class SqlServerWorkStore : IWorkStore
     /// <inheritdoc/>
     public Task<IReadOnlyList<bool>> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
     {
-        throw new NotSupportedException("The outcomes of a batch are not written on SQL Server yet.");
+        return InOwnTransactionAsync(
+            async (connection, transaction) =>
+            {
+                // The claims of one batch are of one queue, so of one shape.
+                WorkQueue queue = outcomes[0].Claim.Item.Queue;
+
+                await using var write = new SqlCommand(WriteOutcomesSql, connection, transaction);
+                write.Parameters.Add(new SqlParameter("@outcomes", SqlDbType.Xml) { Value = OutcomesXml(outcomes) });
+                write.Parameters.Add(QueueParameter(queue));
+                write.Parameters.Add(new SqlParameter("@coalescing", SqlDbType.Bit) { Value = queue.Shape == WorkShapeEnum.Coalescing });
+                write.Parameters.Add(new SqlParameter("@run", SqlDbType.Bit) { Value = queue.Shape == WorkShapeEnum.Run });
+
+                await using SqlDataReader reader = await write.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                var written = new bool[outcomes.Count];
+
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    written[reader.GetInt32(0)] = true;
+                }
+
+                return (IReadOnlyList<bool>)written;
+            },
+            commitWithoutToken: false,
+            cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -1044,6 +1067,156 @@ public sealed class SqlServerWorkStore : IWorkStore
             attempts = attempts - 1
         """);
 
+    // The outcomes of a batch, in one batch of statements. The list of OutcomesXml carries one element per outcome: its
+    // position, the claim's id and fence, its kind, 1 complete, 2 retry, 3 give-up or 4 release as WorkOutcomeKindEnum
+    // numbers them, its delay and its reason, each read only where the single write of its kind takes it. The claims are
+    // of one queue, whose shape @coalescing and @run give.
+    //
+    // The insert into @outcome keeps the outcomes whose item the statement's snapshot shows held with the claim's
+    // fence, with the item's scope and active key, in the lock order: the items with a key in key order, the order of
+    // the unique index of the active keys under the column's binary collation, then those without one in id order. An
+    // INSERT ... SELECT ... ORDER BY gives the identity in the order of its ORDER BY. The snapshot waits for no lock. An
+    // outcome that it leaves out is refused without a lock: its claim's hold ended in a commit, and never comes back,
+    // because every claim gives the item a new fence. So the batch of an old holder after a takeover ends at once.
+    //
+    // The loop then locks the kept outcomes one at a time, in that order, as a single write locks its item: the entry of
+    // the key in the unique index of the active keys WITH (UPDLOCK), as LockKeyEntry does, then the item's row WITH
+    // (UPDLOCK), which waits for a transaction that locks it, such as a caller's enqueue of the key, and judges its
+    // latest committed version. held marks an item still held with the claim's fence, and again_due_at records the mark
+    // that the row has then, so that a mark that an enqueue committed meanwhile is the one kept or applied, and the
+    // current holder is never refused for the lock. One statement that locked every row would lock them in the order of
+    // its plan, which no ORDER BY fixes; the loop fixes it. Every item is locked before an item, a report or a scope row
+    // is written, and the locks are kept until the commit.
+    //
+    // The writes then touch only the locked rows. The delete removes a completed log item and a completed coalescing
+    // item without a mark; the update writes every other held outcome, each column as the single write of its kind
+    // sets it, every expression reading the row as it was before the update: a completed run is finished, a completed
+    // coalescing item with a mark waits at the mark's due time, a retry and a release wait after their delay, and a
+    // give-up is dead, or revives a coalescing item with a mark, as GiveUpSql writes it. Each item that became dead gets
+    // its pending report as GiveUpSql gives it one, and the scope rows that name the written items are deleted, as
+    // FreeScope deletes them. The last statement returns the position of each outcome written, which names the outcome
+    // as in HeartbeatSql.
+    private static readonly string WriteOutcomesSql =
+        $"""
+        SET NOCOUNT ON;
+        {Now}
+        DECLARE @outcome TABLE (
+            lock_order int IDENTITY(1, 1) PRIMARY KEY,
+            position int NOT NULL,
+            id bigint NOT NULL,
+            fence bigint NOT NULL,
+            kind tinyint NOT NULL,
+            delay_seconds int NOT NULL,
+            delay_microseconds int NOT NULL,
+            reason nvarchar(4000) NULL,
+            scope nvarchar(200) COLLATE Latin1_General_100_BIN2 NULL,
+            active_key nvarchar(200) COLLATE Latin1_General_100_BIN2 NULL,
+            again_due_at datetime2(6) NULL,
+            held bit NOT NULL DEFAULT 0);
+
+        INSERT INTO @outcome (position, id, fence, kind, delay_seconds, delay_microseconds, reason, scope, active_key)
+        SELECT listed.position, listed.id, listed.fence, listed.kind, listed.delay_seconds, listed.delay_microseconds,
+            listed.reason, item.scope, item.active_key
+        FROM (
+            SELECT
+                outcome.value('@p', 'int') AS position,
+                outcome.value('@i', 'bigint') AS id,
+                outcome.value('@f', 'bigint') AS fence,
+                outcome.value('@k', 'tinyint') AS kind,
+                outcome.value('@s', 'int') AS delay_seconds,
+                outcome.value('@u', 'int') AS delay_microseconds,
+                CAST(outcome.value('xs:base64Binary(@r)', 'varbinary(max)') AS nvarchar(4000)) AS reason
+            FROM @outcomes.nodes('/o') AS list(outcome)
+        ) AS listed
+        JOIN moltaro_work_item AS item WITH (FORCESEEK) ON item.id = listed.id
+        WHERE item.state = 2 AND item.fence = listed.fence
+        ORDER BY CASE WHEN item.active_key IS NULL THEN 1 ELSE 0 END, item.active_key, item.id;
+
+        DECLARE @count int = @@ROWCOUNT;
+        DECLARE @next int = 1;
+        DECLARE @lock_key nvarchar(200);
+        DECLARE @entry_id bigint;
+
+        WHILE @next <= @count
+        BEGIN
+            SELECT @lock_key = active_key FROM @outcome WHERE lock_order = @next;
+
+            SELECT @entry_id = id
+            FROM moltaro_work_item WITH (UPDLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
+            WHERE queue = @queue AND active_key = @lock_key AND active_key IS NOT NULL;
+
+            UPDATE outcome
+            SET held = 1,
+                again_due_at = item.again_due_at
+            FROM @outcome AS outcome
+            JOIN moltaro_work_item AS item WITH (UPDLOCK, FORCESEEK) ON item.id = outcome.id
+            WHERE outcome.lock_order = @next AND item.state = 2 AND item.fence = outcome.fence;
+
+            SET @next += 1;
+        END;
+
+        DELETE item
+        FROM @outcome AS outcome
+        JOIN moltaro_work_item AS item WITH (FORCESEEK) ON item.id = outcome.id
+        WHERE outcome.held = 1
+            AND outcome.kind = 1 AND @run = 0 AND (@coalescing = 0 OR outcome.again_due_at IS NULL);
+
+        UPDATE item
+        SET state = CASE
+                WHEN outcome.kind = 1 AND @run = 1 THEN 3
+                WHEN outcome.kind = 3 AND outcome.again_due_at IS NULL THEN 4
+                ELSE 1
+            END,
+            active_key = CASE
+                WHEN outcome.kind = 1 AND @run = 1 THEN NULL
+                WHEN outcome.kind = 3 AND @coalescing = 0 THEN NULL
+                ELSE item.active_key
+            END,
+            due_at = CASE
+                WHEN outcome.kind IN (2, 4)
+                    THEN DATEADD(microsecond, outcome.delay_microseconds, DATEADD(second, outcome.delay_seconds, @now))
+                ELSE COALESCE(outcome.again_due_at, item.due_at)
+            END,
+            again_due_at = CASE WHEN outcome.kind IN (1, 3) THEN NULL ELSE item.again_due_at END,
+            lease_until = NULL,
+            attempts = CASE
+                WHEN outcome.kind = 4 THEN item.attempts - 1
+                WHEN outcome.kind IN (1, 3) AND outcome.again_due_at IS NOT NULL THEN 0
+                ELSE item.attempts
+            END,
+            finished_at = CASE
+                WHEN outcome.kind = 1 AND @run = 1 THEN @now
+                WHEN outcome.kind = 3 AND outcome.again_due_at IS NULL THEN @now
+                ELSE item.finished_at
+            END,
+            reason = CASE WHEN outcome.kind IN (2, 3) THEN outcome.reason ELSE item.reason END
+        FROM @outcome AS outcome
+        JOIN moltaro_work_item AS item WITH (FORCESEEK) ON item.id = outcome.id
+        WHERE outcome.held = 1
+            AND NOT (outcome.kind = 1 AND @run = 0 AND (@coalescing = 0 OR outcome.again_due_at IS NULL));
+
+        UPDATE report
+        SET fence = outcome.fence,
+            due_at = @now
+        FROM @outcome AS outcome
+        JOIN moltaro_work_report AS report WITH (FORCESEEK) ON report.item_id = outcome.id
+        WHERE outcome.held = 1 AND outcome.kind = 3 AND outcome.again_due_at IS NULL;
+
+        INSERT INTO moltaro_work_report (item_id, queue, fence, due_at)
+        SELECT outcome.id, @queue, outcome.fence, @now
+        FROM @outcome AS outcome
+        WHERE outcome.held = 1 AND outcome.kind = 3 AND outcome.again_due_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM moltaro_work_report AS report WHERE report.item_id = outcome.id);
+
+        DELETE hold
+        FROM @outcome AS outcome
+        JOIN moltaro_work_scope AS hold WITH (FORCESEEK)
+            ON hold.queue = @queue AND hold.scope = outcome.scope AND hold.item_id = outcome.id
+        WHERE outcome.held = 1;
+
+        SELECT position FROM @outcome WHERE held = 1;
+        """;
+
     // A requeued item is waiting at once, with its attempts at zero and its reason kept. A log or run item takes
     // its key back: where an active item of the queue has that key, the unique index on queue and active_key refuses
     // the statement with a duplicate key, also once an enqueue of the key that the statement waited for has committed,
@@ -1616,14 +1789,51 @@ public sealed class SqlServerWorkStore : IWorkStore
     // 3650 days, but the microseconds of about 35 minutes only.
     private static SqlParameter[] DurationParameters(string name, TimeSpan duration)
     {
+        (int seconds, int microseconds) = SecondsAndMicroseconds(duration);
+
         return
         [
-            new SqlParameter($"@{name}_seconds", SqlDbType.Int) { Value = checked((int)(duration.Ticks / TimeSpan.TicksPerSecond)) },
-            new SqlParameter($"@{name}_microseconds", SqlDbType.Int)
-            {
-                Value = (int)(duration.Ticks % TimeSpan.TicksPerSecond / TimeSpan.TicksPerMicrosecond),
-            },
+            new SqlParameter($"@{name}_seconds", SqlDbType.Int) { Value = seconds },
+            new SqlParameter($"@{name}_microseconds", SqlDbType.Int) { Value = microseconds },
         ];
+    }
+
+    // A duration as whole seconds and the microseconds left over, truncated, as DurationParameters and OutcomesXml pass
+    // it.
+    private static (int Seconds, int Microseconds) SecondsAndMicroseconds(TimeSpan duration)
+    {
+        return (
+            checked((int)(duration.Ticks / TimeSpan.TicksPerSecond)),
+            (int)(duration.Ticks % TimeSpan.TicksPerSecond / TimeSpan.TicksPerMicrosecond));
+    }
+
+    // The outcomes of a batch as the one XML parameter of WriteOutcomesSql, which reads it with nodes(): an element per
+    // outcome, with its position, its claim's id and fence, its kind, its delay as SecondsAndMicroseconds splits it, and
+    // its reason, where it has one, as the base64 of its UTF-16. XML cannot carry every character that a reason may
+    // hold, such as U+0001 or U+FFFF, and its parser turns CR LF into LF, so a reason travels as bytes. One parameter
+    // for the whole list, because SQL Server takes at most 2,100 parameters, fewer than five for each of 1,000 outcomes.
+    private static string OutcomesXml(IReadOnlyList<WorkOutcome> outcomes)
+    {
+        var list = new StringBuilder();
+
+        for (int position = 0; position < outcomes.Count; position++)
+        {
+            WorkOutcome outcome = outcomes[position];
+            (int seconds, int microseconds) = SecondsAndMicroseconds(outcome.Delay);
+
+            list.Append(
+                CultureInfo.InvariantCulture,
+                $"<o p=\"{position}\" i=\"{outcome.Claim.Item.Id}\" f=\"{outcome.Claim.Fence}\" k=\"{(int)outcome.Kind}\" s=\"{seconds}\" u=\"{microseconds}\"");
+
+            if (outcome.Reason is not null)
+            {
+                list.Append(" r=\"").Append(Convert.ToBase64String(Encoding.Unicode.GetBytes(outcome.Reason))).Append('"');
+            }
+
+            list.Append("/>");
+        }
+
+        return list.ToString();
     }
 
     // The table variable of the item whose hold a fenced write ended, with the columns that name its scope row, and

@@ -1,7 +1,9 @@
+using System.Buffers;
 using System.Data;
 using System.Data.Common;
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using MySqlConnector;
 
 namespace Moltaro.Work.MySql;
@@ -375,7 +377,31 @@ public sealed class MySqlWorkStore : IWorkStore
     /// <inheritdoc/>
     public Task<IReadOnlyList<bool>> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
     {
-        throw new NotSupportedException("The outcomes of a batch are not written on MySQL yet.");
+        return InOwnTransactionAsync(
+            async (connection, transaction) =>
+            {
+                // The claims of one batch are of one queue, so of one shape.
+                WorkQueue queue = outcomes[0].Claim.Item.Queue;
+
+                await using var write = new MySqlCommand(WriteOutcomesSql, connection, transaction);
+                write.Parameters.Add(new MySqlParameter("@outcomes", MySqlDbType.JSON) { Value = OutcomesJson(outcomes) });
+                write.Parameters.Add(QueueParameter(queue));
+                write.Parameters.Add(new MySqlParameter("@coalescing", MySqlDbType.Bool) { Value = queue.Shape == WorkShapeEnum.Coalescing });
+                write.Parameters.Add(new MySqlParameter("@run", MySqlDbType.Bool) { Value = queue.Shape == WorkShapeEnum.Run });
+
+                await using MySqlDataReader reader = await write.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                var written = new bool[outcomes.Count];
+
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    // FOR ORDINALITY counts from 1.
+                    written[(int)reader.GetInt64(0) - 1] = true;
+                }
+
+                return (IReadOnlyList<bool>)written;
+            },
+            commitWithoutToken: false,
+            cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -516,7 +542,8 @@ public sealed class MySqlWorkStore : IWorkStore
     // a requeue puts back, the expired items of a delete, the reports a take locked. A statement may read it once only
     // (1137). MySQL creates it without committing the transaction, and a pooled connection whose application turned
     // ConnectionReset off keeps it, so each command creates it where it is missing and empties it first. position orders
-    // its rows, in the order of their insert; flag marks a row as the operation decides it, as each statement says.
+    // its rows, in the order of their insert; flag marks a row as the operation decides it, as each statement says; kind,
+    // delay and reason carry the outcomes of a batch.
     //
     // Every UPDATE and DELETE that joins it to another table, the item table, the scope table or a table of the active
     // keys, names it first and reads the other table through its primary key, moltaro_work_step STRAIGHT_JOIN <table>
@@ -537,6 +564,9 @@ public sealed class MySqlWorkStore : IWorkStore
             scope    varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
             item_key varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
             flag     tinyint     NULL,
+            kind     tinyint     NULL,
+            delay    bigint      NULL,
+            reason   text        CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
             PRIMARY KEY (position)
         );
         DELETE FROM moltaro_work_step;
@@ -1059,6 +1089,138 @@ public sealed class MySqlWorkStore : IWorkStore
             item.due_at = UTC_TIMESTAMP(6) + INTERVAL @delay MICROSECOND,
             item.lease_until = NULL,
             item.attempts = item.attempts - 1;
+        """;
+
+    // The outcomes of a batch, in one command. The JSON of OutcomesJson carries one outcome per element, which
+    // JSON_TABLE numbers from 1 as its position: the claim's id and fence, its kind, 1 complete, 2 retry, 3 give-up or 4
+    // release as WorkOutcomeKindEnum numbers them, its delay in microseconds and its reason, each read only where the
+    // single write of its kind takes it; a value that is missing or does not fit its column fails the command instead of
+    // becoming NULL. The claims are of one queue, whose shape @coalescing and @run give.
+    //
+    // The insert records the outcomes whose item a consistent read shows held with the claim's fence, with the item's
+    // key and scope: at READ COMMITTED, where the store's transactions run, an INSERT ... SELECT reads its source without
+    // a lock. An outcome that it leaves out is refused without a lock: its claim's hold ended in a commit, and never comes
+    // back, because every claim gives the item a new fence. So the batch of an old holder after a takeover ends at once.
+    //
+    // The two updates of flag then lock the recorded items one at a time, as the single writes lock them, in the order
+    // of their ORDER BY, which a single-table UPDATE follows row by row, its subquery's locking read included: the items
+    // with a key in key order, the order of the primary keys of the key's tables under utf8mb4_0900_bin, each through
+    // the key's row, the row that names the item and the item's row, as LockHeldThroughKeySql locks them; then the items
+    // without a key in id order, through the item's row. Each locking read waits for a transaction that locks one of its
+    // rows, such as a caller's enqueue of the key, and judges the rows by their latest committed version: flag 2 where
+    // the item is still held with the claim's fence, 1 where it is not, and NULL where a row is gone. Every item is
+    // locked before an item, a report, a key's row or a scope row is written, and the locks are kept until the commit.
+    //
+    // The next update records the mark of each held item in at, read after the locks, so as the latest commit left it:
+    // MySQL assigns the columns of an update of several tables in no promised order, so the write cannot read the mark
+    // from the row that it changes. The delete removes a completed log item and a completed coalescing item without a
+    // mark; the update writes every other held outcome, each column as the single write of its kind sets it: a completed
+    // run is finished, a completed coalescing item with a mark waits at the mark's due time, a retry and a release wait
+    // after their delay, and a give-up is dead, or revives a coalescing item with a mark, as GiveUp writes it. Each item
+    // that became dead gets its pending report as GiveUp gives it one, in id order; the key's rows of each item that
+    // gives its key up are deleted, as FreeKey deletes them, and the scope rows of the written items, as EndingHold
+    // deletes them. The one result set comes last, as in every command of the store: the position of each outcome
+    // written.
+    private static readonly string WriteOutcomesSql =
+        $"""
+        {Step}
+        INSERT INTO moltaro_work_step (position, id, fence, kind, delay, reason, item_key, scope)
+        SELECT outcome.position, outcome.id, outcome.fence, outcome.kind, outcome.delay, outcome.reason, item.item_key, item.scope
+        FROM JSON_TABLE(
+            @outcomes,
+            '$[*]' COLUMNS (
+                position FOR ORDINALITY,
+                id bigint PATH '$[0]' ERROR ON EMPTY ERROR ON ERROR,
+                fence bigint PATH '$[1]' ERROR ON EMPTY ERROR ON ERROR,
+                kind tinyint PATH '$[2]' ERROR ON EMPTY ERROR ON ERROR,
+                delay bigint PATH '$[3]' ERROR ON EMPTY ERROR ON ERROR,
+                reason text CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin PATH '$[4]' ERROR ON EMPTY ERROR ON ERROR)
+        ) AS outcome
+        STRAIGHT_JOIN moltaro_work_item AS item FORCE INDEX (PRIMARY) ON item.id = outcome.id
+        WHERE item.state = 2 AND item.fence = outcome.fence;
+
+        UPDATE moltaro_work_step AS step
+        SET step.flag = (
+            SELECT IF(item.state = 2 AND item.fence = step.fence, 2, 1)
+            FROM moltaro_work_active_key AS held_key
+            STRAIGHT_JOIN moltaro_work_key_item AS held_item ON held_item.queue = held_key.queue AND held_item.item_key = held_key.item_key
+            STRAIGHT_JOIN moltaro_work_item AS item ON item.id = held_item.item_id
+            WHERE held_key.queue = @queue AND held_key.item_key = step.item_key AND held_item.item_id = step.id
+            FOR UPDATE)
+        WHERE step.item_key IS NOT NULL
+        ORDER BY step.item_key, step.id;
+
+        UPDATE moltaro_work_step AS step
+        SET step.flag = (
+            SELECT IF(item.state = 2 AND item.fence = step.fence, 2, 1)
+            FROM moltaro_work_item AS item
+            WHERE item.id = step.id
+            FOR UPDATE)
+        WHERE step.item_key IS NULL
+        ORDER BY step.id;
+
+        UPDATE moltaro_work_step AS step
+        STRAIGHT_JOIN moltaro_work_item AS item FORCE INDEX (PRIMARY) ON item.id = step.id
+        SET step.at = item.again_due_at
+        WHERE step.flag = 2;
+
+        DELETE item
+        FROM moltaro_work_step AS step
+        STRAIGHT_JOIN moltaro_work_item AS item FORCE INDEX (PRIMARY) ON item.id = step.id
+        WHERE step.flag = 2 AND step.kind = 1 AND NOT @run AND (NOT @coalescing OR step.at IS NULL);
+
+        UPDATE moltaro_work_step AS step
+        STRAIGHT_JOIN moltaro_work_item AS item FORCE INDEX (PRIMARY) ON item.id = step.id
+        SET item.state = CASE
+                WHEN step.kind = 1 AND @run THEN 3
+                WHEN step.kind = 3 AND step.at IS NULL THEN 4
+                ELSE 1
+            END,
+            item.due_at = CASE
+                WHEN step.kind IN (2, 4) THEN UTC_TIMESTAMP(6) + INTERVAL step.delay MICROSECOND
+                ELSE COALESCE(step.at, item.due_at)
+            END,
+            item.again_due_at = CASE WHEN step.kind IN (1, 3) THEN NULL ELSE item.again_due_at END,
+            item.lease_until = NULL,
+            item.attempts = CASE
+                WHEN step.kind = 4 THEN item.attempts - 1
+                WHEN step.kind IN (1, 3) AND step.at IS NOT NULL THEN 0
+                ELSE item.attempts
+            END,
+            item.finished_at = CASE
+                WHEN step.kind = 1 AND @run THEN UTC_TIMESTAMP(6)
+                WHEN step.kind = 3 AND step.at IS NULL THEN UTC_TIMESTAMP(6)
+                ELSE item.finished_at
+            END,
+            item.reason = CASE WHEN step.kind IN (2, 3) THEN step.reason ELSE item.reason END
+        WHERE step.flag = 2 AND NOT (step.kind = 1 AND NOT @run AND (NOT @coalescing OR step.at IS NULL));
+
+        INSERT INTO moltaro_work_report (item_id, queue, fence, due_at)
+        SELECT step.id, @queue, step.fence, UTC_TIMESTAMP(6)
+        FROM moltaro_work_step AS step
+        WHERE step.flag = 2 AND step.kind = 3 AND step.at IS NULL
+        ORDER BY step.id
+        ON DUPLICATE KEY UPDATE fence = step.fence, due_at = UTC_TIMESTAMP(6);
+
+        DELETE held_key
+        FROM moltaro_work_step AS step
+        STRAIGHT_JOIN moltaro_work_active_key AS held_key FORCE INDEX (PRIMARY)
+            ON held_key.queue = @queue AND held_key.item_key = step.item_key
+        WHERE step.flag = 2 AND (step.kind = 1 AND (NOT @coalescing OR step.at IS NULL) OR step.kind = 3 AND NOT @coalescing);
+
+        DELETE held_item
+        FROM moltaro_work_step AS step
+        STRAIGHT_JOIN moltaro_work_key_item AS held_item FORCE INDEX (PRIMARY)
+            ON held_item.queue = @queue AND held_item.item_key = step.item_key AND held_item.item_id = step.id
+        WHERE step.flag = 2 AND (step.kind = 1 AND (NOT @coalescing OR step.at IS NULL) OR step.kind = 3 AND NOT @coalescing);
+
+        DELETE hold
+        FROM moltaro_work_step AS step
+        STRAIGHT_JOIN moltaro_work_scope AS hold FORCE INDEX (PRIMARY)
+            ON hold.queue = @queue AND hold.scope = step.scope AND hold.item_id = step.id
+        WHERE step.flag = 2;
+
+        SELECT position FROM moltaro_work_step WHERE flag = 2;
         """;
 
     // A requeued item is waiting at once, with its attempts at zero and its reason kept, in one command. The dead
@@ -1748,6 +1910,44 @@ public sealed class MySqlWorkStore : IWorkStore
     private static long ToMicroseconds(TimeSpan duration)
     {
         return duration.Ticks / TimeSpan.TicksPerMicrosecond;
+    }
+
+    // The outcomes of a batch as the one JSON parameter of WriteOutcomesSql, which reads it with JSON_TABLE: an array per
+    // outcome of its claim's id and fence, its kind, its delay in microseconds and its reason, or null where it has none.
+    // Utf8JsonWriter escapes every character outside ASCII, so a reason of any character, U+0001 and U+FFFF among them,
+    // comes back whole, at most 7 bytes for each of its UTF-16 characters once MySqlConnector escapes the backslash.
+    private static string OutcomesJson(IReadOnlyList<WorkOutcome> outcomes)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartArray();
+
+            foreach (WorkOutcome outcome in outcomes)
+            {
+                writer.WriteStartArray();
+                writer.WriteNumberValue(outcome.Claim.Item.Id);
+                writer.WriteNumberValue(outcome.Claim.Fence);
+                writer.WriteNumberValue((int)outcome.Kind);
+                writer.WriteNumberValue(ToMicroseconds(outcome.Delay));
+
+                if (outcome.Reason is null)
+                {
+                    writer.WriteNullValue();
+                }
+                else
+                {
+                    writer.WriteStringValue(outcome.Reason);
+                }
+
+                writer.WriteEndArray();
+            }
+
+            writer.WriteEndArray();
+        }
+
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
     }
 
     private static string ReadSchemaScript(int version)
