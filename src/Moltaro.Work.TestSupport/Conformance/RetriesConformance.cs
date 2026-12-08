@@ -13,9 +13,10 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // with its reason until a requeue, and counts among the dead items of its queue until then; a lease lost on the last
 // attempt makes the item dead without its handler; a stop releases what runs and wakes another worker; that state lives
 // in the item, not in a store or a worker; every write is fenced, a defer too, and with the current fence it waits for
-// a lock and keeps or applies a mark; a dead coalescing item is revived by an enqueue; and the longest durations end at
-// their whole length. The worker reports a retry, a give-up and a release of each attempt, a failure after an attempt's
-// timeout is recorded as the timeout, and a handler that outlives its lease loses the item.
+// a lock and keeps or applies a mark; a dead coalescing item is revived by an enqueue, which takes it out of the dead
+// items of its queue; and the longest durations end at their whole length. The worker reports a retry, a give-up and a
+// release of each attempt, a failure after an attempt's timeout is recorded as the timeout, and a handler that outlives
+// its lease loses the item.
 public abstract class RetriesConformance
 {
     private readonly ConformanceDatabase _database;
@@ -785,6 +786,27 @@ public abstract class RetriesConformance
         Assert.Equal(0, before.Depth);
 
         Assert.Equal(WorkRequeueStatusEnum.Requeued, await store.RequeueAsync(queue, dead.ItemId, cancellationToken));
+
+        WorkNextDue after = await store.GetNextDueAsync(queue, cancellationToken);
+        Assert.Equal(0, after.DeadItems);
+        Assert.Equal(1, after.Depth);
+    }
+
+    // The enqueue of its key revives the dead coalescing item, which waits again: the look counts it in the depth and no
+    // longer among the dead items.
+    [Fact]
+    public async Task An_enqueue_that_revives_a_dead_coalescing_item_takes_it_out_of_the_dead_items_of_its_queue()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "invoice-7", cancellationToken);
+        WorkNextDue before = await store.GetNextDueAsync(queue, cancellationToken);
+        Assert.Equal(1, before.DeadItems);
+        Assert.Equal(0, before.Depth);
+
+        WorkEnqueueResult revived = await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
+        Assert.Equal(new WorkEnqueueResult(WorkEnqueueStatusEnum.Added, dead.ItemId), revived);
 
         WorkNextDue after = await store.GetNextDueAsync(queue, cancellationToken);
         Assert.Equal(0, after.DeadItems);
