@@ -37,8 +37,8 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
     // commands of every connection of the process.
     private readonly Lock _storeLock = new();
 
-    // The data sources of the stores made for one case, which count their statements or reach no server, disposed with
-    // the database.
+    // The data sources of the stores and the connections made for one case, which count their statements or reach no
+    // server, disposed with the database.
     private readonly List<MySqlDataSource> _storeDataSources = [];
 
     // The count of each counting store, by the server's id of each connection that its data source opened: the
@@ -117,31 +117,14 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
         return new MySqlWorkStore(DataSource);
     }
 
-    // The store's data source tells this project the server's id of each connection it opens, new or taken from its
-    // pool. MySqlConnector traces each command as an activity "Execute" that carries that id, and the COMMIT of a
-    // transaction as "Commit"; its BEGIN it does not trace. The listener counts each "Execute" of a connection of a
-    // counting store when it is asked whether to sample it, and samples nothing, so no activity is created.
     public override IWorkStore CreateStore(StatementCount statements)
     {
-        var builder = new MySqlDataSourceBuilder(ConnectionString);
-        builder.UseConnectionOpenedCallback((context, _) =>
-        {
-            lock (_storeLock)
-            {
-                _statements[context.Connection.ServerThread] = statements;
-            }
+        return new MySqlWorkStore(CreateCountingDataSource(statements));
+    }
 
-            return ValueTask.CompletedTask;
-        });
-        MySqlDataSource dataSource = builder.Build();
-
-        lock (_storeLock)
-        {
-            _storeDataSources.Add(dataSource);
-            _listener ??= ListenToMySqlConnector();
-        }
-
-        return new MySqlWorkStore(dataSource);
+    public override async Task<DbConnection> OpenConnectionAsync(StatementCount statements, CancellationToken cancellationToken)
+    {
+        return await CreateCountingDataSource(statements).OpenConnectionAsync(cancellationToken);
     }
 
     // The database's server, but on port 1 of the loopback address, where no server listens: every connection is refused.
@@ -161,6 +144,33 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
     public override async Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken)
     {
         return await DataSource.OpenConnectionAsync(cancellationToken);
+    }
+
+    // The data source tells this project the server's id of each connection it opens, new or taken from its pool.
+    // MySqlConnector traces each command as an activity "Execute" that carries that id, and the COMMIT of a transaction
+    // as "Commit"; its BEGIN it does not trace. The listener counts each "Execute" of a connection of a counting data
+    // source when it is asked whether to sample it, and samples nothing, so no activity is created.
+    private MySqlDataSource CreateCountingDataSource(StatementCount statements)
+    {
+        var builder = new MySqlDataSourceBuilder(ConnectionString);
+        builder.UseConnectionOpenedCallback((context, _) =>
+        {
+            lock (_storeLock)
+            {
+                _statements[context.Connection.ServerThread] = statements;
+            }
+
+            return ValueTask.CompletedTask;
+        });
+        MySqlDataSource dataSource = builder.Build();
+
+        lock (_storeLock)
+        {
+            _storeDataSources.Add(dataSource);
+            _listener ??= ListenToMySqlConnector();
+        }
+
+        return dataSource;
     }
 
     // KILL takes the connection's id as a literal, and only marks the connection to be killed; the case waits until its

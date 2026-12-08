@@ -50,6 +50,11 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     // An open connection to the database, for a transaction of the caller. The caller disposes it.
     public abstract Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken);
 
+    // As above, over a data source of its own whose commands, and no other's, add to statements, as CreateStore of a
+    // StatementCount counts them: for a transaction of the caller in which a store's command is counted. The data source
+    // is disposed with the database.
+    public abstract Task<DbConnection> OpenConnectionAsync(StatementCount statements, CancellationToken cancellationToken);
+
     // Every row of the schema's version table, in order: one row, the schema's version, once a call or a script
     // completed.
     public async Task<List<int>> ReadSchemaVersionsAsync(CancellationToken cancellationToken)

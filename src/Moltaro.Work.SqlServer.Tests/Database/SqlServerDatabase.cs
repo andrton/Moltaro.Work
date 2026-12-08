@@ -32,8 +32,8 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
     // Guards _storeDataSources, _statements and _commands, which the cases of the run reach at once.
     private readonly Lock _storeLock = new();
 
-    // The data sources of the stores made for one case, which count their statements or reach no server, disposed with
-    // the run.
+    // The data sources of the stores and the connections made for one case, which count their statements or reach no
+    // server, disposed with the run.
     private readonly List<DbDataSource> _storeDataSources = [];
 
     // The count of each counting store, by the Application Name of its data source's connections.
@@ -124,23 +124,16 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         return new SqlServerWorkStore(DataSource);
     }
 
-    // The store's data source names its connections with an Application Name of their own, which also gives them a pool
-    // of their own. SqlClientCommandObserver hands this project every command that Microsoft.Data.SqlClient sends, and
-    // the count of the store whose connection sent it adds one.
     public override IWorkStore CreateStore(StatementCount statements)
     {
-        string applicationName = "moltaro-work-statements-" + Guid.NewGuid().ToString("N");
-        var builder = new SqlConnectionStringBuilder(ConnectionString) { ApplicationName = applicationName };
-        DbDataSource dataSource = SqlClientFactory.Instance.CreateDataSource(builder.ConnectionString);
+        return new SqlServerWorkStore(CreateCountingDataSource(statements));
+    }
 
-        lock (_storeLock)
-        {
-            _storeDataSources.Add(dataSource);
-            _statements.Add(applicationName, statements);
-            _commands ??= new SqlClientCommandObserver(Count);
-        }
-
-        return new SqlServerWorkStore(dataSource);
+    // A connection of a pool of its own, which no transaction has used, so a transaction that names no isolation runs
+    // at READ COMMITTED.
+    public override async Task<DbConnection> OpenConnectionAsync(StatementCount statements, CancellationToken cancellationToken)
+    {
+        return await CreateCountingDataSource(statements).OpenConnectionAsync(cancellationToken);
     }
 
     // The run's server, but on port 1 of the loopback address, where no server listens: every connection is refused,
@@ -172,6 +165,25 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         }
 
         return connection;
+    }
+
+    // The data source names its connections with an Application Name of their own, which also gives them a pool of their
+    // own. SqlClientCommandObserver hands this project every command that Microsoft.Data.SqlClient sends, and the count
+    // of the data source whose connection sent it adds one.
+    private DbDataSource CreateCountingDataSource(StatementCount statements)
+    {
+        string applicationName = "moltaro-work-statements-" + Guid.NewGuid().ToString("N");
+        var builder = new SqlConnectionStringBuilder(ConnectionString) { ApplicationName = applicationName };
+        DbDataSource dataSource = SqlClientFactory.Instance.CreateDataSource(builder.ConnectionString);
+
+        lock (_storeLock)
+        {
+            _storeDataSources.Add(dataSource);
+            _statements.Add(applicationName, statements);
+            _commands ??= new SqlClientCommandObserver(Count);
+        }
+
+        return dataSource;
     }
 
     // KILL takes the session's id as a literal. The server rolls the session's transaction back and ends the session;
