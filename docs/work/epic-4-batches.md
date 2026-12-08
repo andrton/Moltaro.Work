@@ -295,8 +295,8 @@ PostgreSQL, then the other providers, then the batch enqueue.
 
 | Sprint | Result | Track | Status |
 | --- | --- | --- | --- |
-| S1 | Batch handler on PostgreSQL | Full | In progress |
-| S2 | Batch outcome on SQL Server and MySQL | Full | Waiting for S1 |
+| S1 | Batch handler on PostgreSQL | Full | Done: three review rounds, and the breaker's probes all passed. The contract states the lock order that holds: the scope rows and reports of the written items after every item, in an order no other statement inverts. Sample 16 gives up an item whose payload is not a line change instead of failing its batch |
+| S2 | Batch outcome on SQL Server and MySQL | Full | Not started |
 | S3 | Batch enqueue | Full | Waiting for S2 |
 | S3R | The architect's list, if an entry is taken | Refactoring | – |
 | S4 | Measurement, documents and the release of 0.5.0 | Light | Waiting for stage 1 |

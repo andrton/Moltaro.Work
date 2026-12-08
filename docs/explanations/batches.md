@@ -44,11 +44,11 @@ The steps follow a log queue of changes of order lines, with a lease of 30 secon
 every 10 seconds, an attempt timeout of one minute and a backoff of five minutes. Worker W has two
 lanes and a `BatchSize` of 3; worker B, another worker of the queue, has one lane, a `BatchSize`
 of 1, so its claim asks for one item, and an idle bound of 30 seconds. A claim that fills its
-lanes and finds more hands the queue's signal on, so B takes an item of W only while both of W's
-lanes run: a free lane of W would claim the rest. Steps 1 to 7 follow one claim from the claim to
-the outcomes, with a refused claim among the written ones; steps 8 to 11 follow a batch of which
-another claim took an item while its call ran. Times are the database's; in steps 9 to 11 W's
-clock is a minute behind it.
+lanes and finds more hands the queue's signal on, so the steps let B take an item of W only while
+both of W's lanes run: a free lane of W would claim the rest. Steps 1 to 7 follow one claim from
+the claim to the outcomes, with a refused claim among the written ones; steps 8 to 11 follow a
+batch of which another claim took an item while its call ran. Times are the database's; in steps
+9 to 11 W's clock is a minute behind it.
 
 1. **One claim for every free lane.** At 10:00:00 a transaction commits five changes, `c1` to
    `c5`, and wakes the workers. W has two lanes free and a `BatchSize` of 3, so its claim asks for
@@ -88,10 +88,10 @@ clock is a minute behind it.
    token. At 10:01:00 its call has run for the attempt timeout: W cancels the call's token and
    renews `c4` and `c5` no more, while its heartbeats still renew `c3`. Their leases, last renewed
    at 10:00:50, end at 10:01:20. No look tells a worker when a lease ends, so B's idle bound ends
-   its wait at 10:01:25: its look finds the ended leases at once, and its claim takes first the
-   held items whose lease ended, `c4`, with fence 2, at attempt 2. The claim filled B's one lane
-   and found `c5` too, so B hands the queue's signal on, but neither of W's lanes is free: no claim
-   takes `c5`. Held by
+   its wait at 10:01:25: its look finds the ended leases at once, and its claim takes one of the
+   held items whose lease ended, which go before a waiting item: `c4`, with fence 2, at attempt 2.
+   The claim filled B's one lane and found `c5` too, so B hands the queue's signal on, but neither
+   of W's lanes is free: no claim takes `c5`. Held by
    `BatchWorkerTests.After_the_attempt_timeout_every_result_counts_and_a_throw_is_recorded_as_the_timeout`,
    `ClaimsConformance.The_next_claimable_time_is_never_a_lease_end_and_zero_once_a_lease_ended`
    and `ClaimsConformance.An_item_whose_lease_ended_is_claimed_again_as_its_next_attempt_with_a_new_fence`.
@@ -112,9 +112,10 @@ clock is a minute behind it.
    correction of its time: only a database's clock ahead of the worker's lets another claim take an
    item before the worker's own count of its lease ends. By the database's clock the four leases
    have ended, while W's clock still counts them. At that moment, 10:03:05 by the database's clock,
-   a transaction commits `c10` and wakes the workers. W has no free lane; B's claim takes first the
-   held items whose lease ended, `c6`, with fence 2, at attempt 2, and hands the signal on, which
-   finds no free lane either. W does not know it yet, and its calls run on. Held by
+   a transaction commits `c10` and wakes the workers. W has no free lane; B's claim takes one of the
+   held items whose lease ended, which go before a waiting item: `c6`, with fence 2, at attempt 2,
+   and hands the signal on, which finds no free lane either. W does not know it yet, and its calls
+   run on. Held by
    `ClaimsConformance.An_item_whose_lease_ended_is_claimed_again_as_its_next_attempt_with_a_new_fence`
    and `ClaimsConformance.A_claim_takes_an_item_whose_lease_ended_before_a_waiting_item_that_was_due_earlier`.
 10. **A refused heartbeat cancels the call.** At 10:02:10 by W's clock, W's heartbeat renews `c7`,
