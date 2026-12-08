@@ -1418,6 +1418,54 @@ public abstract class WorkerConformance
         }
     }
 
+    // The item died, and was reported, before the worker started: the first look counts it. Its requeue, which wakes no
+    // worker, makes it the waiting item that the look at the idle bound finds, and that look counts no dead item. The
+    // handler keeps the claimed item, so that no look follows until the case has read the gauge.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task The_gauge_of_dead_items_reports_the_dead_items_of_the_queue_at_each_look()
+    {
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "invoice-7", cancellationToken);
+        await _database.CompleteReportsAsync(queue, cancellationToken);
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        var client = new WorkClient(store, signals, clock);
+        var started = new TaskCompletionSource<WorkItem>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource<WorkHandlerResult>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new DelegateHandler((item, _) =>
+        {
+            started.TrySetResult(item);
+
+            return release.Task;
+        });
+        var options = new WorkWorkerOptions();
+        using var measurements = new WorkMeasurements(queue);
+
+        await using var worker = ConformanceWorker.Start(client, queue, handler, options);
+
+        try
+        {
+            await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
+            Assert.Equal(1, measurements.Count("moltaro.work.dead_items"));
+            Assert.Equal(1, measurements.Last("moltaro.work.dead_items"));
+
+            Assert.Equal(WorkRequeueStatusEnum.Requeued, await store.RequeueAsync(queue, dead.ItemId, cancellationToken));
+            clock.Advance(options.IdleBound);
+
+            Assert.Equal("invoice-7", (await started.Task.WaitAsync(cancellationToken)).Key);
+            Assert.Equal(2, measurements.Count("moltaro.work.dead_items"));
+            Assert.Equal(0, measurements.Last("moltaro.work.dead_items"));
+        }
+        finally
+        {
+            release.TrySetResult(WorkHandlerResult.Completed);
+        }
+    }
+
     // Enqueues the items through client in one transaction of its own, each due after its delay, commits it and wakes
     // the workers, as an application does.
     private async Task CommitAndWakeAsync(

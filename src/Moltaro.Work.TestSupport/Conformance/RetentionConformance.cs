@@ -12,8 +12,9 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // and the next expiry says when the next one is due. A worker deletes at that expiry without a signal, with a lane free
 // or none, and at most an idle bound late while its claims keep its lanes full; a delete behind a lock costs one delete
 // and one look per idle bound; the batches keep neither a due item nor a heartbeat waiting; and a busy worker hands on
-// an item that falls due during its pass, so that an idle member starts it at once. The dead items of a case of a
-// worker are reported before its worker starts, so that the worker takes no report.
+// an item that falls due during its pass, so that an idle member starts it at once. A dead item counts among the dead
+// items of its queue until a delete removes it. The dead items of a case of a worker are reported before its worker
+// starts, so that the worker takes no report.
 public abstract class RetentionConformance
 {
     private static readonly TimeSpan Retention = TimeSpan.FromHours(1);
@@ -107,6 +108,22 @@ public abstract class RetentionConformance
         Assert.Equal(2, await store.DeleteExpiredAsync(queue, 10, cancellationToken));
         Assert.Null(await ReadStateAsync(finished.Item.Id, cancellationToken));
         Assert.Null(await ReadStateAsync(dead.Item.Id, cancellationToken));
+    }
+
+    // Past its retention the dead item still counts until a delete removes it; then the look counts none.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task A_dead_item_that_retention_deleted_no_longer_counts_among_the_dead_items_of_its_queue()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = Retention });
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueDeadAsync(store, queue, "invoice-7", cancellationToken);
+        await _database.MoveClockAsync(queue, Retention + TimeSpan.FromSeconds(1), cancellationToken);
+        Assert.Equal(1, (await store.GetNextDueAsync(queue, cancellationToken)).DeadItems);
+
+        Assert.Equal(1, await store.DeleteExpiredAsync(queue, 10, cancellationToken));
+
+        Assert.Equal(0, (await store.GetNextDueAsync(queue, cancellationToken)).DeadItems);
     }
 
     // Four runs end ten minutes apart, dead and finished in turn, under one retention: a delete of two takes the oldest

@@ -10,12 +10,12 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // again after its delay by the database's clock, which an enqueue of its key does not shorten, and the worker takes it
 // then without a signal or hands it on while its lanes are busy, at that time however long a collector of its metric
 // takes, also when a look found an earlier item in its place; after the attempt limit, or a give-up, an item is dead
-// with its reason until a requeue; a lease lost on the last attempt makes the item dead without its handler; a stop
-// releases what runs and wakes another worker; that state lives in the item, not in a store or a worker; every write is
-// fenced, a defer too, and with the current fence it waits for a lock and keeps or applies a mark; a dead coalescing
-// item is revived by an enqueue; and the longest durations end at their whole length. The worker reports a retry, a
-// give-up and a release of each attempt, a failure after an attempt's timeout is recorded as the timeout, and a handler
-// that outlives its lease loses the item.
+// with its reason until a requeue, and counts among the dead items of its queue until then; a lease lost on the last
+// attempt makes the item dead without its handler; a stop releases what runs and wakes another worker; that state lives
+// in the item, not in a store or a worker; every write is fenced, a defer too, and with the current fence it waits for
+// a lock and keeps or applies a mark; a dead coalescing item is revived by an enqueue; and the longest durations end at
+// their whole length. The worker reports a retry, a give-up and a release of each attempt, a failure after an attempt's
+// timeout is recorded as the timeout, and a handler that outlives its lease loses the item.
 public abstract class RetriesConformance
 {
     private readonly ConformanceDatabase _database;
@@ -770,6 +770,25 @@ public abstract class RetriesConformance
         Assert.Equal(waiting.ItemId, claimed.Item.Id);
         Assert.Equal(1, claimed.Item.Attempt);
         Assert.Equal(WorkRequeueStatusEnum.Requeued, await store.RequeueAsync(otherQueue, dead.Item.Id, cancellationToken));
+    }
+
+    // The requeue makes the dead item wait again: the look counts it in the depth and no longer among the dead items.
+    [Fact(Skip = SkipReason.NotImplemented)]
+    public async Task A_requeued_item_no_longer_counts_among_the_dead_items_of_its_queue()
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "invoice-7", cancellationToken);
+        WorkNextDue before = await store.GetNextDueAsync(queue, cancellationToken);
+        Assert.Equal(1, before.DeadItems);
+        Assert.Equal(0, before.Depth);
+
+        Assert.Equal(WorkRequeueStatusEnum.Requeued, await store.RequeueAsync(queue, dead.ItemId, cancellationToken));
+
+        WorkNextDue after = await store.GetNextDueAsync(queue, cancellationToken);
+        Assert.Equal(0, after.DeadItems);
+        Assert.Equal(1, after.Depth);
     }
 
     // Rule 5: the item was claimed again after its lease ended; the first claim's writes change nothing, and the item is
