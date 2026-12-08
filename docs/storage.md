@@ -170,9 +170,14 @@ due, none when no waiting item is due; and the number of the queue's dead items,
 requeue or a revive makes it wait again or retention deletes it, exact up to 10,000; 10,001 means
 more than 10,000. The statement counts at most `WorkNextDue.MaxDeadItems`, 10,001, of the dead
 items, through the range of their state in an index, so that a pile of them costs no more than
-that. It counts the waiting items, and the dead items up to that bound, so its cost grows with
-them: at a queue that keeps 20,000 dead items a look took 4.2 ms on PostgreSQL, 6.7 ms on SQL
-Server and 4.5 ms on MySQL, against 1.6, 3.5 and 3.1 ms at an empty queue, on the machine of
+that. It counts the waiting items, and the dead items up to that bound, so its cost grows with them.
+A backlog of waiting items fills a worker's lanes, so a worker whose claims fill them looks about
+once per idle bound. The dead items fill none, so a worker that keeps up with its queue counts them
+at every look: after each attempt or report that frees a lane when its last claim found nothing
+more, after each claim or take of reports that took fewer items than its free lanes, and after every
+batch of a delete pass, besides the look at each idle bound. At a queue that keeps 20,000 dead items
+and nothing waiting a look took 4.2 ms on PostgreSQL, 6.7 ms on SQL Server and 4.5 ms on MySQL,
+against 1.6, 3.5 and 3.1 ms at an empty queue, on the machine of
 [Performance](../README.md#performance).
 
 ### A fenced write in a given transaction

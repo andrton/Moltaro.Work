@@ -758,7 +758,8 @@ What to know when reading them:
   piles up within the retention cost each look no more than 10,001 do.
 - The gauges come with the question a worker already asks the database, of when its queue
   next has an item to claim, a report to take or an item to delete, so they cost no statement
-  more.
+  more. The count of the dead items adds to the time of every such question, as
+  [Limitations](#limitations) says.
 - Each process reports what its workers last found: the workers of one queue in one process
   write one series.
 - Under a steady backlog, while every claim fills the worker's free lanes, the gauges are
@@ -829,11 +830,16 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **Limits that the schema fixes:** a queue name is at most 100 characters, a key and a scope
   at most 200, and a key or a scope does not end with a space, because SQL Server ignores
   trailing spaces when it compares. [The schema](storage.md#the-schema-version-2).
-- **The question for the next due time grows with the queue:** it counts the queue's waiting
-  items, and its dead items up to 10,001, so its cost grows with them: at a queue that keeps
-  20,000 dead items it took 4.2 ms on PostgreSQL, 6.7 ms on SQL Server and 4.5 ms on MySQL,
-  against 1.6, 3.5 and 3.1 ms at an empty queue, on the machine of
-  [Performance](../README.md#performance). [The provider contract](storage.md#the-provider-contract).
+- **The question for the next due time grows with the queue:** it counts the queue's waiting items,
+  and its dead items up to 10,001, so its cost grows with them. A backlog of waiting items fills a
+  worker's lanes, so a worker whose claims fill them asks about once per idle bound. Dead items fill
+  no lane, so a worker that keeps up with its queue counts them at every look: after each attempt or
+  report that frees a lane when its last claim found nothing more, after each claim or take of
+  reports that took fewer items than its free lanes, and after every batch of a delete pass, besides
+  the look at each idle bound. At a queue that keeps 20,000 dead items and nothing waiting a look
+  took 4.2 ms on PostgreSQL, 6.7 ms on SQL Server and 4.5 ms on MySQL, against 1.6, 3.5 and 3.1 ms
+  at an empty queue, on the machine of [Performance](../README.md#performance).
+  [The provider contract](storage.md#the-provider-contract).
 - **A scoped claim reads past a crowded scope:** where many items of one scope fall due before
   those of other scopes, a claim reads each of them, and its next due time reads each later item
   of a held scope that falls due before the first item of a free scope.

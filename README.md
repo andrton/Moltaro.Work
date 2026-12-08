@@ -324,11 +324,15 @@ MySQL 8.4.13 in Docker on the same machine, through Npgsql 10.0.0, Microsoft.Dat
   bound of 10 seconds.
 - **The question for the next due time:** the statement an idle worker sends once per idle
   bound, over 100,000 waiting items; the mean of 10. Its cost grows with the waiting items, and
-  with the dead items up to 10,001.
-- **The question over dead items:** the same statement at a queue that keeps 20,000 dead items
-  and nothing waiting, given up through the store, in turn with as many at an empty queue; the
-  median of 100 each. It counts the dead items up to 10,001, which means more than 10,000, so
-  more of them cost no more.
+  with the dead items up to 10,001, which a worker counts at every look, as the next item says.
+- **The question over dead items:** the same statement at a queue that keeps 20,000 dead items and
+  nothing waiting, given up through the store, in turn with as many at an empty queue; the median of
+  100 each. It counts the dead items up to 10,001, which means more than 10,000, so more of them
+  cost no more. A backlog of waiting items fills a busy worker's lanes, so that it looks about once
+  per idle bound; dead items fill none, so a worker that keeps up with its queue pays this count at
+  every look: after each attempt or report that frees a lane when its last claim found nothing more,
+  after each claim or take of reports that took fewer items than its free lanes, and after every
+  batch of a delete pass, besides the look at each idle bound.
 - **Enqueues per second:** 20 transactions at once, each enqueuing 5,000 new keys, without a
   scope and in 1,000 scopes. On SQL Server concurrent enqueues wait for each other in tempdb,
   as [storage](docs/storage.md#sql-server) says.
