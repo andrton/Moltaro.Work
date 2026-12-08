@@ -95,10 +95,11 @@ The details are in [storage, SQL Server](storage.md#sql-server).
 - **Version.** MySQL 8.4 or later, with InnoDB tables. MariaDB is not supported.
 - **Server.** Where binary logging is on, it is row-based, because reads that skip locked rows
   are unsafe for statement-based replication; the worker's check refuses another
-  `binlog_format`. Its `max_allowed_packet` holds the outcome command of a batch handler: about
-  28 KB per item at most, when each character of a reason of 4,000 is escaped, so 28 MB for a
-  batch of 1,000, within MySQL's default of 64 MB. A larger command fails, and the items of its
-  batch run again after their leases.
+  `binlog_format`. The server's `max_allowed_packet` holds the outcome command of a batch
+  handler: about 28 KB per item at most, when each of a reason's 4,000 characters is escaped, so
+  28 MB for a batch of 1,000, within MySQL's default of 64 MB. A larger command fails, and the
+  items of its batch run again after their leases: where a server sets it lower, raise it, or
+  choose a smaller `BatchSize`.
 - **Rights.** Besides its rights on the tables, the database user needs CREATE TEMPORARY
   TABLES; without it the store's operations fail with error 1044. Applying the schema needs
   the right to create tables.
@@ -652,8 +653,10 @@ several keys of a held batch out of key order can deadlock with the batch's outc
 database then ends one of the two: the caller's transaction, whose enqueue fails with the driver's
 deadlock error and which the caller retries, or the outcome command, which writes nothing and
 leaves the batch to its leases, as above. A caller that enqueues several keys in one transaction
-enqueues them in key order, the keys of each queue on their own: for keys of ASCII characters, the
-order in which `StringComparer.Ordinal` sorts them.
+enqueues them in key order, the keys of each queue on their own: for keys without a character
+outside the Basic Multilingual Plane, the order in which `StringComparer.Ordinal` sorts them. Such a
+character sorts after U+E000–U+FFFF on PostgreSQL and MySQL, which order keys by code point, and
+before them on SQL Server, as in `StringComparer.Ordinal`.
 
 ## Deployment
 

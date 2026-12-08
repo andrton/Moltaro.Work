@@ -236,8 +236,7 @@ public abstract class BatchOutcomesConformance
 
     // The old holder's batch and the new holder's name the pair in opposite orders. A caller's transaction that enqueues
     // both keys holds both items, so that the batches wait for it together; batches that locked in their input's order
-    // would then deadlock once it commits. A provider may refuse an old claim from the version of the item that its
-    // statement reads, without a lock: the old holder's batch then ends at once.
+    // would then deadlock once it commits.
     [Fact]
     public async Task Two_batches_over_one_reclaimed_pair_in_opposite_orders_both_commit()
     {

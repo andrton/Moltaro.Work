@@ -165,10 +165,14 @@ give-up holds, and no two operations wait for each other in a cycle.
 A write of outcomes locks in an order that its SQL takes, never its input's: the items with a key in
 key order, the order of the provider's index of the active keys under its binary collation, then the
 items without a key in id order; after every item, the scope rows and the reports of the items it
-wrote, in an order that no other statement of the library inverts. Each provider locks a key through
-the protocol by which its single writes lock it: PostgreSQL locks the item's row, SQL Server the
-key's entry in the unique index of the active keys and then the row, and MySQL the key's row, the
-row that names the item and then the item's row. So two writes of outcomes over shared items, and
+wrote, in an order that no other statement of the library inverts. Key order is code point order
+on PostgreSQL and MySQL and UTF-16 code unit order on SQL Server, as `StringComparer.Ordinal`
+sorts: the two differ only where U+E000–U+FFFF meet a character outside the Basic Multilingual
+Plane, which sorts after them on PostgreSQL and MySQL and before them on SQL Server. Each provider
+locks a key through the protocol by which its single writes lock it: PostgreSQL locks the item's
+row, SQL Server the key's entry in the unique index of the active keys and then the row, and MySQL
+the key's row in `moltaro_work_active_key`, the row of `moltaro_work_key_item` that names the item
+and then the item's row. So two writes of outcomes over shared items, and
 a write of outcomes and a caller's transaction that enqueues the batch's keys in key order, never
 wait for each other in a cycle; a single write locks one item, and a heartbeat, a claim and a
 delete of expired items skip a row that another transaction locks. A caller's transaction that
@@ -509,7 +513,7 @@ or deleted, and the next take that reaches it deletes it.
   where the server sets one, is ended by the server, and the attempt is a failure.
 
 The partial indexes keep only the rows each operation reads, and the collation `"C"` compares
-bytes.
+bytes, which in UTF-8 is code point order.
 
 ## SQL Server
 
@@ -554,15 +558,15 @@ bytes.
   and of a command not yet sent as an `InvalidOperationException`: that is the caller's
   cancellation, not a database error.
 - **The outcomes of a batch.** One batch of statements. The outcomes travel as one XML parameter,
-  an element per outcome, because SQL Server takes at most 2,100 parameters, and a reason as the
-  base64 of its UTF-16, because XML cannot carry every character, such as U+0001 or U+FFFF, and
-  its parser turns CR LF into LF. A first statement keeps, in a table variable, the outcomes
-  whose item its snapshot shows held with the claim's fence, in the lock order, and the others are
-  refused without a lock: a hold that ended in a commit never comes back, since every claim gives
-  the item a new fence, so the batch of an old holder after a takeover ends at once. A loop then
-  locks the kept items one at a time, in that order, each as its single write locks it: the key's
-  entry in the unique index of the active keys and then the item's row, both `WITH (UPDLOCK)`, so
-  that the row is judged by its latest committed version. One statement would lock in the order of
+  an element per outcome: one parameter, because SQL Server takes at most 2,100 parameters, and
+  XML, which every compatibility level reads, where `OPENJSON` needs level 130 and a table-valued
+  parameter a type in the schema. A reason travels as the base64 of its UTF-16, because XML cannot
+  carry every character, such as U+0001 or U+FFFF, and its parser turns CR LF into LF. A first
+  statement records the outcomes in a table variable, each with its item's scope and key from its
+  snapshot, in the lock order. A loop then locks the recorded items one at a time, in that order,
+  each as its single write locks it: the key's entry in the unique index of the active keys, where
+  the item has a key, and then the item's row, both `WITH (UPDLOCK)`, so that the row is judged by
+  its latest committed version. One statement would lock in the order of
   its plan, which no `ORDER BY` fixes. Every item is locked before the deletes and the update of the
   items, the reports of the give-ups and the deletes of the scope rows. Each outcome's flag comes
   from the position that the batch returns. A caller's enqueue of the batch's keys out of key
@@ -595,10 +599,12 @@ bytes.
 
 The filtered indexes stand for PostgreSQL's partial ones, and the checks are spelled out, because
 T-SQL does not compare two conditions. `datetime2(6)` keeps microseconds, in UTC, and the collation
-`Latin1_General_100_BIN2` compares code points. The primary key of `moltaro_work_scope` ignores a
-duplicate (`IGNORE_DUP_KEY = ON`), because a claim that checked for the scope's row first would read
-its snapshot: of two claims that race for one free scope, the second waits for the first one's row
-and, once it committed, leaves its item out with a warning instead of failing with a unique violation.
+`Latin1_General_100_BIN2` compares UTF-16 code units, as `StringComparer.Ordinal` does, so a
+character outside the Basic Multilingual Plane sorts before U+E000–U+FFFF. The primary key of
+`moltaro_work_scope` ignores a duplicate (`IGNORE_DUP_KEY = ON`), because a claim that checked for
+the scope's row first would read its snapshot: of two claims that race for one free scope, the
+second waits for the first one's row and, once it committed, leaves its item out with a warning
+instead of failing with a unique violation.
 
 ## MySQL
 
@@ -685,14 +691,13 @@ and, once it committed, leaves its item out with a warning instead of failing wi
   through `Failed` and claims again after its `FailureDelay`.
 - **The outcomes of a batch.** One command. The outcomes travel as one JSON parameter, an array
   per outcome, which `JSON_TABLE` reads; every character of a reason outside ASCII is escaped, so a
-  reason of any character comes back whole. Each character takes at most 7 bytes in the command,
-  6 of its escape and 1 of MySqlConnector's escape of the backslash, so 1,000 outcomes with
+  reason of any character comes back whole. Each UTF-16 character takes at most 7 bytes in the
+  command, 6 of its escape and 1 of MySqlConnector's escape of the backslash, so 1,000 outcomes with
   reasons of 4,000 characters take at most about 28 MB, within the default `max_allowed_packet` of
   64 MB; a server set lower than a command refuses it, and the items of its batch run again after
-  their leases. The command records in the temporary table the outcomes whose item a consistent
-  read shows held with the claim's fence, and refuses the others without a lock, as on SQL Server.
-  Two single-table `UPDATE … ORDER BY` statements then lock the recorded items one at a time, in
-  the order of their sort, which such an update follows row by row, each through the locking read
+  their leases. The command records the outcomes in the temporary table, each with its item's key
+  and scope from a consistent read. Two single-table `UPDATE … ORDER BY` statements then lock the
+  recorded items one at a time, in the order of their sort, which such an update follows row by row, each through the locking read
   of a subquery, as its single write locks it: the items with a key in key order, through the
   key's row, the row that names the item and the item's row, then the items without a key in id
   order, through the item's row. A third records the mark of each held item, because MySQL assigns
@@ -732,4 +737,5 @@ hold every row, the counts of the waiting and the dead items that `GetNextDueAsy
 the range of their state in whichever of them the optimizer picks, the dead items up to 10,001.
 `datetime(6)` keeps microseconds and holds UTC, because it has no time zone. The collations
 `ascii_bin` and `utf8mb4_0900_bin` compare bytes and code points, and `utf8mb4_0900_bin` does not
-pad.
+pad: so U+E000–U+FFFF sort before a character outside the Basic Multilingual Plane, where SQL
+Server and `StringComparer.Ordinal` put them after it.

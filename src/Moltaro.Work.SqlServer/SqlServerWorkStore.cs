@@ -1072,15 +1072,14 @@ public sealed class SqlServerWorkStore : IWorkStore
     // numbers them, its delay and its reason, each read only where the single write of its kind takes it. The claims are
     // of one queue, whose shape @coalescing and @run give.
     //
-    // The insert into @outcome keeps the outcomes whose item the statement's snapshot shows held with the claim's
-    // fence, with the item's scope and active key, in the lock order: the items with a key in key order, the order of
-    // the unique index of the active keys under the column's binary collation, then those without one in id order. An
-    // INSERT ... SELECT ... ORDER BY gives the identity in the order of its ORDER BY. The snapshot waits for no lock. An
-    // outcome that it leaves out is refused without a lock: its claim's hold ended in a commit, and never comes back,
-    // because every claim gives the item a new fence. So the batch of an old holder after a takeover ends at once.
+    // The insert into @outcome records each outcome with its item's scope and active key, read on the statement's
+    // snapshot, which waits for no lock: a held item's scope and key do not change while it is held. It records them in
+    // the lock order: the items with a key in key order, the order of the unique index of the active keys under the
+    // column's binary collation, then those without one in id order. An INSERT ... SELECT ... ORDER BY gives the
+    // identity in the order of its ORDER BY. An item that is gone has no row to record, and its outcome is refused.
     //
-    // The loop then locks the kept outcomes one at a time, in that order, as a single write locks its item: the entry of
-    // the key in the unique index of the active keys WITH (UPDLOCK), as LockKeyEntry does, then the item's row WITH
+    // The loop then locks the recorded items one at a time, in that order, as a single write locks its item: the entry
+    // of the key in the unique index of the active keys WITH (UPDLOCK), as LockKeyEntry does, then the item's row WITH
     // (UPDLOCK), which waits for a transaction that locks it, such as a caller's enqueue of the key, and judges its
     // latest committed version. held marks an item still held with the claim's fence, and again_due_at records the mark
     // that the row has then, so that a mark that an enqueue committed meanwhile is the one kept or applied, and the
@@ -1129,7 +1128,6 @@ public sealed class SqlServerWorkStore : IWorkStore
             FROM @outcomes.nodes('/o') AS list(outcome)
         ) AS listed
         JOIN moltaro_work_item AS item WITH (FORCESEEK) ON item.id = listed.id
-        WHERE item.state = 2 AND item.fence = listed.fence
         ORDER BY CASE WHEN item.active_key IS NULL THEN 1 ELSE 0 END, item.active_key, item.id;
 
         DECLARE @count int = @@ROWCOUNT;

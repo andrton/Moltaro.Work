@@ -1097,10 +1097,9 @@ public sealed class MySqlWorkStore : IWorkStore
     // single write of its kind takes it; a value that is missing or does not fit its column fails the command instead of
     // becoming NULL. The claims are of one queue, whose shape @coalescing and @run give.
     //
-    // The insert records the outcomes whose item a consistent read shows held with the claim's fence, with the item's
-    // key and scope: at READ COMMITTED, where the store's transactions run, an INSERT ... SELECT reads its source without
-    // a lock. An outcome that it leaves out is refused without a lock: its claim's hold ended in a commit, and never comes
-    // back, because every claim gives the item a new fence. So the batch of an old holder after a takeover ends at once.
+    // The insert records each outcome with its item's key and scope, from a consistent read: at READ COMMITTED, where
+    // the store's transactions run, an INSERT ... SELECT reads its source without a lock, and a held item's key and
+    // scope do not change while it is held. An item that is gone has no row to record, and its outcome is refused.
     //
     // The two updates of flag then lock the recorded items one at a time, as the single writes lock them, in the order
     // of their ORDER BY, which a single-table UPDATE follows row by row, its subquery's locking read included: the items
@@ -1136,8 +1135,7 @@ public sealed class MySqlWorkStore : IWorkStore
                 delay bigint PATH '$[3]' ERROR ON EMPTY ERROR ON ERROR,
                 reason text CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin PATH '$[4]' ERROR ON EMPTY ERROR ON ERROR)
         ) AS outcome
-        STRAIGHT_JOIN moltaro_work_item AS item FORCE INDEX (PRIMARY) ON item.id = outcome.id
-        WHERE item.state = 2 AND item.fence = outcome.fence;
+        STRAIGHT_JOIN moltaro_work_item AS item FORCE INDEX (PRIMARY) ON item.id = outcome.id;
 
         UPDATE moltaro_work_step AS step
         SET step.flag = (
