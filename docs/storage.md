@@ -296,7 +296,7 @@ says what they mean.
 | `finished_at` | When the item finished or died; set exactly for those two states |
 | `reason` | The last failure |
 
-Its indexes serve one operation each: the unique index on `queue` and `active_key`, where
+Each of its indexes is built for one operation: the unique index on `queue` and `active_key`, where
 `active_key` is set, for one item per key, which MySQL has not; the waiting items of a queue in the
 order of `due_at` and `id`, for claims; the waiting items of each scope of a queue in the order of
 `due_at` and `id`, for the claim of a scoped queue, which checks with one seek that no earlier due

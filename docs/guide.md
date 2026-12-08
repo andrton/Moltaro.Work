@@ -604,7 +604,10 @@ The result is the `SignalSetResult` of Moltaro.Signals' set:
 ### Upgrading from 0.3
 
 0.4 changes no schema: it needs schema version 2, as 0.2 and 0.3 do, so the upgrade is a package
-update. Processes of 0.3 and 0.4 work side by side on version 2, because a look of 0.4 only reads
+update, of every Moltaro.Work package of a process together. A provider of 0.3 beside the core of
+0.4, which an update of `Moltaro.Work.Hosting` alone brings in, fails at each look of its workers
+with a `MissingMethodException`, because the `WorkNextDue` that it constructs has changed.
+Processes of 0.3 and 0.4 work side by side on version 2, because a look of 0.4 only reads
 more, and a rollback to 0.3 needs nothing of the database. Only the workers of 0.4 report the
 gauge `moltaro.work.dead_items`. A class that implements `IWorkStore` and constructs `WorkNextDue`
 passes its new `DeadItems`, as the [changelog's section of 0.4.0](../CHANGELOG.md#040) says.
@@ -619,7 +622,8 @@ reads more, and a rollback to 0.2 needs nothing of the database. A queue turns
 `HandleInTransaction` on once every process of the queue runs 0.3, because every process
 declares a queue with the same options. The changes of the public contract, among them those
 that a class implementing `IWorkStore` meets, are listed in the
-[changelog's section of 0.3.0](../CHANGELOG.md#030).
+[changelog's section of 0.3.0](../CHANGELOG.md#030), and those of 0.4 in its
+[section of 0.4.0](../CHANGELOG.md#040).
 
 ### Upgrading from 0.1
 
@@ -743,11 +747,13 @@ What to know when reading them:
 - An item that a signal and the idle bound bring at the same moment counts as an idle claim.
 - `oldest_due_age` includes an item behind a held scope. It rises while a long item holds
   its scope, which is serialization, not a backlog.
-- `dead` counts the items as they die, so a range of it misses an item that died before the
-  range began, such as before a restart. `dead_items` counts each dead item that the queue keeps, until a
-  requeue, or an enqueue that revives a coalescing one, makes it wait again, or retention
-  deletes it after the queue's `DeadRetention`. An alert on dead items that nobody has handled
-  reads `dead_items`.
+- `dead` counts the items as they die: an increase over a time range misses an item that died
+  before the range began, and a process that restarts counts from zero again. `dead_items`
+  counts the dead items that the queue keeps, however long ago they died, those already reported
+  to `HandleDeadAsync` included. It falls only when a requeue, or an enqueue that revives a
+  coalescing one, makes an item wait again, or when retention deletes it after the queue's
+  `DeadRetention`, 30 days by default. A coalescing item that its give-up revived counts in
+  `dead` only, because it is waiting again.
 - The gauges come with the question a worker already asks the database, of when its queue
   next has an item to claim, a report to take or an item to delete, so they cost no statement
   more.
