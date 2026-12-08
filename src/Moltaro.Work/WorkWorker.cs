@@ -82,8 +82,8 @@ public sealed class WorkWorker
     /// <exception cref="ArgumentException">
     /// <see cref="WorkWorkerOptions.HeartbeatInterval"/> is above half of <see cref="WorkWorkerOptions.LeaseDuration"/>,
     /// with the <see cref="ArgumentException.ParamName"/> <c>HeartbeatInterval</c>; or
-    /// <see cref="WorkWorkerOptions.BatchSize"/> is above 1, because this handler runs one item per call, with the
-    /// <see cref="ArgumentException.ParamName"/> <c>BatchSize</c>.
+    /// <see cref="WorkWorkerOptions.BatchSize"/> is from 2 to 1000, because this handler runs one item per call, with
+    /// the <see cref="ArgumentException.ParamName"/> <c>BatchSize</c>.
     /// </exception>
     public WorkWorker(WorkClient client, WorkQueue queue, IWorkHandler handler, WorkWorkerOptions? options = null)
         : this(client, queue, handler, batchHandler: null, options)

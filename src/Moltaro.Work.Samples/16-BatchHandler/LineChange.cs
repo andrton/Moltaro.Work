@@ -8,10 +8,22 @@ internal sealed record LineChange(long Order, int Line, int Quantity)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    public static LineChange Parse(string payload)
+    // The change that the payload holds, or null when it holds none.
+    public static LineChange? TryParse(string? payload)
     {
-        return JsonSerializer.Deserialize<LineChange>(payload, Json)
-            ?? throw new FormatException("The payload of a line change is null.");
+        if (payload is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<LineChange>(payload, Json);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     public string ToPayload()

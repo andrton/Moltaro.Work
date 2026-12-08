@@ -37,9 +37,10 @@ public sealed class WorkWorkerOptions
     /// <see cref="IWorkBatchHandler"/> say.
     /// </para>
     /// <para>
-    /// A worker on an <see cref="IWorkHandler"/> runs one item per call, so above 1 its constructor gives
+    /// A worker on an <see cref="IWorkHandler"/> runs one item per call, so from 2 to 1000 its constructor gives
     /// <see cref="ArgumentException"/>; so does the constructor of either worker when <see cref="Lanes"/> times
     /// <see cref="BatchSize"/> is above 1000; both with the <see cref="ArgumentException.ParamName"/> <c>BatchSize</c>.
+    /// Outside 1 to 1000 the constructor of either worker gives <see cref="ArgumentOutOfRangeException"/>.
     /// </para>
     /// </remarks>
     public int BatchSize { get; set; } = 1;

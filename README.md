@@ -64,7 +64,7 @@ What the library does:
   - coalescing: one item per key, however often it is enqueued;
   - log: every item counts;
   - run: kept with its outcome for its history.
-- **Leases and fencing.** Workers claim items in batches under a lease. A holder whose lease
+- **Leases and fencing.** Workers claim many items at once under a lease. A holder whose lease
   was reclaimed cannot complete the item.
 - **At least once.** A handler may run again for the same item, for example after a lost
   lease, so handlers are written to be idempotent. Under the queue's option
@@ -289,8 +289,8 @@ order. `dotnet run --project Moltaro.Work.Samples`, from `src`, runs them all on
 
 Tests assert the exact counts on every database:
 
-- a batch of 10 items costs one statement for its claim, one for its heartbeat and one for
-  each completion;
+- a claim of 10 items for a handler of one item costs one statement for its claim, one for its
+  heartbeat and one for each completion;
 - an idle worker sends one statement per idle bound and none in between.
 
 Times depend on the machine. The program in `src/Moltaro.Work.Measurements` measures them:
@@ -338,7 +338,7 @@ MySQL 8.4.13 in Docker on the same machine, through Npgsql 10.0.0, Microsoft.Dat
   scope and in 1,000 scopes. On SQL Server concurrent enqueues wait for each other in tempdb,
   as [storage](docs/storage.md#sql-server) says.
 - **One claim of 20:** from a scoped queue with 100,000 due items in 1,000 scopes; the median
-  of 10. It reads the due items in the order of their due times until it has its batch, so it
+  of 10. It reads the due items in the order of their due times until it has its items, so it
   stays small as the backlog grows. Where many items of one scope fall due before those of
   other scopes, it reads each of them, as
   [storage](docs/storage.md#the-provider-contract) says.

@@ -164,7 +164,8 @@ give-up holds, and no two operations wait for each other in a cycle.
 
 A write of outcomes locks in an order that its SQL takes, never its input's: the items with a key
 in key order, the order of the provider's index of the active keys under its binary collation, then
-the items without a key in id order, then the reports of its give-ups, then its scope rows. Each
+the items without a key in id order; after every item, the scope rows and the reports of the items
+it wrote, in an order that no other statement of the library inverts. Each
 provider locks a key through the protocol by which its single writes lock it: PostgreSQL locks the
 item's row. So two writes of outcomes over shared
 items, and a write of outcomes and a caller's transaction that enqueues the batch's keys in key
@@ -256,8 +257,9 @@ costs. A worker sends no statement while it waits; an idle one looks once per id
 - **A due time that a claim found.** Each claim reads, without a lock, two index entries more: the
   first waiting item after its now and the first of the queue's pending reports; a scoped claim also
   reads each later waiting item of a held scope that falls due before the first item of a free
-  scope, with a seek of the scope rows for each. A worker whose claim fills its lanes hands that due
-  time on once, at that time, while no lane is free: a set, no statement. When another worker took
+  scope, with a seek of the scope rows for each. A worker whose claim fills its lanes, for a batch
+  worker a claim that returns its free lanes × `BatchSize` items, hands that due time on once, at
+  that time, while no lane is free: a set, no statement. When another worker took
   the item first, that wake costs the woken worker a claim and a look that find nothing, at most
   once per busy worker that found that time. An item that waits behind a due item of its scope that
   the claim did not take, because a transaction locks that item, another claim takes it or it lies
@@ -479,10 +481,12 @@ or deleted, and the next take that reaches it deletes it.
   claimed again after its lease.
 - **The outcomes of a batch.** One statement: the outcomes travel as arrays, one element per
   outcome, of the ids, the fences, the kinds, the delays and the reasons, which `unnest … WITH
-  ORDINALITY` numbers. It first locks every item of the batch with one `SELECT … ORDER BY item_key,
+  ORDINALITY` numbers. It locks every item of the batch with one `SELECT … ORDER BY item_key,
   id FOR UPDATE`, whose locks follow its sort, the items without a key last, where a set `UPDATE` or
-  `DELETE` would lock in the order of its join; then it deletes or updates the items held with
-  their fences, adds the reports of the give-ups in id order and deletes the scope rows. Each
+  `DELETE` would lock in the order of its join; every item is locked before an update, a report or a
+  scope row is written. It deletes or updates the items held with their fences, then deletes their
+  scope rows and adds the reports of the give-ups in id order, in an order between the two that
+  PostgreSQL chooses and that no other statement of the library inverts. Each
   outcome's flag comes from the position that the write returns, never from a read after it. A
   caller's enqueue of the batch's keys out of key order may end it as a deadlock victim
   (`deadlock_detected`, 40P01).

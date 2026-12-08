@@ -9,7 +9,7 @@ namespace Moltaro.Work.TestSupport.Conformance;
 // that a claim whose fence no longer holds is refused while the others are written, and an old holder's batch after a
 // takeover changes nothing; and the command locks in key order, never in its input's, so that it and a caller's
 // transaction that enqueues its keys in key order both commit, and so do two batches over the same items in opposite
-// orders.
+// orders, with a key or without.
 //
 // A case writes twins: two items of one shape, claimed together, one written by its single write and the other by
 // the batch, each named by its key. The rows are read with the same SQL in every provider, as an application reads the
@@ -238,6 +238,71 @@ public abstract class BatchOutcomesConformance
 
             oldOutcome = store.WriteOutcomesAsync(
                 [.. old.OrderBy(claim => claim.Item.Key, StringComparer.Ordinal).Select(claim => OutcomeOf(claim, "complete"))],
+                cancellationToken);
+
+            using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                Task bothBlocked = _database.WaitUntilBlockedAsync(2, connection, waiting.Token);
+                await Task.WhenAny(oldOutcome, bothBlocked);
+                await waiting.CancelAsync();
+                await Task.WhenAny(bothBlocked);
+            }
+
+            Assert.False(currentOutcome.IsCompleted);
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        Assert.Equal([false, false], await oldOutcome);
+        Assert.Equal([true, true], await currentOutcome);
+    }
+
+    // The case above with items without a key, which a provider locks in id order, not through a key's protocol. No
+    // enqueue reaches such an item, so the caller's transaction holds the pair with an update that changes nothing.
+    [Fact]
+    public async Task Two_batches_over_one_reclaimed_pair_without_a_key_in_opposite_orders_both_commit()
+    {
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
+        CancellationToken cancellationToken = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Log);
+        IWorkStore store = _database.CreateStore();
+        IWorkStore other = _database.CreateStore();
+
+        await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
+        {
+            await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+            await store.EnqueueAsync(transaction, queue, null, null, "{}", null, cancellationToken);
+            await store.EnqueueAsync(transaction, queue, null, null, "{}", null, cancellationToken);
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        IReadOnlyList<WorkClaim> old = await ConformanceDatabase.ClaimBatchAsync(store, queue, 2, cancellationToken);
+
+        await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
+        IReadOnlyList<WorkClaim> current = [.. (await ConformanceDatabase.ClaimBatchAsync(other, queue, 2, cancellationToken))
+            .OrderBy(claim => claim.Item.Id)];
+        Task<IReadOnlyList<bool>> oldOutcome;
+        Task<IReadOnlyList<bool>> currentOutcome;
+
+        await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
+        {
+            await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+
+            await using (DbCommand hold = connection.CreateCommand())
+            {
+                hold.Transaction = transaction;
+                hold.CommandText = "UPDATE moltaro_work_item SET reason = reason WHERE id = @first OR id = @second";
+                AddParameter(hold, "@first", current[0].Item.Id);
+                AddParameter(hold, "@second", current[1].Item.Id);
+                await hold.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            currentOutcome = other.WriteOutcomesAsync(
+                [OutcomeOf(current[1], "complete"), OutcomeOf(current[0], "complete")],
+                cancellationToken);
+            await _database.WaitUntilBlockedAsync(connection, cancellationToken);
+
+            oldOutcome = store.WriteOutcomesAsync(
+                [.. old.OrderBy(claim => claim.Item.Id).Select(claim => OutcomeOf(claim, "complete"))],
                 cancellationToken);
 
             using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))

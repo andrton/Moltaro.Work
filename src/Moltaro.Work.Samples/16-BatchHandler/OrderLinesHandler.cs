@@ -9,16 +9,29 @@ internal sealed class OrderLinesHandler(Orders orders) : IWorkBatchHandler
         IReadOnlyList<WorkItem> items,
         CancellationToken cancellationToken)
     {
-        LineChange[] changes = [.. items.Select(item => LineChange.Parse(item.Payload!))];
         var results = new WorkHandlerResult[items.Count];
-        IGrouping<long, int>[] byOrder = [.. Enumerable.Range(0, items.Count).GroupBy(i => changes[i].Order)];
+        var changes = new LineChange?[items.Count];
+
+        for (int i = 0; i < items.Count; i++)
+        {
+            // An item that fails gets a result of its own; a throw would fail the whole batch.
+            changes[i] = LineChange.TryParse(items[i].Payload);
+
+            if (changes[i] is null)
+            {
+                results[i] = WorkHandlerResult.GiveUp("The payload is not a line change.");
+            }
+        }
+
+        IGrouping<long, int>[] byOrder =
+            [.. Enumerable.Range(0, items.Count).Where(i => changes[i] is not null).GroupBy(i => changes[i]!.Order)];
 
         Console.WriteLine($"One call with {items.Count} changes of {byOrder.Length} orders.");
 
         foreach (IGrouping<long, int> order in byOrder)
         {
-            // An order that fails retries its own lines alone; a throw would fail the whole batch.
-            bool applied = await orders.TryApplyAsync(order.Key, order.Select(i => changes[i]), cancellationToken);
+            // An order that fails retries its own lines alone.
+            bool applied = await orders.TryApplyAsync(order.Key, order.Select(i => changes[i]!), cancellationToken);
 
             foreach (int i in order)
             {

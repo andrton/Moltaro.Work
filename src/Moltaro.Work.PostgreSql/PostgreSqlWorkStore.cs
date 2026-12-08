@@ -1058,8 +1058,10 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // outcome, each column as the single write of its kind sets it, every expression reading the row as it was before
     // the update: a completed run is finished, a completed coalescing item with a mark waits at the mark's due time, a
     // retry and a release wait after their delay, and a give-up is dead, or revives a coalescing item with a mark, as
-    // GiveUpSql writes it. reported then adds the pending report of each item that became dead, in id order, and freed
-    // deletes the scope rows that name the written items, as EndingHold does. The statement returns the position of
+    // GiveUpSql writes it. reported adds the pending report of each item that became dead, in id order, and freed
+    // deletes the scope rows that name the written items, as EndingHold does. The main query reads neither, so
+    // PostgreSQL runs them after it in an order it chooses, today freed before reported, as in GiveUpSql. Either order
+    // is safe: no statement of the library locks a report and then a scope row. The statement returns the position of
     // each outcome it wrote, which names the outcome as in HeartbeatSql.
     private const string WriteOutcomesSql =
         """

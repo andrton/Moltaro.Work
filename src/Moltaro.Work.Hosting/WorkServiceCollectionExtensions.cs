@@ -224,7 +224,7 @@ public static class WorkServiceCollectionExtensions
     /// </para>
     /// <para>
     /// The worker runs and stops as the one of <see cref="AddWorkWorker{THandler}"/>, and writes the same log lines,
-    /// one per item.
+    /// one per item, and one <c>FailedWorker</c> line per outcome command that failed.
     /// </para>
     /// </remarks>
     /// <exception cref="ArgumentNullException">

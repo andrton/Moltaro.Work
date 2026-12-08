@@ -75,8 +75,10 @@ clock is a minute behind it.
    `BatchWorkerConformance.The_leases_of_a_batch_of_50_are_renewed_by_one_heartbeat_command_per_interval`.
 5. **The timeout ends the renewals, and B takes `c4`.** Lane 2's handler hangs and ignores its
    token. At 10:01:00 its call has run for the attempt timeout: W cancels the call's token and
-   renews `c4` and `c5` no more. Their leases, last renewed at 10:00:50, end at 10:01:20, and at
-   10:01:21 B's claim takes the first of them, `c4`, with fence 2, at attempt 2. Held by
+   renews `c4` and `c5` no more. Their leases, last renewed at 10:00:50, end at 10:01:20. No look
+   tells a worker when a lease ends: at 10:01:21 B's idle bound ends its wait, its look finds the
+   ended leases at once, and its claim takes the first of them, `c4`, with fence 2, at attempt 2.
+   Held by
    `BatchWorkerTests.After_the_attempt_timeout_every_result_counts_and_a_throw_is_recorded_as_the_timeout`
    and `ClaimsConformance.An_item_whose_lease_ended_is_claimed_again_as_its_next_attempt_with_a_new_fence`.
 6. **A refused claim among the written ones.** At 10:01:25 lane 2's handler returns at last,
@@ -88,12 +90,14 @@ clock is a minute behind it.
    and `BatchOutcomesConformance.The_batch_of_an_old_holder_after_a_takeover_is_refused_and_changes_nothing`.
 7. **A new batch.** At 10:02:00 a transaction commits three more changes, `c6`, `c7` and `c8`.
    W's claim asks for six items and takes the three, one batch on lane 1: each with fence 1, at
-   attempt 1, its lease to 10:02:30. Held by
+   attempt 1, its lease to 10:02:30. Meanwhile B completed `c4`, and the table shows only the new
+   items. Held by
    `BatchWorkerTests.A_claim_asks_for_the_free_lanes_times_the_batch_size_and_splits_its_items_in_claim_order`.
 8. **Another claim takes `c6`.** At 10:02:05 the database's clock steps a minute ahead, as after a
-   correction of its time, so by the database's clock the three leases have ended, while W's clock
-   still counts them. B's claim takes the first of them, `c6`, with fence 2, at attempt 2. W does
-   not know it yet, and its call runs on. Held by
+   correction of its time: only a database's clock ahead of the worker's lets another claim take an
+   item before the worker's own count of its lease ends. By the database's clock the three leases
+   have ended, while W's clock still counts them. B's claim takes the first of them, `c6`, with
+   fence 2, at attempt 2. W does not know it yet, and its call runs on. Held by
    `ClaimsConformance.An_item_whose_lease_ended_is_claimed_again_as_its_next_attempt_with_a_new_fence`.
 9. **A refused heartbeat cancels the call.** At 10:02:10 by W's clock, W's heartbeat renews `c7`
    and `c8`, whose claims still hold, and is refused `c6`. W cancels the call's token at once. A
@@ -145,14 +149,17 @@ The worker's cases are in `src/Moltaro.Work.Tests`, in `Workers/BatchWorkerTests
 ## The lock order
 
 The outcome command locks the items of its batch in an order of its own, whatever the order of
-the batch: the items with a key in key order, then those without a key in id order, then the
-reports of its give-ups, then its scope rows. So two outcome commands over the same items never
-wait for each other in a cycle, and neither do an outcome command and a caller's transaction
-that enqueues the batch's keys in key order. A caller's transaction that enqueues several keys of a
-held batch out of key order can deadlock with the outcome command; when the database ends the
-command, the worker leaves the batch to its leases. Held by
+the batch: the items with a key in key order, then those without a key in id order; after every
+item, the scope rows and the reports of the items it wrote, in an order that no other statement of
+the library inverts. So two outcome commands over the same items never wait for each other in a
+cycle, and neither do an outcome command and a caller's transaction that enqueues the batch's keys
+in key order. A caller's transaction that enqueues several keys of a held batch out of key order can
+deadlock with the outcome command. The database then ends one of the two: the caller's transaction,
+whose enqueue fails with the driver's deadlock error and which the caller retries, or the outcome
+command, which writes nothing and leaves the batch to its leases. Held by
 `BatchOutcomesConformance.A_batch_claimed_out_of_key_order_and_a_caller_that_enqueues_its_keys_in_key_order_both_commit`
-and `BatchOutcomesConformance.Two_batches_over_one_reclaimed_pair_in_opposite_orders_both_commit`.
+`BatchOutcomesConformance.Two_batches_over_one_reclaimed_pair_in_opposite_orders_both_commit` and
+`BatchOutcomesConformance.Two_batches_over_one_reclaimed_pair_without_a_key_in_opposite_orders_both_commit`.
 
 ## What an application can rely on
 
@@ -160,8 +167,8 @@ and `BatchOutcomesConformance.Two_batches_over_one_reclaimed_pair_in_opposite_or
   outcome leaves the rows that its single write leaves, its report and its scope row included.
   Held by `BatchOutcomesConformance.Each_outcome_alone_leaves_the_rows_of_its_single_write`.
 - **Fewer statements.** A batch of any size and any mix of results costs one claim and one
-  outcome command, and its leases one heartbeat per interval. A worker of `BatchSize` 1 sends what
-  a worker on `IWorkHandler` sends.
+  outcome command, and its leases one heartbeat per interval. A worker of `BatchSize` 1 sends as
+  many statements as a worker on `IWorkHandler`.
 - **One holder at a time.** A claim that another claim took is refused in the outcome command and
   changes nothing; the batch's other outcomes are written.
 - **No lock of the library across a call.** The claim and the outcome command are short

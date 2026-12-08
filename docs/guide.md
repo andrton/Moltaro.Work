@@ -164,11 +164,11 @@ it, as sample 03 does.
 
 | Option of `WorkWorkerOptions` | Default | Range | What it sets |
 | --- | --- | --- | --- |
-| `Lanes` | 1 | 1 to 1000 | The calls of the handler that run at once, each on a lane: attempts of an item, or of a batch for a batch handler, and reports of dead items. A claim asks for the free lanes times `BatchSize` items, and a take for as many reports as there are free lanes |
+| `Lanes` | 1 | 1 to 1000 | The calls of the handler that run at once, each on a lane: an attempt of an item, or for a batch handler one call with a batch, one attempt of each of its items, and reports of dead items. A claim asks for the free lanes times `BatchSize` items, and a take for as many reports as there are free lanes |
 | `BatchSize` | 1 | 1 to 1000, and `Lanes` × `BatchSize` at most 1000 | The most items one call of a batch handler gets, as [Batch handlers](#batch-handlers) says. A worker on `IWorkHandler` runs one item per call and takes only 1 |
 | `LeaseDuration` | 30 seconds | Above zero, at most the longest timer | The lease that each claim and each heartbeat sets, by the database's clock; also the lease of a report of a dead item, after which another worker may take it |
 | `HeartbeatInterval` | 10 seconds | Above zero, at most half of `LeaseDuration` | How often the worker renews the leases of the items it holds |
-| `AttemptTimeout` | 1 hour | Above zero, at most the longest timer | The longest one attempt runs before the worker cancels its handler's token and renews its lease no more |
+| `AttemptTimeout` | 1 hour | Above zero, at most the longest timer | The longest one attempt runs before the worker cancels its handler's token and renews its lease no more; for a batch handler it bounds the whole call |
 | `IdleBound` | 1 minute | Above zero, at most the longest timer | The longest the worker waits while nothing it knows is due; it alone limits how long an item waits whose wake was lost |
 | `FailureDelay` | 5 seconds | Above zero, at most the longest timer | How long the worker waits after one of its statements failed, before it tries again |
 | `RetentionBatchSize` | 1000 | 1 to 100000 | The most items one delete of expired items removes |
@@ -177,8 +177,8 @@ The longest timer is that of `TimeProvider`, `TimeSpan.FromMilliseconds(uint.Max
 about 49.7 days. The constructor of `WorkWorker` validates the options and copies them: a value
 outside its range gives `ArgumentOutOfRangeException`, and a `HeartbeatInterval` above half of
 `LeaseDuration` gives `ArgumentException`. So do `Lanes` × `BatchSize` above 1000, because one
-heartbeat renews the leases of every item a worker holds, and a `BatchSize` above 1 for a worker
-on `IWorkHandler`. In a generic host such a value fails the start of the application.
+heartbeat renews the leases of every item a worker holds, and a `BatchSize` from 2 to 1000 for a
+worker on `IWorkHandler`. In a generic host such a value fails the start of the application.
 
 ## Handlers
 
@@ -520,9 +520,9 @@ claims up to its free lanes times `BatchSize` items in one claim, splits them in
 into batches of at most `BatchSize`, the last one the shorter, and runs each batch as one call on
 one lane. It writes the outcomes of a batch in one command, each with its claim's fence. A batch
 of any size costs one claim and one outcome command, and one heartbeat per heartbeat interval
-renews the leases of every item the worker holds; a worker of `BatchSize` 1 sends what a worker on
-`IWorkHandler` sends. The outcome command runs on PostgreSQL; the stores of SQL Server and MySQL
-do not write it yet, and their `WriteOutcomesAsync` throws `NotSupportedException`.
+renews the leases of every item the worker holds; a worker of `BatchSize` 1 sends as many
+statements as a worker on `IWorkHandler`. The outcome command runs on PostgreSQL; the stores of SQL
+Server and MySQL do not write it yet, and their `WriteOutcomesAsync` throws `NotSupportedException`.
 [How a worker runs a batch](explanations/batches.md) follows a batch step by step.
 
 **When to use one.** For many small items, where one claim, one call and one outcome command per
@@ -538,10 +538,13 @@ would lose, because it carries no payload, so it enqueues a log item per change.
 **How a handler groups its items.** The worker hands the items over in the order of the claim and
 groups nothing: the handler groups them by its own data, as sample 16 groups the changes by their
 order. The items of one group may come in several batches: a group larger than `BatchSize`,
-items that fall due apart, or a claim split over lanes. So a handler is correct when a group comes
-in parts, as sample 16 is, because it totals an order from the application's rows. On a scoped
-queue a claim takes at most one item per scope, so a batch holds at most one item of each scope,
-and the items of one scope come in separate calls, one after the other.
+items that fall due apart, or a claim split over lanes. So a handler's work on a group must hold
+when the group comes in parts, as sample 16's total does, because it recomputes the total of an
+order from the application's rows. The library keeps no order between calls, so two changes of one
+line that come in separate calls may be applied in either order; a handler whose later change must
+win carries a version in its payload and writes only a newer one. On a scoped queue a claim takes
+at most one item per scope, so a batch holds at most one item of each scope, and the items of one
+scope come in separate calls, one after the other.
 
 **How batches fill.** The worker never waits to fill a batch: a call gets what was claimable
 together. A batch fills when that many items are due at once: in a backlog, after one transaction
@@ -559,8 +562,9 @@ await work.EnqueueAsync(Queues.OrderLineChanges, payload: change.ToPayload(), de
 ```
 
 The delay counts from the database's now, so the instant moves by the difference between the
-process's clock and the database's, the same for each of its enqueues. The items still fall due
-a few milliseconds apart, so a claim that comes between them splits them into two calls.
+process's clock and the database's, the same for each of its enqueues; processes whose clocks
+differ land on instants that differ by as much. The items still fall due a few milliseconds apart,
+so a claim that comes between them splits them into two calls.
 
 **A throw fails the whole batch.** The library cannot tell which item a throw belongs to. So an
 exception, a `null` list, a list of another length than the batch and a `null` element fail every
@@ -571,14 +575,25 @@ Items that fail together share a backoff where their attempts match, come back t
 die together. So do the items of a worker that dies holding a batch: each is claimed again after
 its lease, and each item's attempt counts. A handler isolates a bad item by returning a result for
 each item instead of throwing, such as a retry for the bad one and a completion for the others.
-Sample 16 retries the changes of an order whose rows another transaction locks, and completes the
-others:
+Sample 16 gives up an item whose payload is not a line change, retries the changes of an order
+whose rows another transaction locks, and completes the others:
 
 ```csharp
+for (int i = 0; i < items.Count; i++)
+{
+    // An item that fails gets a result of its own; a throw would fail the whole batch.
+    changes[i] = LineChange.TryParse(items[i].Payload);
+
+    if (changes[i] is null)
+    {
+        results[i] = WorkHandlerResult.GiveUp("The payload is not a line change.");
+    }
+}
+
 foreach (IGrouping<long, int> order in byOrder)
 {
-    // An order that fails retries its own lines alone; a throw would fail the whole batch.
-    bool applied = await orders.TryApplyAsync(order.Key, order.Select(i => changes[i]), cancellationToken);
+    // An order that fails retries its own lines alone.
+    bool applied = await orders.TryApplyAsync(order.Key, order.Select(i => changes[i]!), cancellationToken);
 
     foreach (int i in order)
     {
@@ -606,12 +621,18 @@ the lease was not renewed in time. What the worker then writes:
   included, releases its item, waiting again at once with the attempts it had before the claim.
   The refused claim's own write is refused by the fence. After a refusal, an item whose own lease
   had ended is not released: its result counts. The stop hands the queue's signal on once per
-  batch it released; a release after a refusal hands nothing on.
+  batch it released; a release after a refusal hands nothing on. A heartbeat is refused before the
+  worker's own count of the lease ends only when the database's clock runs ahead of the worker's; a
+  lease lost to a slow or failed heartbeat ends by that count first, as in the next bullet.
 - **Otherwise, after a lease of the batch ended or after the timeout,** every result counts as
   usual. A handler that stops at its token by throwing fails every item, counted: a claim whose
   own lease ended cancels the call, so its batch-mates spend an attempt if the handler throws.
 - **The fence, not the token, decides who writes:** a result returned after the token was cancelled
   is still written for each item whose claim holds, and refused for one that another claim took.
+
+A handler that stops at its token returns `Completed` for the items it finished and `Retry` for the
+rest instead of throwing, so that the finished items are not run again; while the worker releases,
+the rest are released.
 
 `AttemptEnded`, the log lines, the counters and the gauges stay per item: a batch raises
 `AttemptEnded` for each of its items after its one outcome command, in the batch's order. An
@@ -623,10 +644,12 @@ once, and every item of the batch waits for its lease and is claimed again, its 
 the keys, whatever the order of the batch, as [Storage](storage.md#the-provider-contract) says, so
 two batches over the same items, and a batch and a caller's transaction that enqueues the batch's
 keys in key order, never wait for each other in a cycle. A caller's transaction that enqueues
-several keys of a held batch out of key order can deadlock with the batch's outcome command; when
-the database ends the outcome command, the worker leaves the batch to its leases, as above. A
-caller that enqueues several keys in one transaction enqueues them in key order: for keys of ASCII
-characters, the order in which `StringComparer.Ordinal` sorts them.
+several keys of a held batch out of key order can deadlock with the batch's outcome command. The
+database then ends one of the two: the caller's transaction, whose enqueue fails with the driver's
+deadlock error and which the caller retries, or the outcome command, which writes nothing and
+leaves the batch to its leases, as above. A caller that enqueues several keys in one transaction
+enqueues them in key order, the keys of each queue on their own: for keys of ASCII characters, the
+order in which `StringComparer.Ordinal` sorts them.
 
 ## Deployment
 
@@ -988,14 +1011,21 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   items enqueued apart go to separate calls unless their enqueues delay them to one instant.
   [Batch handlers](#batch-handlers).
 - **No batch handler under `HandleInTransaction`,** and the outcomes of a batch are written on
-  PostgreSQL only: the stores of SQL Server and MySQL do not write them yet.
+  PostgreSQL only: the stores of SQL Server and MySQL do not write them yet, so a batch worker there
+  runs its handler and every outcome command fails, and its items run again after each lease and
+  never finish or die.
   [Batch handlers](#batch-handlers).
 - **A lost lease cancels a whole batch:** the lease of one item that ends cancels the call of its
   batch, and if the handler then throws, every item of the batch spends an attempt.
   [Batch handlers](#batch-handlers).
 - **Lock order with a batch:** a caller's transaction that enqueues several keys of a held batch out
-  of key order can deadlock with the batch's outcome command, which then fails and leaves the batch
-  to its leases. [Batch handlers](#batch-handlers).
+  of key order can deadlock with the batch's outcome command. The database ends one of the two: the
+  caller's transaction, whose enqueue fails with the driver's deadlock error and which the caller
+  retries, or the outcome command, which writes nothing and leaves the batch to its leases.
+  [Batch handlers](#batch-handlers).
+- **A caller's lock holds a whole batch:** a caller's transaction that holds one item of a batch
+  delays the outcome of the whole batch and keeps its lane busy until it ends.
+  [Batch handlers](#batch-handlers).
 - **Strict reads of the tables take locks:** on SQL Server a read at REPEATABLE READ or
   SERIALIZABLE, and on MySQL a read at SERIALIZABLE, in a transaction of the application, makes
   claims and writes wait. [Reading the tables](storage.md#reading-the-tables).
