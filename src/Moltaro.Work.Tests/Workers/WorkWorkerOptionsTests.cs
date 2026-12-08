@@ -5,7 +5,7 @@ using Moltaro.Work.TestSupport.Doubles;
 namespace Moltaro.Work.Tests.Workers;
 
 // The options of a worker, checked by the constructor of WorkWorker: each at and beyond each end of its range, the
-// heartbeat at and above half of the lease, and the defaults. A TimeSpan of a worker is greater than zero and at most
+// batch size over a batch handler, the heartbeat at and above half of the lease, and the defaults. A TimeSpan of a worker is greater than zero and at most
 // the longest timer of TimeProvider.
 public sealed class WorkWorkerOptionsTests : IAsyncDisposable
 {
@@ -82,6 +82,33 @@ public sealed class WorkWorkerOptionsTests : IAsyncDisposable
     public void Lanes_of_1_to_1000_are_accepted(int lanes)
     {
         CreateWorker(new WorkWorkerOptions { Lanes = lanes });
+    }
+
+    [Fact]
+    public void The_default_batch_size_is_1()
+    {
+        Assert.Equal(1, new WorkWorkerOptions().BatchSize);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1001)]
+    public void A_batch_size_outside_1_to_1000_is_refused(int batchSize)
+    {
+        var options = new WorkWorkerOptions { BatchSize = batchSize };
+
+        Assert.Throws<ArgumentOutOfRangeException>(
+            nameof(WorkWorkerOptions.BatchSize),
+            () => new WorkWorker(_client, Balances, CompletingBatchHandler(), options));
+        AssertOutOfRange(nameof(WorkWorkerOptions.BatchSize), options);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(1000)]
+    public void A_batch_size_of_1_to_1000_is_accepted_by_a_worker_over_a_batch_handler(int batchSize)
+    {
+        _ = new WorkWorker(_client, Balances, CompletingBatchHandler(), new WorkWorkerOptions { BatchSize = batchSize });
     }
 
     [Theory]
@@ -203,6 +230,12 @@ public sealed class WorkWorkerOptionsTests : IAsyncDisposable
     public void A_retention_batch_size_of_1_to_100000_is_accepted(int retentionBatchSize)
     {
         CreateWorker(new WorkWorkerOptions { RetentionBatchSize = retentionBatchSize });
+    }
+
+    private static DelegateBatchHandler CompletingBatchHandler()
+    {
+        return new DelegateBatchHandler((items, _) =>
+            Task.FromResult<IReadOnlyList<WorkHandlerResult>>([.. items.Select(_ => WorkHandlerResult.Completed)]));
     }
 
     private WorkWorker CreateWorker(WorkWorkerOptions options)

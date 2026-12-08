@@ -356,6 +356,44 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
+    public Task<IReadOnlyList<bool>> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
+    {
+        return InOwnTransactionAsync(
+            async (connection, transaction) =>
+            {
+                // The claims of one batch are of one queue, so of one shape.
+                WorkShapeEnum shape = outcomes[0].Claim.Item.Queue.Shape;
+                long[] ids = [.. outcomes.Select(outcome => outcome.Claim.Item.Id)];
+                long[] fences = [.. outcomes.Select(outcome => outcome.Claim.Fence)];
+                int[] kinds = [.. outcomes.Select(outcome => (int)outcome.Kind)];
+                long[] delays = [.. outcomes.Select(outcome => ToMicroseconds(outcome.Delay))];
+                string?[] reasons = [.. outcomes.Select(outcome => outcome.Reason)];
+
+                await using var write = new NpgsqlCommand(WriteOutcomesSql, connection, transaction);
+                write.Parameters.Add(new NpgsqlParameter<long[]>("ids", ids));
+                write.Parameters.Add(new NpgsqlParameter<long[]>("fences", fences));
+                write.Parameters.Add(new NpgsqlParameter<int[]>("kinds", kinds));
+                write.Parameters.Add(new NpgsqlParameter<long[]>("delays", delays));
+                write.Parameters.Add(new NpgsqlParameter<string?[]>("reasons", reasons));
+                write.Parameters.Add(new NpgsqlParameter<bool>("coalescing", shape == WorkShapeEnum.Coalescing));
+                write.Parameters.Add(new NpgsqlParameter<bool>("run", shape == WorkShapeEnum.Run));
+
+                await using NpgsqlDataReader reader = await write.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                var written = new bool[outcomes.Count];
+
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    // WITH ORDINALITY counts from 1.
+                    written[(int)reader.GetInt64(0) - 1] = true;
+                }
+
+                return (IReadOnlyList<bool>)written;
+            },
+            commitWithoutToken: false,
+            cancellationToken);
+    }
+
+    /// <inheritdoc/>
     public async Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
     {
         // The transaction commits without the token, so that a requeue that committed completes with its status and the
@@ -1000,6 +1038,115 @@ public sealed class PostgreSqlWorkStore : IWorkStore
             attempts = attempts - 1
         WHERE id = @id AND state = 2 AND fence = @fence
         """);
+
+    // The outcomes of a batch, in one statement. The arrays carry one outcome per position: the claim's id and fence, its
+    // kind, 1 complete, 2 retry, 3 give-up or 4 release as WorkOutcomeKindEnum numbers them, its delay in microseconds
+    // and its reason, each read only where the single write of its kind takes it. The claims are of one queue, whose
+    // shape @coalescing and @run give.
+    //
+    // locked locks every item of the batch: those with a key in key order, the binary order of item_key, then those
+    // without one in id order. ORDER BY with FOR UPDATE locks the rows one at a time in the order of its sort, while a
+    // set UPDATE or DELETE would lock them in the order of its join. It waits for a transaction that locks a row, such as
+    // a caller's enqueue of the key, and returns the row as that transaction left it, so the fence and the mark are
+    // judged on the latest version, as the single writes judge them; a row deleted meanwhile is left out, and its
+    // outcome refused. Its rows are materialized, and the writes below touch only rows that it locked. The final SELECT
+    // reads deleted first, which reads all of held and so all of locked: every item is locked before an update, a report
+    // or a scope row is written, and only the deletes of rows already locked come between the locks.
+    //
+    // held keeps the outcomes whose item is held with the claim's fence; the others are refused and write nothing.
+    // deleted deletes a completed log item and a completed coalescing item without a mark; updated writes every other
+    // outcome, each column as the single write of its kind sets it, every expression reading the row as it was before
+    // the update: a completed run is finished, a completed coalescing item with a mark waits at the mark's due time, a
+    // retry and a release wait after their delay, and a give-up is dead, or revives a coalescing item with a mark, as
+    // GiveUpSql writes it. reported adds the pending report of each item that became dead, in id order, and freed
+    // deletes the scope rows that name the written items, as EndingHold does. The main query reads neither, so
+    // PostgreSQL runs them after it in an order it chooses, today freed before reported, as in GiveUpSql. Either order
+    // is safe: every report and scope row of an item is written only under that item's row lock, which this statement
+    // takes first, while a take locks reports alone and a claim locks no report. The statement returns the position of
+    // each outcome it wrote, which names the outcome as in HeartbeatSql.
+    private const string WriteOutcomesSql =
+        """
+        WITH outcome AS (
+            SELECT id, fence, kind, delay, reason, position
+            FROM unnest(@ids, @fences, @kinds, @delays, @reasons) WITH ORDINALITY AS outcome (id, fence, kind, delay, reason, position)
+        ),
+        locked AS MATERIALIZED (
+            SELECT id, state, fence, again_due_at
+            FROM moltaro_work_item
+            WHERE id = ANY (@ids)
+            ORDER BY item_key, id
+            FOR UPDATE
+        ),
+        held AS (
+            SELECT locked.id, locked.again_due_at, outcome.kind, outcome.delay, outcome.reason, outcome.position
+            FROM outcome
+            JOIN locked ON locked.id = outcome.id
+            WHERE locked.state = 2 AND locked.fence = outcome.fence
+        ),
+        deleted AS (
+            DELETE FROM moltaro_work_item AS item
+            USING held
+            WHERE item.id = held.id
+                AND held.kind = 1 AND NOT @run AND (NOT @coalescing OR held.again_due_at IS NULL)
+            RETURNING held.position, item.id, item.queue, item.scope
+        ),
+        updated AS (
+            UPDATE moltaro_work_item AS item
+            SET state = CASE
+                    WHEN held.kind = 1 AND @run THEN 3
+                    WHEN held.kind = 3 AND item.again_due_at IS NULL THEN 4
+                    ELSE 1
+                END,
+                active_key = CASE
+                    WHEN held.kind = 1 AND @run THEN NULL
+                    WHEN held.kind = 3 AND NOT @coalescing THEN NULL
+                    ELSE item.active_key
+                END,
+                due_at = CASE
+                    WHEN held.kind IN (2, 4) THEN statement_timestamp() + held.delay * interval '1 microsecond'
+                    ELSE coalesce(item.again_due_at, item.due_at)
+                END,
+                again_due_at = CASE WHEN held.kind IN (1, 3) THEN NULL ELSE item.again_due_at END,
+                lease_until = NULL,
+                attempts = CASE
+                    WHEN held.kind = 4 THEN item.attempts - 1
+                    WHEN held.kind IN (1, 3) AND item.again_due_at IS NOT NULL THEN 0
+                    ELSE item.attempts
+                END,
+                finished_at = CASE
+                    WHEN held.kind = 1 AND @run THEN statement_timestamp()
+                    WHEN held.kind = 3 AND item.again_due_at IS NULL THEN statement_timestamp()
+                    ELSE item.finished_at
+                END,
+                reason = CASE WHEN held.kind IN (2, 3) THEN held.reason ELSE item.reason END
+            FROM held
+            WHERE item.id = held.id
+                AND NOT (held.kind = 1 AND NOT @run AND (NOT @coalescing OR held.again_due_at IS NULL))
+            RETURNING held.position, item.id, item.queue, item.scope, item.state, item.fence
+        ),
+        reported AS (
+            INSERT INTO moltaro_work_report (item_id, queue, fence, due_at)
+            SELECT id, queue, fence, statement_timestamp()
+            FROM updated
+            WHERE state = 4
+            ORDER BY id
+            ON CONFLICT (item_id) DO UPDATE
+            SET fence = excluded.fence,
+                due_at = excluded.due_at
+        ),
+        freed AS (
+            DELETE FROM moltaro_work_scope AS hold
+            USING (
+                SELECT id, queue, scope FROM deleted
+                UNION ALL
+                SELECT id, queue, scope FROM updated
+            ) AS ended
+            WHERE hold.queue = ended.queue AND hold.scope = ended.scope AND hold.item_id = ended.id
+        )
+        SELECT position FROM deleted
+        UNION ALL
+        SELECT position FROM updated
+        """;
 
     // A requeued item is waiting at once, with its attempts at zero and its reason kept. A log or run item takes its
     // key back: where an active item of the queue has that key, the unique index on queue and active_key refuses the

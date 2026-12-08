@@ -17,17 +17,22 @@ namespace Moltaro.Work.TestSupport.Doubles;
 // CommitException has each begun transaction do so at its commit; TransactionWriteException makes a fenced write in a
 // begun transaction fail and write nothing, as one whose session left the transaction, and DisposeException has each
 // begun transaction's dispose fail, as FakeDbTransaction says; CompleteReportException has a completion of a report
-// fail and write nothing; RefusesWrites refuses every fenced write, as for a holder whose lease was reclaimed; Lock has
-// every heartbeat neither renew nor refuse the claims of one item, as when another transaction locks its row;
+// fail and write nothing; OutcomesException has the outcome command of a batch fail and write nothing, as one that the
+// database ended; RefusesWrites refuses every fenced write, as for a holder whose lease was reclaimed, and Refuse does so
+// for the claims of one item, its heartbeats included, as when another worker claimed that item again; Lock has every
+// heartbeat neither renew nor refuse the claims of one item, as when another transaction locks its row;
 // HangNextHeartbeat has the next heartbeat wait until its token is cancelled, as one that waits for a connection or a
 // lock.
+//
+// The outcome command of a batch records each of its outcomes as the single write of its kind, in Writes and Steps,
+// with the refusals of the single writes and the report of a give-up, and counts itself in OutcomeCommands.
 //
 // UntilDue is what each claim says of the next due time, none by default; DuringClaim runs inside each claim before
 // its answer, as time passes while the claim's round trip is in flight.
 public sealed class HandOutWorkStore : IWorkStore
 {
-    // Guards _claims, _enqueues, _writes, _begun, _steps, _locked, _reports and _hangsNext, which the lanes of a worker
-    // and the test reach at once.
+    // Guards _claims, _enqueues, _writes, _begun, _steps, _locked, _refused, _reports and _hangsNext, which the lanes of
+    // a worker and the test reach at once.
     private readonly Lock _lock = new();
 
     private readonly Queue<WorkClaim> _claims = new();
@@ -43,6 +48,9 @@ public sealed class HandOutWorkStore : IWorkStore
     // The items whose rows another transaction locks, which every heartbeat skips.
     private readonly HashSet<long> _locked = [];
 
+    // The items that another worker claimed again, whose claims every heartbeat and fenced write refuses.
+    private readonly HashSet<long> _refused = [];
+
     // The pending reports of dead items, by item id, each with its due time by Clock.
     private readonly Dictionary<long, (WorkDeadReport Report, DateTimeOffset DueAt)> _reports = [];
 
@@ -51,6 +59,9 @@ public sealed class HandOutWorkStore : IWorkStore
 
     // Changed only by Interlocked, from the loop of a worker.
     private int _takes;
+
+    // Changed only by Interlocked, from the lanes of a worker.
+    private int _outcomeCommands;
 
     // The clock of the due times of the reports, which a test of the worker shares with the worker's client.
     public TimeProvider Clock { get; init; } = TimeProvider.System;
@@ -74,6 +85,8 @@ public sealed class HandOutWorkStore : IWorkStore
     public Exception? TransactionWriteException { get; set; }
 
     public Exception? DisposeException { get; set; }
+
+    public Exception? OutcomesException { get; set; }
 
     public bool RefusesWrites { get; set; }
 
@@ -139,6 +152,9 @@ public sealed class HandOutWorkStore : IWorkStore
     // The takes of reports asked for so far, also those that returned nothing.
     public int Takes => Volatile.Read(ref _takes);
 
+    // The outcome commands of batches asked for so far, also those that failed.
+    public int OutcomeCommands => Volatile.Read(ref _outcomeCommands);
+
     // The ids of the items whose reports are pending, in order.
     public IReadOnlyList<long> PendingReports
     {
@@ -167,6 +183,15 @@ public sealed class HandOutWorkStore : IWorkStore
         lock (_lock)
         {
             _locked.Add(itemId);
+        }
+    }
+
+    // From now on every heartbeat and every fenced write refuses the claims of the item with id itemId.
+    public void Refuse(long itemId)
+    {
+        lock (_lock)
+        {
+            _refused.Add(itemId);
         }
     }
 
@@ -302,7 +327,9 @@ public sealed class HandOutWorkStore : IWorkStore
         {
             lock (_lock)
             {
-                result = new WorkHeartbeatResult(Renewed: [.. claims.Where(claim => !_locked.Contains(claim.Item.Id))], Refused: []);
+                result = new WorkHeartbeatResult(
+                    Renewed: [.. claims.Where(claim => !_locked.Contains(claim.Item.Id) && !_refused.Contains(claim.Item.Id))],
+                    Refused: [.. claims.Where(claim => _refused.Contains(claim.Item.Id))]);
             }
         }
 
@@ -349,7 +376,7 @@ public sealed class HandOutWorkStore : IWorkStore
             return Task.FromException<bool>(CompleteException);
         }
 
-        return Task.FromResult(!RefusesWrites);
+        return Task.FromResult(!IsRefused(claim));
     }
 
     public Task<bool> RetryAsync(
@@ -364,7 +391,7 @@ public sealed class HandOutWorkStore : IWorkStore
             return Task.FromException<bool>(TransactionWriteException!);
         }
 
-        return Task.FromResult(!RefusesWrites);
+        return Task.FromResult(!IsRefused(claim));
     }
 
     // The item becomes dead, so its report is pending; a give-up whose result is lost has committed that first.
@@ -375,7 +402,7 @@ public sealed class HandOutWorkStore : IWorkStore
             return Task.FromException<bool>(TransactionWriteException!);
         }
 
-        if (RefusesWrites)
+        if (IsRefused(claim))
         {
             return Task.FromResult(false);
         }
@@ -397,7 +424,44 @@ public sealed class HandOutWorkStore : IWorkStore
             return Task.FromException<bool>(TransactionWriteException!);
         }
 
-        return Task.FromResult(!RefusesWrites);
+        return Task.FromResult(!IsRefused(claim));
+    }
+
+    // Each outcome as its single write in a transaction of the store's own, refused as that write is, with the report of
+    // a give-up; a command that OutcomesException fails writes nothing.
+    public Task<IReadOnlyList<bool>> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
+    {
+        Interlocked.Increment(ref _outcomeCommands);
+
+        if (OutcomesException is not null)
+        {
+            return Task.FromException<IReadOnlyList<bool>>(OutcomesException);
+        }
+
+        var written = new bool[outcomes.Count];
+
+        for (int index = 0; index < outcomes.Count; index++)
+        {
+            WorkOutcome outcome = outcomes[index];
+            WorkClaim claim = outcome.Claim;
+            (string name, TimeSpan? delay) = outcome.Kind switch
+            {
+                WorkOutcomeKindEnum.Complete => ("complete", (TimeSpan?)null),
+                WorkOutcomeKindEnum.Retry => ("retry", outcome.Delay),
+                WorkOutcomeKindEnum.GiveUp => ("give-up", null),
+                _ => ("release", outcome.Delay),
+            };
+
+            AddWrite(new FencedWrite(name, claim.Item.Id, claim.Fence, delay, outcome.Reason, Transaction: null));
+            written[index] = !IsRefused(claim);
+
+            if (written[index] && outcome.Kind == WorkOutcomeKindEnum.GiveUp)
+            {
+                AddReport(new WorkDeadReport(claim.Item, outcome.Reason!, claim.Fence));
+            }
+        }
+
+        return Task.FromResult<IReadOnlyList<bool>>(written);
     }
 
     public Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
@@ -485,6 +549,16 @@ public sealed class HandOutWorkStore : IWorkStore
             }
 
             return Task.FromResult(false);
+        }
+    }
+
+    // Whether a fenced write of the claim is refused: every one under RefusesWrites, and those of an item that Refuse
+    // named.
+    private bool IsRefused(WorkClaim claim)
+    {
+        lock (_lock)
+        {
+            return RefusesWrites || _refused.Contains(claim.Item.Id);
         }
     }
 

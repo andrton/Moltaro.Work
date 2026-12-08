@@ -83,7 +83,7 @@
   <h2>The parts</h2>
 
   <ul>
-    <li><b>Claim.</b> A worker asks the store for a batch of claimable items: waiting items whose due time has come, and held items whose lease has ended, those first. Each item it takes becomes held, its fence and its attempts grow by one, and its lease ends a lease's length after the database's now. Two claims at once never take the same item.</li>
+    <li><b>Claim.</b> A worker asks the store for many claimable items in one claim: waiting items whose due time has come, and held items whose lease has ended, those first. Each item it takes becomes held, its fence and its attempts grow by one, and its lease ends a lease's length after the database's now. Two claims at once never take the same item.</li>
     <li><b>Fence.</b> A number of the item that grows by one with every claim and is never reset. The claim hands it to the holder, and with the item's id it names that one claim.</li>
     <li><b>Lease.</b> How long the item belongs to its holder. The holder keeps it with heartbeats while its handler runs. When it ends, the item is claimable again.</li>
     <li><b>Fenced write.</b> A heartbeat, a completion, a retry, a give-up or a release, with which the worker also writes a handler's defer. It applies only to an item that is held with the fence that the write presents; otherwise it writes nothing and reports the refusal. A give-up that makes the item dead also writes, in the same statement, its pending report, with the fence of its claim: a worker of the queue takes it and calls the handler's <code>HandleDeadAsync</code>, as <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#reporting-a-dead-item">Reporting a dead item</a> says. A refused give-up writes no report.</li>

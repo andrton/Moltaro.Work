@@ -44,6 +44,26 @@ No question is open.
 
 ## Answered
 
+### Q14. A batch outcome that ends as a deadlock victim
+
+| | |
+| --- | --- |
+| **Found** | 8 December 2026, Epic 4 S1, the study: both studied systems retry their set write of many outcomes after a deadlock |
+| **Question** | Should the store retry the one command that writes a batch's outcomes when it ends as a deadlock victim, or leave the batch to its leases, so that each item runs again and its attempt is counted? |
+| **Until answered** | – |
+| **Decides** | The planner, following a rule that stands |
+| **Answered** | 8 December 2026, by the coordinator, following `docs/storage.md`'s rule for a single fenced write, "the item is claimed again after its lease": no retry. The lock order of the batch outcome keeps the library's own writes from deadlocking each other, and the guide states the caller's case. The rule lives in the plan of Epic 4, R6 and Q14; the owner may overturn it. |
+
+### Q13. What a batch writes when its call is cancelled for a release
+
+| | |
+| --- | --- |
+| **Found** | 8 December 2026, the plan of Epic 4 |
+| **Question** | When the stop, or a claim that the heartbeat refused before the attempt timeout, cancels a batch's call, does the batch write each item as a stopping worker writes an attempt today, a returned `Completed` completed and a `Defer` deferred and every other claim still held released with its attempt given back, or does it release every claim still held, whatever the results? |
+| **Until answered** | – |
+| **Decides** | The owner |
+| **Answered** | 8 December 2026, by the owner: as a stopping worker writes an attempt today, per item. The rule lives in the plan of Epic 4, R7, and from S1 on in the remarks of `IWorkBatchHandler` and the guide. |
+
 ### Q12. A due time that a busy worker alone knows
 
 | | |

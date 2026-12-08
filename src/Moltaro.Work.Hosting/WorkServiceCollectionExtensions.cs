@@ -8,7 +8,7 @@ namespace Moltaro.Work.Hosting;
 
 /// <summary>
 /// Registers Moltaro.Work in a service container and a .NET generic host: the store of the provider and a
-/// <see cref="WorkClient"/> over it, and a <see cref="WorkWorker"/> per queue with its handler.
+/// <see cref="WorkClient"/> over it, and a <see cref="WorkWorker"/> per queue with its handler or its batch handler.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -162,7 +162,8 @@ public static class WorkServiceCollectionExtensions
     /// </exception>
     /// <exception cref="ArgumentException">
     /// Thrown by the call: <paramref name="services"/> already has a worker of a queue with the name of
-    /// <paramref name="queue"/>.
+    /// <paramref name="queue"/>, of either kind: one of this method or one of
+    /// <see cref="AddWorkBatchWorker{THandler}"/>.
     /// </exception>
     public static IServiceCollection AddWorkWorker<THandler>(
         this IServiceCollection services,
@@ -173,14 +174,7 @@ public static class WorkServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(queue);
 
-        // The service of each worker is registered under the name of its queue, by which a second worker is found.
-        bool registered = services.Any(
-            descriptor => descriptor.ServiceType == typeof(WorkWorkerService) && Equals(descriptor.ServiceKey, queue.Name));
-
-        if (registered)
-        {
-            throw new ArgumentException($"The container already has a worker of the queue {queue.Name}.", nameof(queue));
-        }
+        CheckNoWorker(services, queue);
 
         services.TryAddScoped<THandler>();
 
@@ -198,5 +192,87 @@ public static class WorkServiceCollectionExtensions
         services.AddSingleton<IHostedService>(provider => provider.GetRequiredKeyedService<WorkWorkerService>(queue.Name));
 
         return services;
+    }
+
+    /// <summary>
+    /// Registers a worker of a queue over a batch handler, which runs from the start of the application until it stops,
+    /// and the batch handler of its items.
+    /// </summary>
+    /// <typeparam name="THandler">
+    /// The batch handler of the queue's items, resolved from the container for every batch and for every report of a
+    /// dead item.
+    /// </typeparam>
+    /// <param name="services">The container to register in.</param>
+    /// <param name="queue">The queue whose items the worker handles.</param>
+    /// <param name="configure">
+    /// Fills the options of the worker when the worker is created, such as its
+    /// <see cref="WorkWorkerOptions.BatchSize"/>; <see langword="null"/> keeps the defaults of
+    /// <see cref="WorkWorkerOptions"/>, whose batch size of 1 gives the handler one item per call.
+    /// </param>
+    /// <returns><paramref name="services"/>.</returns>
+    /// <remarks>
+    /// <para>
+    /// It registers as <see cref="AddWorkWorker{THandler}"/> does: <typeparamref name="THandler"/> as scoped, unless it
+    /// is registered already, and a hosted service, which creates a <see cref="WorkWorker"/> of
+    /// <paramref name="queue"/> over the batch handler when it is resolved. A container without a
+    /// <see cref="WorkClient"/>, and options or a queue that the constructor of <see cref="WorkWorker"/> refuses, such as
+    /// a queue whose <see cref="WorkQueue.HandleInTransaction"/> is on, fail the start of the application.
+    /// </para>
+    /// <para>
+    /// For every batch, and for every report of a dead item, the worker creates a scope of its own and resolves
+    /// <typeparamref name="THandler"/> in it, so that the handler and its scoped services serve that one call.
+    /// </para>
+    /// <para>
+    /// The worker runs and stops as the one of <see cref="AddWorkWorker{THandler}"/>, and writes the same log lines,
+    /// one per item, and one <c>FailedWorker</c> line per outcome command that failed.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown by the call: <paramref name="services"/> or <paramref name="queue"/> is <see langword="null"/>.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// Thrown by the call: <paramref name="services"/> already has a worker of a queue with the name of
+    /// <paramref name="queue"/>, of either kind: one of this method or one of <see cref="AddWorkWorker{THandler}"/>.
+    /// </exception>
+    public static IServiceCollection AddWorkBatchWorker<THandler>(
+        this IServiceCollection services,
+        WorkQueue queue,
+        Action<WorkWorkerOptions>? configure = null)
+        where THandler : class, IWorkBatchHandler
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        ArgumentNullException.ThrowIfNull(queue);
+
+        CheckNoWorker(services, queue);
+
+        services.TryAddScoped<THandler>();
+
+        services.AddKeyedSingleton(queue.Name, (provider, _) =>
+        {
+            var options = new WorkWorkerOptions();
+            configure?.Invoke(options);
+
+            var handler = new ScopedWorkBatchHandler<THandler>(provider.GetRequiredService<IServiceScopeFactory>());
+            var worker = new WorkWorker(provider.GetRequiredService<WorkClient>(), queue, handler, options);
+
+            return new WorkWorkerService(worker, provider.GetRequiredService<ILoggerFactory>());
+        });
+
+        services.AddSingleton<IHostedService>(provider => provider.GetRequiredKeyedService<WorkWorkerService>(queue.Name));
+
+        return services;
+    }
+
+    // The service of each worker, of either kind, is registered under the name of its queue, by which a second worker
+    // is found.
+    private static void CheckNoWorker(IServiceCollection services, WorkQueue queue)
+    {
+        bool registered = services.Any(
+            descriptor => descriptor.ServiceType == typeof(WorkWorkerService) && Equals(descriptor.ServiceKey, queue.Name));
+
+        if (registered)
+        {
+            throw new ArgumentException($"The container already has a worker of the queue {queue.Name}.", nameof(queue));
+        }
     }
 }

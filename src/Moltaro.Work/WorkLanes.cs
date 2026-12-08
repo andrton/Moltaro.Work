@@ -2,10 +2,11 @@ using Moltaro.Work.Policy;
 
 namespace Moltaro.Work;
 
-// The attempts and the reports of dead items on a worker's lanes, and the leases of the attempts. Every member runs on
-// the worker's loop, or is awaited by it, so the loop alone reads and changes the lanes, and it owns the token sources
-// of the attempts and the reports: each is disposed when it is taken out, never while a heartbeat may renew an attempt.
-// A report takes a lane as an attempt does; it has no heartbeat.
+// The attempts and the reports of dead items on a worker's lanes, and the leases of the attempts' claims: one claim
+// per attempt over a handler of one item, the claims of a batch over a batch handler. Every member runs on the worker's
+// loop, or is awaited by it, so the loop alone reads and changes the lanes, and it owns the token sources of the
+// attempts and the reports: each is disposed when it is taken out, never while a heartbeat may renew a lease of an
+// attempt. A report takes a lane as an attempt does; it has no heartbeat.
 internal sealed class WorkLanes
 {
     private readonly WorkWorker _worker;
@@ -14,7 +15,7 @@ internal sealed class WorkLanes
 
     // The task of each attempt on a lane, with its attempt. StartAttempt adds a task, and TakeEndedAttempt takes an
     // ended one out.
-    private readonly Dictionary<Task<WorkAttemptEndedEventArgs>, WorkAttempt> _attempts = [];
+    private readonly Dictionary<Task<IReadOnlyList<WorkAttemptEndedEventArgs>>, WorkAttempt> _attempts = [];
 
     // The task of each report on a lane, with its report. StartReport adds a task, and TakeEndedReport takes an ended
     // one out.
@@ -45,9 +46,9 @@ internal sealed class WorkLanes
     public int Free => _worker.Lanes - _attempts.Count - _reports.Count;
 
     // When the next heartbeat is due, by the client's clock; null while no attempt runs. It is HeartbeatInterval after
-    // the earliest renewal of the running attempts, or after the last heartbeat when that began later, so that an
-    // attempt claimed between heartbeats is renewed in time and one that a heartbeat skipped does not make the next one
-    // due at once. After a failed heartbeat it is FailureDelay or HeartbeatInterval later, whichever is shorter, so that
+    // the earliest renewal of the leases of the running attempts, or after the last heartbeat when that began later, so
+    // that an attempt claimed between heartbeats is renewed in time and a lease that a heartbeat skipped does not make
+    // the next one due at once. After a failed heartbeat it is FailureDelay or HeartbeatInterval later, whichever is shorter, so that
     // with an interval below half of the lease the next try comes before the end of a lease it renews; after a heartbeat
     // that the end of a lease ended, it is at once.
     public DateTimeOffset? NextHeartbeatAt
@@ -64,7 +65,7 @@ internal sealed class WorkLanes
                 return retryAt;
             }
 
-            DateTimeOffset from = _attempts.Values.Min(attempt => attempt.RenewalSentAt);
+            DateTimeOffset from = _attempts.Values.SelectMany(attempt => attempt.Leases).Min(lease => lease.RenewalSentAt);
 
             if (_lastHeartbeatAt > from)
             {
@@ -75,11 +76,11 @@ internal sealed class WorkLanes
         }
     }
 
-    // Starts an attempt of the claim on a free lane; claimSentAt is when the claim was sent, by the client's clock. The
-    // attempt runs on the thread pool, so that no handler runs on the worker's loop.
-    public void StartAttempt(WorkClaim claim, DateTimeOffset claimSentAt)
+    // Starts an attempt of the claims, one claim or the claims of a batch, on a free lane; claimSentAt is when their claim
+    // was sent, by the client's clock. The attempt runs on the thread pool, so that no handler runs on the worker's loop.
+    public void StartAttempt(IReadOnlyList<WorkClaim> claims, DateTimeOffset claimSentAt)
     {
-        var attempt = new WorkAttempt(_worker, claim, claimSentAt, _stoppingToken);
+        var attempt = new WorkAttempt(_worker, claims, claimSentAt, _stoppingToken);
 
         _attempts.Add(Task.Run(attempt.RunAsync), attempt);
         _firstEnd = FirstEnd();
@@ -106,9 +107,9 @@ internal sealed class WorkLanes
     // Once Ended completed with an attempt's task, takes that attempt out of the lanes, its lane free again, disposes
     // it, and returns its task for the loop to report. A task that ended cancelled, as when the store's write threw
     // OperationCanceledException without a cancellation of its own, has nothing written to report.
-    public Task<WorkAttemptEndedEventArgs> TakeEndedAttempt()
+    public Task<IReadOnlyList<WorkAttemptEndedEventArgs>> TakeEndedAttempt()
     {
-        var ended = (Task<WorkAttemptEndedEventArgs>)_firstEnd!.Result;
+        var ended = (Task<IReadOnlyList<WorkAttemptEndedEventArgs>>)_firstEnd!.Result;
 
         _attempts.Remove(ended, out WorkAttempt? attempt);
         attempt!.Dispose();
@@ -136,11 +137,12 @@ internal sealed class WorkLanes
         return (report, ended);
     }
 
-    // One HeartbeatAsync for the attempts still renewed, which leaves out each lease whose end LeasePolicy gives as
-    // reached; ends the lease of each that the fence refused; one neither renewed nor refused keeps its last renewal, and
-    // its lease's token source cancels its handler at the lease's end. The heartbeat ends at the earliest end of a lease
-    // it renews, so that one that waits for a connection or a lock does not hold the loop past it; that end is no
-    // failure, and the next heartbeat goes at once, without the lease that ended. The store's exception propagates.
+    // One HeartbeatAsync for the leases still renewed, of every attempt before its timeout, which leaves out each lease
+    // whose end LeasePolicy gives as reached; ends at once each lease whose claim the fence refused, through its
+    // attempt; one neither renewed nor refused keeps its last renewal, and its token source cancels its handler at the
+    // lease's end. The heartbeat ends at the earliest end of a lease it renews, so that one that waits for a connection or
+    // a lock does not hold the loop past it; that end is no failure, and the next heartbeat goes at once, without the
+    // lease that ended. The store's exception propagates.
     public async Task HeartbeatAsync(CancellationToken cancellationToken)
     {
         TimeProvider clock = _worker.Client.TimeProvider;
@@ -153,16 +155,18 @@ internal sealed class WorkLanes
         // claims it was given, which a claim's own equality, by reference, finds.
         DateTimeOffset endedBy = _heartbeatCutAt > sentAt ? _heartbeatCutAt.Value : sentAt;
         _heartbeatCutAt = null;
-        Dictionary<WorkClaim, WorkAttempt> renewing = _attempts.Values
-            .Where(attempt => attempt.Renewing && LeasePolicy.GetLeaseEnd(attempt.RenewalSentAt, _worker.LeaseDuration) > endedBy)
-            .ToDictionary(attempt => attempt.Claim);
+        Dictionary<WorkClaim, (WorkAttempt Attempt, WorkLease Lease)> renewing = _attempts.Values
+            .Where(attempt => !attempt.TimedOut)
+            .SelectMany(attempt => attempt.Leases.Select(lease => (Attempt: attempt, Lease: lease)))
+            .Where(held => !held.Lease.Ended && LeasePolicy.GetLeaseEnd(held.Lease.RenewalSentAt, _worker.LeaseDuration) > endedBy)
+            .ToDictionary(held => held.Lease.Claim);
 
         if (renewing.Count == 0)
         {
             return;
         }
 
-        DateTimeOffset leaseEnd = renewing.Values.Min(attempt => LeasePolicy.GetLeaseEnd(attempt.RenewalSentAt, _worker.LeaseDuration));
+        DateTimeOffset leaseEnd = renewing.Values.Min(held => LeasePolicy.GetLeaseEnd(held.Lease.RenewalSentAt, _worker.LeaseDuration));
         using var expiry = new CancellationTokenSource(TimerDelay.Until(leaseEnd, sentAt), clock);
         using var heartbeatToken = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, expiry.Token);
 
@@ -174,12 +178,13 @@ internal sealed class WorkLanes
 
             foreach (WorkClaim renewed in heartbeat.Renewed)
             {
-                renewing[renewed].Renewed(sentAt);
+                renewing[renewed].Lease.Renewed(sentAt);
             }
 
             foreach (WorkClaim refused in heartbeat.Refused)
             {
-                renewing[refused].LoseLease();
+                (WorkAttempt attempt, WorkLease lease) = renewing[refused];
+                attempt.Refuse(lease);
             }
         }
         catch (OperationCanceledException) when (expiry.IsCancellationRequested && !cancellationToken.IsCancellationRequested)

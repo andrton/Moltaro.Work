@@ -28,8 +28,9 @@ public enum WorkAttemptOutcomeEnum
     Dead = 3,
 
     /// <summary>
-    /// A stop of the worker ended the attempt, and the worker released the item: it is waiting again at once, with
-    /// the attempt given back.
+    /// A stop of the worker ended the attempt, or, in a batch of an <see cref="IWorkBatchHandler"/>, a heartbeat that
+    /// refused the claim of another item of the batch before the attempt's timeout, and the worker released the item:
+    /// it is waiting again at once, with the attempt given back.
     /// </summary>
     Released = 4,
 

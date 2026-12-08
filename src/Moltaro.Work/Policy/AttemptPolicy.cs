@@ -12,10 +12,19 @@ internal static class AttemptPolicy
         return attempt > attemptLimit;
     }
 
-    // After the handler: Complete for Completed, also after the timeout or the stop; Defer for Defer at any attempt,
-    // the limit included, and also once the stop began; Release for anything else once the stop began; GiveUp for
+    // Whether the worker is releasing when it writes a claim after the handler (the remarks of WorkWorker.RunAsync):
+    // once the stop began, also after the timeout; and after a heartbeat refused a claim of the attempt's batch before
+    // the timeout, except for a claim whose own lease had ended, whose result counts. A single attempt is a batch of
+    // one, whose refused claim is its own, so it is releasing at the stop alone.
+    public static bool IsReleasing(bool stopping, bool refusedBeforeTimeout, bool leaseEnded)
+    {
+        return stopping || (refusedBeforeTimeout && !leaseEnded);
+    }
+
+    // After the handler: Complete for Completed, also after the timeout or while releasing; Defer for Defer at any
+    // attempt, the limit included, and also while releasing; Release for anything else while releasing; GiveUp for
     // GiveUp, and for Retry at the limit; Retry otherwise.
-    public static AttemptWriteEnum GetWrite(AttemptEndEnum end, int attempt, int attemptLimit, bool stopping)
+    public static AttemptWriteEnum GetWrite(AttemptEndEnum end, int attempt, int attemptLimit, bool releasing)
     {
         if (end == AttemptEndEnum.Completed)
         {
@@ -27,7 +36,7 @@ internal static class AttemptPolicy
             return AttemptWriteEnum.Defer;
         }
 
-        if (stopping)
+        if (releasing)
         {
             return AttemptWriteEnum.Release;
         }

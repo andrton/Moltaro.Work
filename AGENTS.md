@@ -18,7 +18,7 @@ the library does the rest. Workers wake through Moltaro.Signals and at the earli
 time, never on a fixed polling interval.
 
 The [concept](docs/concept.md) is the authority for what the library guarantees: its
-shapes, its rules, its decisions D1–D17 and its non-goals. "Status" of `README.md` alone says
+shapes, its rules, its decisions D1–D18 and its non-goals. "Status" of `README.md` alone says
 what exists and what works today; a feature is delivered when the README says so.
 
 This repository is public. Nothing specific to a private product goes into it: no names

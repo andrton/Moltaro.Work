@@ -64,7 +64,7 @@ What the library does:
   - coalescing: one item per key, however often it is enqueued;
   - log: every item counts;
   - run: kept with its outcome for its history.
-- **Leases and fencing.** Workers claim items in batches under a lease. A holder whose lease
+- **Leases and fencing.** Workers claim many items at once under a lease. A holder whose lease
   was reclaimed cannot complete the item.
 - **At least once.** A handler may run again for the same item, for example after a lost
   lease, so handlers are written to be idempotent. Under the queue's option
@@ -283,13 +283,14 @@ order. `dotnet run --project Moltaro.Work.Samples`, from `src`, runs them all on
 | [`13-DeadItems`](src/Moltaro.Work.Samples/13-DeadItems) | Dead exports reported to `HandleDeadAsync`, which marks their run records failed: one given up by its handler, one failed until its attempt limit |
 | [`14-HandlerTransaction`](src/Moltaro.Work.Samples/14-HandlerTransaction) | A customer's total written through EF Core in the handler's transaction: rolled back with a failed attempt, committed with the completion of the next |
 | [`15-WakeWithoutEnqueue`](src/Moltaro.Work.Samples/15-WakeWithoutEnqueue) | A command-line tool's run whose wake reached no worker, started at once by the application's `WorkClient.WakeAsync` of its queue |
+| [`16-BatchHandler`](src/Moltaro.Work.Samples/16-BatchHandler) | A batch handler: five changes of the lines of two orders, committed in one transaction, handled in one call that applies each order's changes together and totals it once, with a result per change |
 
 ## Performance
 
 Tests assert the exact counts on every database:
 
-- a batch of 10 items costs one statement for its claim, one for its heartbeat and one for
-  each completion;
+- a claim of 10 items for a handler of one item costs one statement for its claim, one for its
+  heartbeat and one for each completion;
 - an idle worker sends one statement per idle bound and none in between.
 
 Times depend on the machine. The program in `src/Moltaro.Work.Measurements` measures them:
@@ -331,13 +332,13 @@ MySQL 8.4.13 in Docker on the same machine, through Npgsql 10.0.0, Microsoft.Dat
   cost no more. A backlog of waiting items fills a busy worker's lanes, so that it looks about once
   per idle bound; dead items fill none, so a worker that keeps up with its queue pays this count at
   every look: after each attempt or report that frees a lane when its last claim found nothing more,
-  after each claim or take of reports that took fewer items than its free lanes, and after every
-  batch of a delete pass, besides the look at each idle bound.
+  after each claim that took fewer items than it asked for or take that took fewer reports than its
+  free lanes, and after every batch of a delete pass, besides the look at each idle bound.
 - **Enqueues per second:** 20 transactions at once, each enqueuing 5,000 new keys, without a
   scope and in 1,000 scopes. On SQL Server concurrent enqueues wait for each other in tempdb,
   as [storage](docs/storage.md#sql-server) says.
 - **One claim of 20:** from a scoped queue with 100,000 due items in 1,000 scopes; the median
-  of 10. It reads the due items in the order of their due times until it has its batch, so it
+  of 10. It reads the due items in the order of their due times until it has its items, so it
   stays small as the backlog grows. Where many items of one scope fall due before those of
   other scopes, it reads each of them, as
   [storage](docs/storage.md#the-provider-contract) says.
@@ -430,7 +431,7 @@ A provider brings the core, and the core brings Moltaro.Signals.
   non-goals and quality bar.
 - [Storage](docs/storage.md): the provider contract and what the schemas of PostgreSQL, SQL
   Server and MySQL mean, with what each database needs.
-- Explanations, each in Markdown and as a page that GitHub Pages serves, the first four
+- Explanations, each in Markdown and as a page that GitHub Pages serves, the first five
   animated:
   - The three shapes: [Markdown](docs/explanations/shapes.md),
     [page](https://andrton.github.io/Moltaro.Work/explanations/shapes.html)
@@ -442,6 +443,8 @@ A provider brings the core, and the core brings Moltaro.Signals.
   - How a handler's writes commit with its item:
     [Markdown](docs/explanations/handler-transaction.md),
     [page](https://andrton.github.io/Moltaro.Work/explanations/handler-transaction.html)
+  - How a worker runs a batch: [Markdown](docs/explanations/batches.md),
+    [page](https://andrton.github.io/Moltaro.Work/explanations/batches.html)
   - How the library is built: [Markdown](docs/explanations/architecture.md),
     [page](https://andrton.github.io/Moltaro.Work/explanations/architecture.html)
 - [Documentation index](docs/README.md): the documents in the order to read them.

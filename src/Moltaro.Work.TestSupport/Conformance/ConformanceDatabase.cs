@@ -77,8 +77,9 @@ public abstract class ConformanceDatabase : IAsyncDisposable
         return WaitUntilBlockedAsync(1, blocker, cancellationToken);
     }
 
-    // Completes once count sessions wait for a lock that the transaction of blocker holds, so that a case knows that the
-    // operations it started have reached that lock before the case goes on, at most Deadline after its call.
+    // Completes once count sessions wait for a lock that the transaction of blocker holds, also one queued behind another
+    // session that waits for it, so that a case knows that the operations it started have reached that lock before the
+    // case goes on, at most Deadline after its call.
     public async Task WaitUntilBlockedAsync(int count, DbConnection blocker, CancellationToken cancellationToken)
     {
         using CancellationTokenSource deadline = StartDeadline(cancellationToken);

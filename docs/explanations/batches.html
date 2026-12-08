@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How a worker runs a batch — Moltaro.Work</title>
+<style>
+  :root {
+    --bg: #ffffff; --fg: #1f2328; --muted: #59636e; --line: #d1d9e0; --panel: #f6f8fa;
+    --link: #0969da; --accent: #0969da; --accent-bg: #ddf4ff; --ok: #1a7f37; --ok-bg: #dafbe1;
+    --no: #cf222e; --no-bg: #ffebe9; --mark: #9a6700; --mark-bg: #fff8c5;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #0d1117; --fg: #f0f6fc; --muted: #9198a1; --line: #3d444d; --panel: #151b23;
+      --link: #4493f8; --accent: #4493f8; --accent-bg: #132339; --ok: #3fb950; --ok-bg: #12301c;
+      --no: #f85149; --no-bg: #3c1618; --mark: #d29922; --mark-bg: #2e2410;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg);
+    font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 940px; margin: 0 auto; padding: 32px 20px 64px; }
+  h1 { font-size: 1.7rem; line-height: 1.25; margin: 0 0 8px; }
+  h2 { font-size: 1.25rem; margin: 40px 0 8px; }
+  h3 { font-size: 1.05rem; margin: 24px 0 6px; }
+  p { margin: 8px 0; }
+  ul, ol { padding-left: 24px; margin: 8px 0; }
+  li { margin: 4px 0; }
+  a { color: var(--link); }
+  code { font: .88em ui-monospace, "Cascadia Mono", Consolas, monospace; overflow-wrap: anywhere; }
+  td code { white-space: nowrap; }
+  table { border-collapse: collapse; margin: 12px 0; font-size: .95rem; }
+  th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: var(--panel); }
+  .lead { color: var(--muted); }
+  .tests { border-left: 3px solid var(--accent); background: var(--panel); padding: 10px 14px; margin: 18px 0; font-size: .93rem; }
+  blockquote { margin: 16px 0; padding: 10px 16px; border-left: 3px solid var(--ok); background: var(--panel); font-size: 1.05rem; }
+  figure { margin: 20px 0 0; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  figure svg { display: block; width: 100%; height: auto; background: var(--panel); }
+  .controls { display: flex; gap: 8px; align-items: center; padding: 10px 14px; border-top: 1px solid var(--line); flex-wrap: wrap; }
+  button { font: inherit; padding: 6px 14px; border-radius: 6px; border: 1px solid var(--line);
+    background: var(--bg); color: var(--fg); cursor: pointer; }
+  button:hover { border-color: var(--fg); }
+  button:disabled { opacity: .45; cursor: default; }
+  .count { color: var(--muted); font-size: .9rem; margin-left: auto; }
+  .caption { padding: 14px; border-top: 1px solid var(--line); min-height: 132px; }
+  details { margin: 12px 0 0; }
+  summary { cursor: pointer; color: var(--muted); }
+
+  /* the drawings */
+  svg text { fill: var(--fg); font: 13px system-ui, -apple-system, "Segoe UI", sans-serif; }
+  svg .small { font-size: 12px; fill: var(--muted); }
+  svg .head { font-size: 12px; fill: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
+  svg .mono { font: 13px ui-monospace, "Cascadia Mono", Consolas, monospace; }
+  svg .name { font-weight: 700; font-size: 15px; }
+  svg .box { fill: var(--bg); stroke: var(--line); stroke-width: 1.2; }
+  svg .lane { fill: var(--panel); stroke: var(--line); stroke-width: 1; }
+  svg .flow { stroke: var(--line); stroke-width: 2; fill: none; }
+  svg .tip { fill: var(--line); }
+  svg .ok { fill: var(--ok); }
+  svg .no { fill: var(--no); }
+  svg .mix { fill: var(--mark); }
+  svg text.okt, svg tspan.okt { fill: var(--ok); font-weight: 600; }
+  svg text.not, svg tspan.not { fill: var(--no); font-weight: 600; }
+  svg text.mkt, svg tspan.mkt { fill: var(--mark); font-weight: 600; }
+  svg .msg { transition: transform .9s ease, opacity .4s ease; }
+  svg .fade { transition: opacity .5s ease; }
+  @media (prefers-reduced-motion: reduce) { svg .msg, svg .fade { transition: none; } }
+</style>
+</head>
+<body>
+<main>
+  <h1>How a worker runs a batch</h1>
+
+  <p class="lead">An explanation for a developer who uses the library, not a specification. The rules are decision D18 of <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#6-decisions">concept §6</a> and <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#rules">concept §3, "Rules"</a> 4, 5, 6 and 7; how an application uses a batch handler is the guide's <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#batch-handlers">Batch handlers</a>, and what the outcome command does to each item is <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md#the-provider-contract">the provider contract</a>. The same text without the animation is in <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/explanations/batches.md">batches.md</a>.</p>
+
+  <p class="tests">Every step below is held by a test of the worker, which runs without a database, or by a case of the conformance suite, which runs on each database that writes the outcomes of a batch: PostgreSQL for now.</p>
+
+  <h2>The idea</h2>
+
+  <blockquote>A worker claims items for all its free lanes at once, hands each lane a batch of them in one call, and writes the outcomes of a batch in one command. Each item keeps its own lease, fence and result, so a batch saves statements and changes nothing that an item relies on.</blockquote>
+
+  <p>Nothing waits to fill a batch: a call gets what was claimable together. A throw fails every item of its batch, because the library cannot tell which item it belongs to; a handler that returns a result for each item decides each item on its own.</p>
+
+  <h2>The parts</h2>
+
+  <ul>
+    <li><b>Batch handler.</b> An <code>IWorkBatchHandler</code>: one call gets up to <code>BatchSize</code> items and returns one result per item, in the items' order.</li>
+    <li><b>Claim.</b> One statement that asks for the worker's free lanes times its <code>BatchSize</code> items. Each item it takes gets a fence of its own and a lease of its own.</li>
+    <li><b>Batch.</b> The items of one call: at most <code>BatchSize</code> items of one claim, in the claim's order, on one lane.</li>
+    <li><b>Heartbeat.</b> One command per heartbeat interval that renews the lease of every item the worker holds, each with its own fence: at most <code>Lanes</code> × <code>BatchSize</code>, which is at most 1,000.</li>
+    <li><b>Outcome command.</b> One command per batch that writes the outcome of every item, any mix of kinds, each with its own claim's fence and each as its single write would, and returns one flag per outcome: written or refused.</li>
+    <li><b>Releasing.</b> What the worker does after its stop began, or after a heartbeat refused a claim of the batch before the attempt timeout: a <code>Completed</code> completes, a <code>Defer</code> defers, and any other result, a throw included, releases its item with its attempt given back.</li>
+  </ul>
+
+  <h2>Step by step</h2>
+
+  <p>The steps follow a log queue of changes of order lines, with a lease of 30 seconds, a heartbeat every 10 seconds, an attempt timeout of one minute and a backoff of five minutes. Worker W has two lanes and a <code>BatchSize</code> of 3; worker B, another worker of the queue, has one lane, a <code>BatchSize</code> of 1, so its claim asks for one item, and an idle bound of 30 seconds. A claim that fills its lanes and finds more hands the queue's signal on, so the steps let B take an item of W only while both of W's lanes run: a free lane of W would claim the rest. Steps 1 to 7 follow one claim from the claim to the outcomes, with a refused claim among the written ones; steps 8 to 11 follow a batch of which another claim took an item while its call ran. Times are the database's; in steps 9 to 11 W's clock is a minute behind it.</p>
+
+  <figure>
+    <svg viewBox="0 0 900 470" role="img" aria-label="Worker W with two lanes, each running one call with a batch of items, worker B, and the database: the items of the queue with their holder, state, fence, attempts and lease end or due time, the last command with a flag per item, and the database's clock. A message moves from a worker to the database for each claim, heartbeat or outcome command.">
+      <defs>
+        <marker id="tip" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+          <path class="tip" d="M0 0 L10 5 L0 10 z"/>
+        </marker>
+      </defs>
+
+      <text class="head" x="20" y="38">Workers</text>
+      <rect class="box" x="20" y="50" width="240" height="224" rx="8"/>
+      <text class="name" x="36" y="78">W</text>
+      <text class="small" x="58" y="78">2 lanes · BatchSize 3</text>
+      <rect class="lane" x="34" y="92" width="212" height="56" rx="6"/>
+      <text class="small" x="44" y="110">lane 1</text>
+      <text id="l1a" class="mono" x="96" y="110"></text>
+      <text id="l1b" x="44" y="134"></text>
+      <rect class="lane" x="34" y="156" width="212" height="56" rx="6"/>
+      <text class="small" x="44" y="174">lane 2</text>
+      <text id="l2a" class="mono" x="96" y="174"></text>
+      <text id="l2b" x="44" y="198"></text>
+      <text id="w3" x="36" y="238"></text>
+      <text id="wclock" class="small" x="36" y="262"></text>
+
+      <rect class="box" x="20" y="300" width="240" height="110" rx="8"/>
+      <text class="name" x="36" y="328">B</text>
+      <text class="small" x="58" y="328">1 lane · BatchSize 1 · idle bound 30 s</text>
+      <text id="b1" x="36" y="356"></text>
+      <text id="b2" x="36" y="382"></text>
+
+      <path class="flow" marker-end="url(#tip)" d="M262 160 L396 160"/>
+      <path class="flow" marker-end="url(#tip)" d="M262 352 L396 352"/>
+
+      <text class="head" x="400" y="38">Database</text>
+      <rect class="box" x="400" y="50" width="480" height="404" rx="10"/>
+      <text id="queue" class="small" x="416" y="76"></text>
+      <text id="clock" class="mono" x="864" y="76" text-anchor="end"></text>
+
+      <text class="small" x="416" y="108">item</text>
+      <text class="small" x="462" y="108">holder</text>
+      <text class="small" x="522" y="108">state</text>
+      <text class="small" x="602" y="108">fence</text>
+      <text class="small" x="650" y="108">attempts</text>
+      <text class="small" x="724" y="108">lease ends, or due</text>
+      <path class="flow" d="M412 118 L868 118"/>
+      <g id="row1" class="fade">
+        <text id="r1item" class="mono" x="416" y="146"></text><text id="r1holder" x="462" y="146"></text>
+        <text id="r1state" x="522" y="146"></text><text id="r1fence" class="mono" x="602" y="146"></text>
+        <text id="r1attempts" class="mono" x="650" y="146"></text><text id="r1lease" class="mono" x="724" y="146"></text>
+      </g>
+      <g id="row2" class="fade">
+        <text id="r2item" class="mono" x="416" y="176"></text><text id="r2holder" x="462" y="176"></text>
+        <text id="r2state" x="522" y="176"></text><text id="r2fence" class="mono" x="602" y="176"></text>
+        <text id="r2attempts" class="mono" x="650" y="176"></text><text id="r2lease" class="mono" x="724" y="176"></text>
+      </g>
+      <g id="row3" class="fade">
+        <text id="r3item" class="mono" x="416" y="206"></text><text id="r3holder" x="462" y="206"></text>
+        <text id="r3state" x="522" y="206"></text><text id="r3fence" class="mono" x="602" y="206"></text>
+        <text id="r3attempts" class="mono" x="650" y="206"></text><text id="r3lease" class="mono" x="724" y="206"></text>
+      </g>
+      <g id="row4" class="fade">
+        <text id="r4item" class="mono" x="416" y="236"></text><text id="r4holder" x="462" y="236"></text>
+        <text id="r4state" x="522" y="236"></text><text id="r4fence" class="mono" x="602" y="236"></text>
+        <text id="r4attempts" class="mono" x="650" y="236"></text><text id="r4lease" class="mono" x="724" y="236"></text>
+      </g>
+      <g id="row5" class="fade">
+        <text id="r5item" class="mono" x="416" y="266"></text><text id="r5holder" x="462" y="266"></text>
+        <text id="r5state" x="522" y="266"></text><text id="r5fence" class="mono" x="602" y="266"></text>
+        <text id="r5attempts" class="mono" x="650" y="266"></text><text id="r5lease" class="mono" x="724" y="266"></text>
+      </g>
+
+      <text class="small" x="416" y="312">last command</text>
+      <path class="flow" d="M412 322 L868 322"/>
+      <text id="cmd1" x="416" y="348"></text>
+      <text id="cmd2" class="mono" x="416" y="374"></text>
+
+      <text class="small" x="416" y="414">Each outcome is written with its own claim's fence.</text>
+      <text class="small" x="416" y="436">One claim for the free lanes, one call per lane, one outcome command per batch.</text>
+
+      <g id="mw" class="msg" opacity="0"><circle r="8"/><text id="mwt" x="-14" y="-10" text-anchor="end"></text></g>
+      <g id="mb" class="msg" opacity="0"><circle r="8"/><text id="mbt" x="-14" y="-10" text-anchor="end"></text></g>
+    </svg>
+    <div class="controls">
+      <button id="prev" type="button">← Back</button>
+      <button id="play" type="button">Pause</button>
+      <button id="next" type="button">Next →</button>
+      <span class="count" id="count"></span>
+    </div>
+    <div class="caption" id="caption" aria-live="polite"></div>
+  </figure>
+
+  <details>
+    <summary>All steps as text</summary>
+
+    <ol id="steps">
+      <li><b>One claim for every free lane.</b> At 10:00:00 a transaction commits five changes, <code>c1</code> to <code>c5</code>, and wakes the workers. W has two lanes free and a <code>BatchSize</code> of 3, so its claim asks for 2 × 3 = 6 items, in one statement, and takes the five that are due. Each is held with a fence of its own, 1, at attempt 1, and with a lease of its own, to 10:00:30. B's claim comes a moment later and finds nothing. Held by <code>BatchWorkerTests.A_claim_asks_for_the_free_lanes_times_the_batch_size_and_splits_its_items_in_claim_order</code> and <code>BatchWorkerConformance.A_batch_of_any_size_and_any_mix_of_results_costs_one_claim_and_one_outcome_command</code>.</li>
+      <li><b>The split into lanes.</b> W splits what the claim took, in the claim's order, into batches of at most 3: <code>c1</code>, <code>c2</code> and <code>c3</code> on lane 1, <code>c4</code> and <code>c5</code> on lane 2, the last batch the shorter. Each batch is one call of the handler on its lane; nothing waits to fill lane 2's batch. On a scoped queue the claim takes at most one item per scope, so no batch holds two items of one scope. Held by <code>BatchWorkerTests.A_claim_asks_for_the_free_lanes_times_the_batch_size_and_splits_its_items_in_claim_order</code> and <code>BatchWorkerConformance.A_claim_of_a_scoped_queue_takes_one_item_per_scope_into_its_batch</code>.</li>
+      <li><b>A result per item, one command.</b> At 10:00:05 lane 1's call returns <code>Completed</code> for <code>c1</code>, <code>Retry</code> for <code>c2</code> and a <code>Defer</code> of 50 seconds for <code>c3</code>. W writes the three outcomes in one command, each with its own claim's fence and each as its single write would: <code>c1</code> is deleted, as a completed log item is; <code>c2</code> waits for the queue's backoff, its attempt counted; <code>c3</code> waits for its delay, to 10:00:55, with its attempt given back. The command returns a flag per outcome: all three written. Held by <code>BatchWorkerTests.Each_result_of_a_batch_is_written_on_its_own_in_one_outcome_command</code>, <code>BatchOutcomesConformance.Every_outcome_mixed_in_one_batch_leaves_the_rows_of_its_single_write</code> and <code>BatchOutcomesConformance.The_outcomes_of_a_batch_of_any_size_are_written_in_one_command</code>.</li>
+      <li><b>One heartbeat for every lease.</b> At 10:00:10 lane 2's call still runs. One heartbeat renews the lease of every item that W holds, <code>c4</code> and <code>c5</code> here, each with its own fence, so both now end at 10:00:40. Held by <code>BatchWorkerConformance.The_leases_of_a_batch_of_50_are_renewed_by_one_heartbeat_command_per_interval</code>.</li>
+      <li><b>The deferred item comes back on the free lane.</b> At 10:00:55 <code>c3</code> falls due. W knows that time from its own defer, and its free lane's claim asks for 1 × 3 = 3 items and takes <code>c3</code>, with fence 2, at attempt 1 again, because its defer gave the attempt back, and with a lease to 10:01:25. Both of W's lanes now run. B, which learned the due time from its look at its idle bound, 10:00:30, claims a moment after W and finds nothing; its look then finds nothing claimable before its next idle bound, 10:01:25. Held by <code>WaitStateTests.A_retry_or_a_defer_after_a_claim_makes_the_claimable_time_the_earlier_of_the_two</code> and <code>DeferConformance.The_claim_after_a_defer_has_the_number_of_the_attempt_that_deferred</code>.</li>
+      <li><b>The timeout ends the renewals, and B takes <code>c4</code>.</b> Lane 2's handler hangs and ignores its token. At 10:01:00 its call has run for the attempt timeout: W cancels the call's token and renews <code>c4</code> and <code>c5</code> no more, while its heartbeats still renew <code>c3</code>. Their leases, last renewed at 10:00:50, end at 10:01:20. No look tells a worker when a lease ends, so B's idle bound ends its wait at 10:01:25: its look finds the ended leases at once, and its claim takes one of the held items whose lease ended, which go before a waiting item: <code>c4</code>, with fence 2, at attempt 2. The claim filled B's one lane and found <code>c5</code> too, so B hands the queue's signal on, but neither of W's lanes is free: no claim takes <code>c5</code>. Held by <code>BatchWorkerTests.After_the_attempt_timeout_every_result_counts_and_a_throw_is_recorded_as_the_timeout</code>, <code>ClaimsConformance.The_next_claimable_time_is_never_a_lease_end_and_zero_once_a_lease_ended</code> and <code>ClaimsConformance.An_item_whose_lease_ended_is_claimed_again_as_its_next_attempt_with_a_new_fence</code>.</li>
+      <li><b>A refused claim among the written ones.</b> At 10:01:28 lane 2's handler returns at last, <code>Completed</code> for <code>c4</code> and <code>c5</code>; after the timeout a result counts as usual. W writes both in one command. <code>c4</code> is held by B with fence 2, so its outcome is refused and changes nothing, and W reports it as <code>Refused</code>. <code>c5</code> is still held with fence 1: its lease ended, but no claim took it, so it completes. The fence, not the lease, decides. Held by <code>BatchOutcomesConformance.A_claim_whose_fence_no_longer_holds_is_refused_and_the_other_outcomes_of_its_batch_are_written</code> and <code>BatchOutcomesConformance.The_batch_of_an_old_holder_after_a_takeover_is_refused_and_changes_nothing</code>.</li>
+      <li><b>A new batch.</b> Lane 1 completed <code>c3</code> at 10:01:35 and B completed <code>c4</code> at 10:01:40; the table shows only the new items. At 10:02:00 a transaction commits four more changes, <code>c6</code> to <code>c9</code>, and wakes the workers. W's claim asks for six items and takes the four, <code>c6</code>, <code>c7</code> and <code>c8</code> on lane 1 and <code>c9</code> on lane 2, each with fence 1, at attempt 1, its lease to 10:02:30. B's claim comes a moment later and finds nothing. The steps follow lane 1's batch. Held by <code>BatchWorkerTests.A_claim_asks_for_the_free_lanes_times_the_batch_size_and_splits_its_items_in_claim_order</code>.</li>
+      <li><b>Another claim takes <code>c6</code>.</b> At 10:02:05 the database's clock steps a minute ahead, as after a correction of its time: only a database's clock ahead of the worker's lets another claim take an item before the worker's own count of its lease ends. By the database's clock the four leases have ended, while W's clock still counts them. At that moment, 10:03:05 by the database's clock, a transaction commits <code>c10</code> and wakes the workers. W has no free lane; B's claim takes one of the held items whose lease ended, which go before a waiting item: <code>c6</code>, with fence 2, at attempt 2, and hands the signal on, which finds no free lane either. W does not know it yet, and its calls run on. Held by <code>ClaimsConformance.An_item_whose_lease_ended_is_claimed_again_as_its_next_attempt_with_a_new_fence</code> and <code>ClaimsConformance.A_claim_takes_an_item_whose_lease_ended_before_a_waiting_item_that_was_due_earlier</code>.</li>
+      <li><b>A refused heartbeat cancels the call.</b> At 10:02:10 by W's clock, W's heartbeat renews <code>c7</code>, <code>c8</code> and <code>c9</code>, whose claims still hold, and is refused <code>c6</code>. W cancels the token of lane 1's call at once; lane 2's call runs on. A heartbeat refused a claim of the batch before the timeout, so W is releasing: what the call returns now is written as at a stop, but for <code>c6</code>, whose own lease ended with the refusal. Held by <code>BatchWorkerTests.A_claim_that_a_heartbeat_refused_cancels_the_call_and_releases_the_others_while_a_completion_after_it_completes</code>, <code>AttemptPolicyTests.After_a_refusal_before_the_timeout_a_claim_whose_lease_holds_is_releasing</code> and <code>AttemptPolicyTests.After_a_refusal_before_the_timeout_a_claim_whose_own_lease_ended_is_not_releasing</code>.</li>
+      <li><b>The other claims released.</b> The handler stops at its token and throws. One command writes the batch's outcomes: <code>c6</code>'s, a counted failure, is refused by the fence, and <code>c7</code> and <code>c8</code> are released, waiting again at once with the attempts they had before the claim, so the cancelled call costs them nothing. A <code>Completed</code> or a <code>Defer</code> that the handler returned would have been written as such. A release after a refusal hands no signal on: the lane it freed looks, and claims <code>c10</code>, <code>c7</code> and <code>c8</code>, in the order of their due times. Held by <code>BatchWorkerConformance.A_claim_of_a_batch_that_another_store_took_cancels_the_call_and_the_other_claims_are_released_but_a_completion</code> and <code>BatchWorkerTests.A_release_after_a_refusal_hands_nothing_on</code>.</li>
+    </ol>
+
+  </details>
+
+  <p>The worker's cases are in <code>src/Moltaro.Work.Tests</code>, in <code>Workers/BatchWorkerTests.cs</code>, <code>Policy/AttemptPolicyTests.cs</code> and <code>Policy/WaitStateTests.cs</code>. The conformance cases are in <code>src/Moltaro.Work.TestSupport/Conformance</code>, in <code>BatchOutcomesConformance</code>, <code>BatchWorkerConformance</code>, <code>ClaimsConformance</code> and <code>DeferConformance</code>, and run in each provider's test project.</p>
+
+  <h2>When a batch fails or is cut short</h2>
+
+  <ul>
+    <li><b>A throw fails every item.</b> An exception, a <code>null</code> list, a list of another length than the batch and a <code>null</code> element fail every item of the batch, each as a single attempt's failure: a retry after the backoff of its own attempt, or dead at the attempt limit. Held by <code>BatchWorkerTests.A_batch_that_fails_fails_every_item_with_the_backoff_of_its_own_attempt_and_gives_one_at_its_limit_up</code>.</li>
+    <li><b>An item beyond its attempt limit</b> is given up in the outcome command without the handler, and a batch of only such items calls no handler. Held by <code>BatchWorkerTests.An_item_beyond_its_attempt_limit_is_given_up_in_the_outcome_command_without_the_handler</code> and <code>BatchWorkerTests.A_batch_of_items_beyond_their_attempt_limit_alone_calls_no_handler</code>.</li>
+    <li><b>A lease that ended without a refusal</b> cancels the call too, but the worker is not releasing: if the handler then throws, every item of the batch spends an attempt. Held by <code>BatchWorkerTests.A_lease_of_a_batch_that_ended_cancels_the_call_and_a_throw_then_counts_the_attempt_of_every_item</code> and <code>BatchWorkerConformance.A_claim_whose_own_lease_ended_cancels_the_call_and_the_failure_counts_the_attempt_of_every_item</code>.</li>
+    <li><b>A refusal before the timeout</b> releases the batch's other claims also when the handler ends after the timeout. Held by <code>BatchWorkerTests.A_refusal_before_the_timeout_releases_the_others_also_when_the_handler_ends_after_the_timeout</code>.</li>
+    <li><b>A stop</b> releases a running batch but for a <code>Completed</code> and a <code>Defer</code>, and hands the queue's signal on once per batch it released. Held by <code>BatchWorkerTests.A_stop_releases_a_running_batch_but_for_a_completion_and_a_defer</code>, <code>BatchWorkerTests.A_stop_hands_the_signal_on_once_per_batch_it_released</code> and <code>BatchWorkerConformance.A_stop_releases_the_batch_with_the_attempts_given_back_and_hands_the_signal_on_once</code>.</li>
+    <li><b>An outcome command that fails</b> writes nothing: the worker raises <code>Failed</code> once, and every item of the batch waits for its lease. Held by <code>BatchWorkerTests.A_failed_outcome_command_raises_Failed_once_and_no_AttemptEnded</code>.</li>
+  </ul>
+
+  <h2>The lock order</h2>
+
+  <p>The outcome command locks the items of its batch in an order of its own, whatever the order of the batch: the items with a key in key order, then those without a key in id order; after every item, the scope rows and the reports of the items it wrote, in an order that no other statement of the library inverts. So two outcome commands over the same items never wait for each other in a cycle, and neither do an outcome command and a caller's transaction that enqueues the batch's keys in key order. A caller's transaction that enqueues several keys of a held batch out of key order can deadlock with the outcome command. The database then ends one of the two: the caller's transaction, whose enqueue fails with the driver's deadlock error and which the caller retries, or the outcome command, which writes nothing and leaves the batch to its leases. Held by <code>BatchOutcomesConformance.A_batch_claimed_out_of_key_order_and_a_caller_that_enqueues_its_keys_in_key_order_both_commit</code>, <code>BatchOutcomesConformance.Two_batches_over_one_reclaimed_pair_in_opposite_orders_both_commit</code> and <code>BatchOutcomesConformance.Two_batches_over_one_reclaimed_pair_without_a_key_in_opposite_orders_both_commit</code>.</p>
+
+  <h2>What an application can rely on</h2>
+
+  <ul>
+    <li><b>Each item on its own.</b> Every item of a batch keeps its own lease, fence and result, and its outcome leaves the rows that its single write leaves, its report and its scope row included. Held by <code>BatchOutcomesConformance.Each_outcome_alone_leaves_the_rows_of_its_single_write</code>.</li>
+    <li><b>Fewer statements.</b> A batch of any size and any mix of results costs one claim and one outcome command, and its leases one heartbeat per interval. A worker of <code>BatchSize</code> 1 sends as many statements as a worker on <code>IWorkHandler</code>.</li>
+    <li><b>One holder at a time.</b> A claim that another claim took is refused in the outcome command and changes nothing; the batch's other outcomes are written.</li>
+    <li><b>No lock of the library across a call.</b> The claim and the outcome command are short transactions of the store's own; while the call runs, each item is protected by its lease and its fence alone.</li>
+    <li><b>Events and reports per item.</b> <code>AttemptEnded</code>, the log lines and the counters come for each item of a batch, and <code>HandleDeadAsync</code> for each dead item, one report per lane.</li>
+  </ul>
+</main>
+<script>
+(function () {
+  // STEPS: 11
+  var QUEUE = "queue line-changes, log · lease 30 s";
+  var NONE = { item: "", holder: "", state: "", fence: "", attempts: "", lease: "" };
+  var GONE = function (item) { return { item: item, holder: "", state: "deleted", fence: "", attempts: "", lease: "", gone: true }; };
+  var HELD = function (item, holder, fence, attempts, lease, ended) {
+    return { item: item, holder: holder, state: "held", fence: fence, attempts: attempts, lease: lease, ended: ended };
+  };
+  var WAITING = function (item, fence, attempts, due) {
+    return { item: item, holder: "", state: "waiting", fence: fence, attempts: attempts, lease: "due " + due };
+  };
+  var FREE = ["", ["", "free"]];
+  var RUNS = ["", "one call runs"];
+  var B_IDLE = ["holds nothing", ["small", "claim of 1: took nothing"]];
+  var CASE1 = function (r3, r4, r5) {
+    return [GONE("c1"), WAITING("c2", "1", "1", "10:05:05"), r3, r4, r5];
+  };
+
+  // One entry per item of the list "All steps as text", in the same order. l1 and l2: the batch of each lane of W and
+  // what its call does; w: W's last result; b: what B holds and its last result; cmd: the last command and a flag per
+  // item, each a text with its class; mw and mb: the message each worker sends in the step, with its outcome.
+  var steps = [
+    { clock: "10:00:00", wclock: "10:00:00", l1: FREE, l2: FREE, w: ["okt", "claim of 6: took 5"], b: B_IDLE,
+      rows: [HELD("c1", "W", "1", "1", "10:00:30"), HELD("c2", "W", "1", "1", "10:00:30"), HELD("c3", "W", "1", "1", "10:00:30"),
+        HELD("c4", "W", "1", "1", "10:00:30"), HELD("c5", "W", "1", "1", "10:00:30")],
+      cmd: ["W: a claim of 2 × 3 = 6 items", [["took c1, c2, c3, c4, c5", "okt"]]], mw: ["claim", "ok"], mb: ["claim", "ok"] },
+    { clock: "10:00:00", wclock: "10:00:00",
+      l1: ["c1, c2, c3", RUNS], l2: ["c4, c5", RUNS], w: ["small", "split in the claim's order"], b: B_IDLE,
+      rows: [HELD("c1", "W", "1", "1", "10:00:30"), HELD("c2", "W", "1", "1", "10:00:30"), HELD("c3", "W", "1", "1", "10:00:30"),
+        HELD("c4", "W", "1", "1", "10:00:30"), HELD("c5", "W", "1", "1", "10:00:30")],
+      cmd: ["W: a claim of 2 × 3 = 6 items", [["took c1, c2, c3, c4, c5", "okt"]]] },
+    { clock: "10:00:05", wclock: "10:00:05",
+      l1: FREE, l2: ["c4, c5", RUNS], w: ["okt", "lane 1: three results written"], b: B_IDLE,
+      rows: CASE1(WAITING("c3", "1", "0", "10:00:55"), HELD("c4", "W", "1", "1", "10:00:30"), HELD("c5", "W", "1", "1", "10:00:30")),
+      cmd: ["W: the outcomes of lane 1's batch, one command",
+        [["c1 completed ", "okt"], ["· c2 retried ", "okt"], ["· c3 deferred", "okt"]]], mw: ["outcomes", "ok"] },
+    { clock: "10:00:10", wclock: "10:00:10",
+      l1: FREE, l2: ["c4, c5", RUNS], w: ["okt", "heartbeat: both renewed"], b: B_IDLE,
+      rows: CASE1(WAITING("c3", "1", "0", "10:00:55"), HELD("c4", "W", "1", "1", "10:00:40"), HELD("c5", "W", "1", "1", "10:00:40")),
+      cmd: ["W: a heartbeat of every lease it holds", [["c4 renewed ", "okt"], ["· c5 renewed", "okt"]]], mw: ["heartbeat", "ok"] },
+    { clock: "10:00:55", wclock: "10:00:55",
+      l1: ["c3", RUNS], l2: ["c4, c5", RUNS], w: ["okt", "claim of 3: took c3"], b: B_IDLE,
+      rows: CASE1(HELD("c3", "W", "2", "1", "10:01:25"), HELD("c4", "W", "1", "1", "10:01:20"), HELD("c5", "W", "1", "1", "10:01:20")),
+      cmd: ["W: a claim of 1 × 3 = 3 items", [["took c3", "okt"]]], mw: ["claim", "ok"], mb: ["claim", "ok"] },
+    { clock: "10:01:25", wclock: "10:01:25",
+      l1: ["c3", RUNS], l2: ["c4, c5", ["mkt", "token cancelled at the timeout"]], w: ["small", "renews c4 and c5 no more"],
+      b: ["holds c4, fence 2", ["okt", "claim of 1: took c4, hands on"]],
+      rows: CASE1(HELD("c3", "W", "2", "1", "10:01:50"), HELD("c4", "B", "2", "2", "10:01:55"), HELD("c5", "W", "1", "1", "10:01:20", true)),
+      cmd: ["B: a claim of 1 item", [["took c4 ", "okt"], ["· found more: hands on", "mkt"]]], mb: ["claim", "ok"] },
+    { clock: "10:01:28", wclock: "10:01:28",
+      l1: ["c3", RUNS], l2: FREE, w: ["mkt", "c4 refused · c5 completed"], b: ["holds c4, fence 2", ["okt", "claim of 1: took c4, hands on"]],
+      rows: CASE1(HELD("c3", "W", "2", "1", "10:01:50"), HELD("c4", "B", "2", "2", "10:01:55"), GONE("c5")),
+      cmd: ["W: the outcomes of lane 2's batch, one command", [["c4 refused ", "not"], ["· c5 completed", "okt"]]],
+      mw: ["outcomes", "mix"] },
+    { clock: "10:02:00", wclock: "10:02:00",
+      l1: ["c6, c7, c8", RUNS], l2: ["c9", RUNS], w: ["okt", "claim of 6: took 4"], b: B_IDLE,
+      rows: [HELD("c6", "W", "1", "1", "10:02:30"), HELD("c7", "W", "1", "1", "10:02:30"), HELD("c8", "W", "1", "1", "10:02:30"),
+        HELD("c9", "W", "1", "1", "10:02:30"), NONE],
+      cmd: ["W: a claim of 2 × 3 = 6 items", [["took c6, c7, c8, c9", "okt"]]], mw: ["claim", "ok"], mb: ["claim", "ok"] },
+    { clock: "10:03:05", wclock: "10:02:05",
+      l1: ["c6, c7, c8", RUNS], l2: ["c9", RUNS], w: ["small", "knows nothing of B's claim"],
+      b: ["holds c6, fence 2", ["okt", "claim of 1: took c6, hands on"]],
+      rows: [HELD("c6", "B", "2", "2", "10:03:35"), HELD("c7", "W", "1", "1", "10:02:30", true), HELD("c8", "W", "1", "1", "10:02:30", true),
+        HELD("c9", "W", "1", "1", "10:02:30", true), WAITING("c10", "0", "0", "10:03:05")],
+      cmd: ["B: a claim of 1 item", [["took c6 ", "okt"], ["· found more: hands on", "mkt"]]], mb: ["claim", "ok"] },
+    { clock: "10:03:10", wclock: "10:02:10",
+      l1: ["c6, c7, c8", ["not", "token cancelled: releasing"]], l2: ["c9", RUNS], w: ["mkt", "heartbeat: c6 refused"],
+      b: ["holds c6, fence 2", ["okt", "claim of 1: took c6, hands on"]],
+      rows: [HELD("c6", "B", "2", "2", "10:03:35"), HELD("c7", "W", "1", "1", "10:03:40"), HELD("c8", "W", "1", "1", "10:03:40"),
+        HELD("c9", "W", "1", "1", "10:03:40"), WAITING("c10", "0", "0", "10:03:05")],
+      cmd: ["W: a heartbeat of every lease it holds",
+        [["c6 refused ", "not"], ["· c7, c8, c9 renewed", "okt"]]],
+      mw: ["heartbeat", "mix"] },
+    { clock: "10:03:11", wclock: "10:02:11",
+      l1: FREE, l2: ["c9", RUNS], w: ["mkt", "c6 refused · c7, c8 released"], b: ["holds c6, fence 2", ["okt", "claim of 1: took c6, hands on"]],
+      rows: [HELD("c6", "B", "2", "2", "10:03:35"), WAITING("c7", "1", "0", "10:03:11"), WAITING("c8", "1", "0", "10:03:11"),
+        HELD("c9", "W", "1", "1", "10:03:40"), WAITING("c10", "0", "0", "10:03:05")],
+      cmd: ["W: the outcomes of lane 1's batch, one command", [["c6 refused ", "not"], ["· c7 released ", "okt"], ["· c8 released", "okt"]]],
+      mw: ["outcomes", "mix"] }
+  ];
+
+  var SVG = "http://www.w3.org/2000/svg";
+  var $ = function (id) { return document.getElementById(id); };
+  var FROM = { w: [272, 160], b: [272, 352] };
+  var TO = { w: [386, 160], b: [386, 352] };
+
+  function place(el, xy) { el.style.transform = "translate(" + xy[0] + "px," + xy[1] + "px)"; }
+
+  function text(id, value, cls) {
+    $(id).textContent = value;
+    if (cls !== undefined) { $(id).setAttribute("class", cls); }
+  }
+
+  function message(who, m, forward) {
+    var el = $("m" + who);
+    if (!m) { el.setAttribute("opacity", 0); return; }
+    $("m" + who + "t").textContent = m[0];
+    el.querySelector("circle").setAttribute("class", m[1]);
+    // A message of a step that the figure moves forward to travels from its worker; otherwise it is shown where it
+    // arrived.
+    el.style.transition = "none";
+    place(el, forward ? FROM[who] : TO[who]);
+    el.getBoundingClientRect();
+    el.style.transition = "";
+    el.setAttribute("opacity", 1);
+    place(el, TO[who]);
+  }
+
+  function lane(n, l) {
+    text("l" + n + "a", l[0], "mono");
+    text("l" + n + "b", l[1][1], l[1][0] || "small");
+  }
+
+  function row(n, r) {
+    text("r" + n + "item", r.item, "mono");
+    text("r" + n + "holder", r.holder);
+    text("r" + n + "state", r.state, r.state === "held" ? "okt" : "");
+    text("r" + n + "fence", r.fence, "mono");
+    text("r" + n + "attempts", r.attempts, "mono");
+    text("r" + n + "lease", r.ended ? r.lease + ", ended" : r.lease, r.ended ? "mono not" : "mono");
+    $("row" + n).setAttribute("opacity", r.gone ? 0.5 : 1);
+  }
+
+  // The flags of the last command, one span per item, each in the color of its outcome.
+  function flags(parts) {
+    var el = $("cmd2");
+    while (el.firstChild) { el.removeChild(el.firstChild); }
+    parts.forEach(function (p) {
+      var span = document.createElementNS(SVG, "tspan");
+      span.textContent = p[0];
+      span.setAttribute("class", p[1]);
+      el.appendChild(span);
+    });
+  }
+
+  function show(at, forward) {
+    var s = steps[at];
+    text("queue", QUEUE);
+    text("clock", "database now " + s.clock);
+    text("wclock", "W's clock " + s.wclock, s.wclock === s.clock ? "small" : "small mkt");
+    lane(1, s.l1);
+    lane(2, s.l2);
+    text("w3", s.w[1], s.w[0]);
+    text("b1", s.b[0]);
+    var result = s.b[1];
+    if (typeof result === "string") { text("b2", result, "small"); } else { text("b2", result[1], result[0]); }
+    for (var n = 1; n <= 5; n++) { row(n, s.rows[n - 1]); }
+    text("cmd1", s.cmd[0]);
+    flags(s.cmd[1]);
+    message("w", s.mw, forward);
+    message("b", s.mb, forward);
+  }
+
+  // Steps through the figure: it plays on its own, one step every eight seconds, and stops at the last; the buttons
+  // step back and forth, and Play starts again. The caption of a step is its item of "All steps as text".
+  function player(count, show) {
+    var $ = function (id) { return document.getElementById(id); };
+    var captions = document.querySelectorAll("details ol li");
+    var at = 0, timer = null, STEP_MS = 8000;
+
+    function render(forward) {
+      show(at, forward);
+      $("caption").innerHTML = captions[at].innerHTML;
+      $("count").textContent = "Step " + (at + 1) + " of " + count;
+      $("prev").disabled = at === 0;
+      $("next").disabled = at === count - 1;
+    }
+
+    function stop() { clearTimeout(timer); timer = null; $("play").textContent = "Play"; }
+
+    function play() {
+      $("play").textContent = "Pause";
+      timer = setTimeout(function tick() {
+        if (at === count - 1) { stop(); return; }
+        at++; render(true);
+        timer = setTimeout(tick, STEP_MS);
+      }, STEP_MS);
+    }
+
+    $("prev").onclick = function () { stop(); if (at > 0) { at--; render(false); } };
+    $("next").onclick = function () { stop(); if (at < count - 1) { at++; render(true); } };
+    $("play").onclick = function () {
+      if (timer) { stop(); return; }
+      if (at === count - 1) { at = 0; render(false); }
+      play();
+    };
+
+    render(false);
+    play();
+  }
+
+  player(steps.length, show);
+})();
+</script>
+</body>
+</html>

@@ -113,6 +113,15 @@ internal sealed class CountingWorkStore : IWorkStore
         return applied;
     }
 
+    // One command in a transaction of the store's own, whatever the number of outcomes.
+    public async Task<IReadOnlyList<bool>> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<bool> written = await _store.WriteOutcomesAsync(outcomes, cancellationToken);
+        CountOwnTransaction();
+
+        return written;
+    }
+
     public async Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
     {
         WorkRequeueStatusEnum status = await _store.RequeueAsync(queue, itemId, cancellationToken);

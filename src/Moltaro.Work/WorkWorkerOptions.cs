@@ -14,11 +14,36 @@ namespace Moltaro.Work;
 public sealed class WorkWorkerOptions
 {
     /// <summary>
-    /// The number of attempts and reports of dead items that run at once, each on a lane of its own, and the most items
-    /// one claim, or reports one take, asks for: a claim or a take asks for as many as there are free lanes. 1 to 1000;
-    /// 1 by default.
+    /// The number of calls of the handler that run at once, each on a lane of its own: attempts of an item, or of a
+    /// batch of items for an <see cref="IWorkBatchHandler"/>, and reports of dead items. A claim asks for as many items
+    /// as there are free lanes, times <see cref="BatchSize"/>, and a take for as many reports as there are free lanes.
+    /// 1 to 1000; 1 by default.
     /// </summary>
+    /// <remarks>
+    /// <see cref="Lanes"/> times <see cref="BatchSize"/> is at most 1000, the most items one claim asks for and one
+    /// heartbeat renews; above it gives <see cref="ArgumentException"/> with the
+    /// <see cref="ArgumentException.ParamName"/> <c>BatchSize</c>.
+    /// </remarks>
     public int Lanes { get; set; } = 1;
+
+    /// <summary>
+    /// The most items one call of an <see cref="IWorkBatchHandler"/> gets. 1 to 1000; 1 by default.
+    /// </summary>
+    /// <remarks>
+    /// <para>
+    /// A worker on a batch handler claims up to its free lanes times <see cref="BatchSize"/> items, splits them in the
+    /// claim's order into batches of at most <see cref="BatchSize"/>, the last one the shorter, and runs each batch as
+    /// one call on one lane. It never waits to fill a batch: a call gets what was claimable, as the remarks of
+    /// <see cref="IWorkBatchHandler"/> say.
+    /// </para>
+    /// <para>
+    /// A worker on an <see cref="IWorkHandler"/> runs one item per call, so from 2 to 1000 its constructor gives
+    /// <see cref="ArgumentException"/>; so does the constructor of either worker when <see cref="Lanes"/> times
+    /// <see cref="BatchSize"/> is above 1000; both with the <see cref="ArgumentException.ParamName"/> <c>BatchSize</c>.
+    /// Outside 1 to 1000 the constructor of either worker gives <see cref="ArgumentOutOfRangeException"/>.
+    /// </para>
+    /// </remarks>
+    public int BatchSize { get; set; } = 1;
 
     /// <summary>
     /// The lease that each claim and each heartbeat sets, counted by the database's clock. Greater than zero and at
@@ -43,13 +68,15 @@ public sealed class WorkWorkerOptions
     public TimeSpan HeartbeatInterval { get; set; } = TimeSpan.FromSeconds(10);
 
     /// <summary>
-    /// The longest one attempt of the handler runs before the worker cancels its token. Greater than zero and at most
-    /// the longest timer of <see cref="System.TimeProvider"/>; 1 hour by default.
+    /// The longest one attempt of the handler runs before the worker cancels its token: one call, of an item or of a
+    /// batch of items. Greater than zero and at most the longest timer of <see cref="System.TimeProvider"/>; 1 hour by
+    /// default.
     /// </summary>
     /// <remarks>
     /// <para>
-    /// At the timeout the worker cancels the handler's token and renews the lease of that attempt no more; what then
-    /// becomes of the attempt, the remarks of <see cref="WorkWorker.RunAsync"/> say.
+    /// At the timeout the worker cancels the handler's token and renews the leases of that attempt's items no more; what
+    /// then becomes of the attempt, the remarks of <see cref="WorkWorker.RunAsync"/> say. For a batch handler the
+    /// timeout bounds the whole call, whatever the number of its items.
     /// </para>
     /// <para>
     /// A handler that does not end before the lease of its attempt ends loses the item to the next claim, which counts

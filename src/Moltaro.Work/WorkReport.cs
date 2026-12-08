@@ -2,8 +2,8 @@ using Moltaro.Work.Policy;
 
 namespace Moltaro.Work;
 
-// One report of a dead item on a lane: the handler's HandleDeadAsync with a token of its own, which the stop and the end
-// of the report's lease cancel, then the report's completion once the call succeeded.
+// One report of a dead item on a lane: HandleDeadAsync of the handler or of the batch handler, with a token of its own,
+// which the stop and the end of the report's lease cancel, then the report's completion once the call succeeded.
 //
 // RunAsync runs on the thread pool; the other members run on the worker's loop. A report has no heartbeat: its lease
 // ends LeaseDuration after its take was sent, by the client's clock, as LeasePolicy gives it, when another take may
@@ -71,7 +71,9 @@ internal sealed class WorkReport : IDisposable
     {
         try
         {
-            Task? call = _worker.Handler.HandleDeadAsync(Report.Item, Report.Reason, _callToken.Token);
+            Task? call = _worker.Handler is { } handler
+                ? handler.HandleDeadAsync(Report.Item, Report.Reason, _callToken.Token)
+                : _worker.BatchHandler!.HandleDeadAsync(Report.Item, Report.Reason, _callToken.Token);
 
             if (call is null)
             {

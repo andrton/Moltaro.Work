@@ -46,8 +46,8 @@ database.
   schema. The first release ships providers for PostgreSQL, SQL Server and MySQL.
 - **Enqueuing joins the caller's own transaction.** An item exists if and only if the
   business write that created it commits.
-- **Workers** claim items in batches, run their handlers, and complete, retry, defer or give
-  up.
+- **Workers** claim many items in one claim, run their handlers, one item or a batch of items
+  per call, and complete, retry, defer or give up each item.
   They wake through [Moltaro.Signals](https://github.com/andrton/Moltaro.Signals) when new
   work is committed, and on their own at the earliest due time. There is no fixed polling
   interval.
@@ -69,6 +69,7 @@ dashboard.
 | Lease | The time a claimed item belongs to one worker |
 | Fence | A token issued with each claim; every later write of that holder must present it |
 | Attempt | One claim of an item |
+| Batch | The items of one call of a batch handler; the bounded batches in which retention deletes are another use of the word |
 | Handler's transaction | Under the queue's option `HandleInTransaction`, the transaction that the worker begins for an attempt: the handler writes and enqueues in it, and the worker writes the attempt's outcome in it, as its last statement, and commits it or rolls it back |
 | Dead item | An item given up after its last attempt, kept with its reason |
 | Report | The call of the queue's handler for a dead item, with the item and its reason: pending from the give-up that made the item dead until a call succeeds |
@@ -109,7 +110,7 @@ dashboard.
    the earliest due time it knows, whichever comes first. When nothing is due it waits at
    most an idle bound, an option. That bound alone limits how long an item waits when the
    process that committed it died before setting the signal.
-4. **A claim is exclusive.** A worker claims due items in a batch. Each claimed item is
+4. **A claim is exclusive.** A worker claims many due items in one claim. Each claimed item is
    leased to it and carries a new fence. Two workers never hold the same item.
 5. **Every write of a holder is fenced.** Heartbeat, completion, retry, giving up and release
    succeed only with the item's current fence. A holder whose lease was lost and reclaimed
@@ -149,11 +150,14 @@ Exactly-once execution, ordering across scopes and priorities are not provided.
 
 A provider implements the store operations of the core for one database:
 - enqueue, including the coalescing upsert;
-- claim a batch, and say in the same round trip, from the claim's now, when the
+- claim many items in one claim, and say in the same round trip, from the claim's now, when the
   queue's next waiting item falls due and whether a report is due;
 - heartbeat;
 - complete, retry, give up and release with a delay, all fenced; a give-up that makes an
   item dead writes its pending report;
+- write the outcomes of a batch, any mix of them, in one command, each fenced on its own, and
+  lock its items in key order, so that two such commands, or one and an enqueue of the batch's
+  keys in key order, never wait for each other in a cycle;
 - begin a transaction for a handler, under the queue's option `HandleInTransaction`, and run
   the fenced writes in it, or in a transaction of its own; a write in a transaction that the
   session has left fails;
@@ -215,6 +219,7 @@ the host stops.
 | D15 | Packages on nuget.org, published by GitHub Actions from a version tag through Trusted Publishing; releases are regular versions | Free, no token to restore, no stored secret |
 | D16 | KISS: the scope is durable background work; requests outside it are declined or noted as planned | The value is a small library a team can read and trust |
 | D17 | Every dead item is reported to its queue's handler, at least once, from a pending report that the give-up writes in the database; a worker takes due reports as it claims items, without a backoff, a limit or a read API of its own | An application learns of every dead item, also one given up without running its handler or while no worker ran, and keeps its own records of failed work without reading the library's tables |
+| D18 | A worker may hand up to `BatchSize` claimed items, a batch, to one call of a batch handler; it never waits to fill a batch, and never runs one under `HandleInTransaction`. Each item keeps its own lease, fence and result, and the outcomes of a batch are written in one command, each fenced on its own. A throw, or a result list that does not fit the items, fails every item of the batch, each with the backoff of its attempt: items that fail together share a backoff where their attempts match and may die together, as they may when their worker dies, so a handler isolates a bad item by returning a result for each | One claim share, one call and one outcome command per item cost more than the work of many small items. The library cannot tell which item a throw belongs to, so it fails them all, and the attempt limit ends a batch that keeps failing |
 
 ## 7. Non-goals and possible later work
 
@@ -266,12 +271,12 @@ which each provider's test project runs on its real database.
 | 2. New work wakes a worker | Conformance, `WorkerConformance`: a commit and its wake start the handler without moving a clock, and an item whose wake reached nobody starts after another client's wake of its queue without an enqueue; `EnqueueConformance`: the wake signals each queue enqueued into once |
 | 3. Waiting is bounded without polling | Policy, `WaitDeadlineTests` and `WaitStateTests`: the wait is the shorter of the next due time and the idle bound; conformance, `WorkerConformance`: no statement while idle, none for a locked due item, two workers share a burst, and a due time that a claim which fills the lanes leaves is handed on at that time once, also by a worker that a hand-on woke and by one that stops; `RetriesConformance` and `DeferConformance`: so is a retry's or a defer's due time after an item that fills the lane; `ClaimsConformance` and `ScopesConformance`: a claim says the next due time |
 | 4. A claim is exclusive | Conformance, `ClaimsConformance`: many claimers at once never return one item twice |
-| 5. Every write of a holder is fenced | Conformance, `ClaimsConformance` and `RetriesConformance`: every write with a reclaimed fence is refused; `HandlerTransactionConformance`: so is every result written in the handler's transaction, also after the session left it |
-| 6. A lease is kept alive while the handler runs | Conformance, `ClaimsConformance`: a heartbeat moves the lease, and an ended lease makes the item claimable and counts the attempt; `WorkerConformance`: heartbeats keep the item of a long handler until its attempt timeout; policy, `LeasePolicyTests`: the lease's end |
-| 7. Failure is retried, then given up | Policy, `AttemptPolicyTests`: the delay of each attempt, giving up after the limit, a defer at any attempt; conformance, `RetriesConformance`: retry, dead with its reason, requeue; `DeferConformance`: a defer gives its attempt back and never makes an item dead |
+| 5. Every write of a holder is fenced | Conformance, `ClaimsConformance` and `RetriesConformance`: every write with a reclaimed fence is refused; `HandlerTransactionConformance`: so is every result written in the handler's transaction, also after the session left it; `BatchOutcomesConformance`: an outcome of a batch whose claim was reclaimed is refused and the others are written, each kind as its single write, and two outcome commands, or one and a caller's enqueue of its keys in key order, both commit |
+| 6. A lease is kept alive while the handler runs | Conformance, `ClaimsConformance`: a heartbeat moves the lease, and an ended lease makes the item claimable and counts the attempt; `WorkerConformance`: heartbeats keep the item of a long handler until its attempt timeout; `BatchWorkerConformance`: one heartbeat renews the leases of a batch, and a lease of a batch that ended or was refused cancels its call; policy, `LeasePolicyTests`: the lease's end |
+| 7. Failure is retried, then given up | Policy, `AttemptPolicyTests`: the delay of each attempt, giving up after the limit, a defer at any attempt, and which claims of a batch a stop or a refusal releases; `BatchWorkerTests`: a failed batch fails every item with the backoff of its own attempt; conformance, `RetriesConformance`: retry, dead with its reason, requeue; `DeferConformance`: a defer gives its attempt back and never makes an item dead |
 | 8. Retry state lives in the item | Conformance, `RetriesConformance`: a new store and a new worker continue the attempts |
 | 9. At least once | Conformance, `ClaimsConformance`: of two holders of one item, only the current one completes it; `HandlerTransactionConformance`: the handler's writes in its transaction commit with each outcome of its attempt, and are rolled back with a refused one, a failure and a throw; policy, `AttemptPolicyTests`: the outcome is written in the handler's transaction only after a result |
-| 10. Scope serializes | Conformance, `ScopesConformance`: no claim while an item of the scope is held, also under concurrent claimers |
+| 10. Scope serializes | Conformance, `ScopesConformance`: no claim while an item of the scope is held, also under concurrent claimers; `BatchWorkerConformance`: a claim of free lanes times the batch size still takes one item per scope |
 | 11. Nothing grows forever | Conformance, `RetentionConformance`: bounded batches, never an item that is not finished or dead; policy, `WaitDeadlineTests`: the wait includes the next expiry |
 | 12. The database's clock decides | The review of the SQL: every comparison of a due time or a lease end uses the database's time function, and no provider sends a time of the worker |
 | 13. A dead item is reported | Conformance, `DeadReportsConformance`: each way an item dies is reported with its reason, again after a failed call or a crash, never twice within a lease, never for a revived item, and a stale report is dropped; a claim says whether a report is due, and such a report takes its turn on the next lane that an attempt frees; policy, `WaitDeadlineTests` and `WaitStateTests`: the wait includes the next report |
@@ -280,8 +285,10 @@ which each provider's test project runs on its real database.
 measurement program, never by a gating test:
 - an item that falls due starts within one second (measured);
 - new work starts within a wake-up (measured);
-- statements per processed item, for claim and completion in a batch, are the same on every
+- statements per processed item, for a claim and the outcomes of its items, are the same on every
   provider (asserted);
+- a batch of up to 50 items costs one claim and one outcome command, and its leases one heartbeat
+  per interval (asserted);
 - an idle queue sends no statement between its due times (asserted).
 
 **Observability.** `System.Diagnostics.Metrics` per queue:

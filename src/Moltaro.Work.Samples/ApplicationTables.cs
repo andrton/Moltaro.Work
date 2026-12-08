@@ -43,9 +43,18 @@ internal static class ApplicationTables
         }
 
         // The total of each customer's orders, which 14 writes.
-        await using NpgsqlCommand totals = dataSource.CreateCommand(
-            "CREATE TABLE IF NOT EXISTS sample_customer_total (customer varchar(100) PRIMARY KEY, total numeric(12, 2) NOT NULL)");
+        await using (NpgsqlCommand totals = dataSource.CreateCommand(
+            "CREATE TABLE IF NOT EXISTS sample_customer_total (customer varchar(100) PRIMARY KEY, total numeric(12, 2) NOT NULL)"))
+        {
+            await totals.ExecuteNonQueryAsync(cancellationToken);
+        }
 
-        await totals.ExecuteNonQueryAsync(cancellationToken);
+        // The quantity of each line of an order and the total quantity of each order, which 16 writes.
+        await using NpgsqlCommand orderLines = dataSource.CreateCommand(
+            "CREATE TABLE IF NOT EXISTS sample_order_line (order_id bigint NOT NULL, line integer NOT NULL, "
+            + "quantity integer NOT NULL, PRIMARY KEY (order_id, line)); "
+            + "CREATE TABLE IF NOT EXISTS sample_order_quantity (order_id bigint PRIMARY KEY, quantity integer NOT NULL)");
+
+        await orderLines.ExecuteNonQueryAsync(cancellationToken);
     }
 }

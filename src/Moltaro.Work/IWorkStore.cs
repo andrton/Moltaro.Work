@@ -30,8 +30,8 @@ namespace Moltaro.Work;
 /// </para>
 /// <para>
 /// A fenced write, <see cref="CompleteAsync"/>, <see cref="RetryAsync"/>, <see cref="GiveUpAsync"/>,
-/// <see cref="ReleaseAsync"/> and the renewals of <see cref="HeartbeatAsync"/>, succeeds only while the claim's fence
-/// is the item's current one and the item is held. Otherwise it writes nothing and reports the refusal: a holder whose
+/// <see cref="ReleaseAsync"/>, each outcome of <see cref="WriteOutcomesAsync"/> and the renewals of
+/// <see cref="HeartbeatAsync"/>, succeeds only while the claim's fence is the item's current one and the item is held. Otherwise it writes nothing and reports the refusal: a holder whose
 /// lease was reclaimed cannot change the item. A heartbeat reports a claim whose item another transaction locks in
 /// neither list; every other fenced write waits for such a transaction and decides by the item as it left it, so a
 /// claim with the current fence is never refused for a lock. A write that ends a hold also ends the hold of the item's
@@ -163,7 +163,10 @@ public interface IWorkStore
     /// Claims at most <paramref name="count"/> of the queue's claimable items and leases them to the caller.
     /// </summary>
     /// <param name="queue">The queue whose items are claimed.</param>
-    /// <param name="count">The most items to claim; at least 1 and at most 1,000, the most lanes of a worker.</param>
+    /// <param name="count">
+    /// The most items to claim; at least 1 and at most 1,000, the most that a worker's lanes times its batch size,
+    /// <see cref="WorkWorkerOptions.Lanes"/> times <see cref="WorkWorkerOptions.BatchSize"/>, may be.
+    /// </param>
     /// <param name="lease">The lease of each claim, counted from the database's now.</param>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
     /// <returns>
@@ -201,8 +204,9 @@ public interface IWorkStore
     /// now plus <paramref name="lease"/>.
     /// </summary>
     /// <param name="claims">
-    /// The claims whose leases are renewed: each claim once, and at most 1,000, the most lanes of a worker; the core
-    /// never passes one twice.
+    /// The claims whose leases are renewed: each claim once, and at most 1,000, the most that a worker's lanes times its
+    /// batch size, <see cref="WorkWorkerOptions.Lanes"/> times <see cref="WorkWorkerOptions.BatchSize"/>, may be; the
+    /// core never passes one twice.
     /// </param>
     /// <param name="lease">The new lease, counted from the database's now.</param>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
@@ -372,6 +376,48 @@ public interface IWorkStore
     /// does.
     /// </exception>
     Task<bool> ReleaseAsync(DbTransaction? transaction, WorkClaim claim, TimeSpan delay, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Writes the outcomes of one batch in one command, in a transaction of the store's own: for each claim a
+    /// completion, a retry, a give-up or a release, each with its claim's fence.
+    /// </summary>
+    /// <param name="outcomes">
+    /// The outcomes, of claims of one queue, each claim once: at least 1 and at most 1,000, the most items of a claim.
+    /// The core never passes an empty list, a claim twice or the claims of two queues.
+    /// </param>
+    /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
+    /// <returns>
+    /// One flag per outcome, in the order of <paramref name="outcomes"/>: <see langword="true"/> where the outcome was
+    /// written; <see langword="false"/> where the item is not held with the claim's fence, and nothing was written for
+    /// it.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// Each outcome has the effect of the single write of its <see cref="WorkOutcome.Kind"/>,
+    /// <see cref="CompleteAsync"/>, <see cref="RetryAsync"/>, <see cref="GiveUpAsync"/> with its report or
+    /// <see cref="ReleaseAsync"/>, with the same values, and ends the hold of the item's scope as that write does. Each is
+    /// fenced on its own: a claim whose fence is no longer the item's current one is refused and changes nothing, and
+    /// the others are written. Like those writes, it waits for a transaction that locks an item, such as a caller's
+    /// enqueue of its key, and decides by the item as that transaction left it, so a claim with the current fence is
+    /// never refused for a lock.
+    /// </para>
+    /// <para>
+    /// It locks in an order of its own SQL, never in the order of <paramref name="outcomes"/>: first the items with a
+    /// key, in key order, the order of the provider's index of the active keys under its binary collation, through the
+    /// protocol by which the provider's single writes lock a key; then the items without a key, in the order of their
+    /// ids; after every item, the scope rows and the reports of the items it wrote, in an order that no other statement
+    /// of the library inverts. Two batch outcomes, or a batch outcome and the single writes, a claim, a heartbeat, a
+    /// take of reports or a delete of expired items, thus never wait for each other in a cycle. A caller's transaction
+    /// that locks several items of a held batch in another order, such as by enqueues of their keys out of key order,
+    /// can deadlock with it. The database then ends one of the two: the caller's transaction, whose enqueue fails with
+    /// the driver's deadlock error, or this command, which writes nothing.
+    /// </para>
+    /// <para>
+    /// A failure leaves every item as it was: the command's transaction is rolled back, and the provider does not try
+    /// it again, also not after a deadlock. The worker leaves the items of such a batch to their leases.
+    /// </para>
+    /// </remarks>
+    Task<IReadOnlyList<bool>> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken);
 
     /// <summary>
     /// Puts a dead item back: it is waiting at the database's now, with its attempts at zero.

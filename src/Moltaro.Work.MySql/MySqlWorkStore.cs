@@ -373,6 +373,12 @@ public sealed class MySqlWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
+    public Task<IReadOnlyList<bool>> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("The outcomes of a batch are not written on MySQL yet.");
+    }
+
+    /// <inheritdoc/>
     public Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
     {
         // The transaction commits without the token, so that a requeue that committed completes with its status and the
