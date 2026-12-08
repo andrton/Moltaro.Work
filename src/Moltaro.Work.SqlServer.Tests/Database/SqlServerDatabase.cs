@@ -322,6 +322,22 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    public override async Task<HashSet<long>> ReadKeyHoldersAsync(WorkQueue queue, CancellationToken cancellationToken)
+    {
+        await using DbCommand command = DataSource.CreateCommand(
+            "SELECT id FROM moltaro_work_item WHERE queue = @queue AND active_key IS NOT NULL");
+        command.Parameters.Add(new SqlParameter("@queue", SqlDbType.VarChar, 100) { Value = queue.Name });
+        await using DbDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+        var ids = new HashSet<long>();
+
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            ids.Add(reader.GetInt64(0));
+        }
+
+        return ids;
+    }
+
     // Adds one to the count of the store whose connection sent the command, and to none for a command of another
     // connection. Called on the thread that sends the command, by every connection of the process.
     private void Count(SqlClientCommandBefore before)
