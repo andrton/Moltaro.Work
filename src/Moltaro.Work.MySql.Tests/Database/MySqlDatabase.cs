@@ -324,6 +324,14 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    public override async Task<DateTime> ReadNowAsync(CancellationToken cancellationToken)
+    {
+        await using MySqlConnection connection = await DataSource.OpenConnectionAsync(cancellationToken);
+        await using var command = new MySqlCommand("SELECT UTC_TIMESTAMP(6)", connection);
+
+        return (DateTime)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
     // An item holds its key while the key's row exists and the row that names the item has that key.
     public override async Task<HashSet<long>> ReadKeyHoldersAsync(WorkQueue queue, CancellationToken cancellationToken)
     {

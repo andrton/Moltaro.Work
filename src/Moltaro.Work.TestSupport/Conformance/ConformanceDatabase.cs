@@ -19,6 +19,10 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     // a lock.
     public static readonly TimeSpan Deadline = TimeSpan.FromSeconds(30);
 
+    // The delay of a retry and of a defer of WriteAsync: far longer than any case runs, so that a case that compares the
+    // due time of such a write with one written later tells a dropped or wrong delay from a slow run.
+    public static readonly TimeSpan WriteDelay = TimeSpan.FromHours(1);
+
     // How far before the end of a long duration the database's clock is moved first, where the duration has not ended.
     public static readonly TimeSpan BeforeTheEnd = TimeSpan.FromMinutes(1);
 
@@ -103,6 +107,10 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     // provider's SQL: much faster than as many give-ups, and the rows they leave, but without their reports. The command
     // may take five minutes, because a million rows take longer than a driver's default of 30 seconds.
     public abstract Task InsertDeadAsync(WorkQueue queue, int count, CancellationToken cancellationToken);
+
+    // The database's clock now, as the provider's SQL reads it, so that a case bounds a time that a write counted from
+    // the database's now by the database's times before and after the write, never by a span of real time.
+    public abstract Task<DateTime> ReadNowAsync(CancellationToken cancellationToken);
 
     // The ids of the queue's items that hold their key, as the provider's schema records it: the column active_key on
     // PostgreSQL and SQL Server, the tables of the active keys on MySQL, which has no such column.
@@ -276,15 +284,15 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     }
 
     // One of the writes that end a hold, by its name: "complete", "retry", "give-up", "release" or "defer", a release
-    // with a delay, as the worker writes a handler's defer.
+    // with a delay, as the worker writes a handler's defer. A retry and a defer are due after WriteDelay.
     public static Task<bool> WriteAsync(IWorkStore store, WorkClaim claim, string write, CancellationToken cancellationToken)
     {
         return write switch
         {
             "complete" => store.CompleteAsync(null, claim, cancellationToken),
-            "retry" => store.RetryAsync(null, claim, TimeSpan.FromSeconds(10), "The invoice was locked.", cancellationToken),
+            "retry" => store.RetryAsync(null, claim, WriteDelay, "The invoice was locked.", cancellationToken),
             "give-up" => store.GiveUpAsync(null, claim, "The invoice is gone.", cancellationToken),
-            "defer" => store.ReleaseAsync(null, claim, TimeSpan.FromSeconds(10), cancellationToken),
+            "defer" => store.ReleaseAsync(null, claim, WriteDelay, cancellationToken),
             _ => store.ReleaseAsync(null, claim, TimeSpan.Zero, cancellationToken),
         };
     }
