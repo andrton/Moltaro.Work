@@ -1,4 +1,5 @@
 using Moltaro.Work.Samples;
+using Moltaro.Work.Samples.BatchHandler;
 using Moltaro.Work.Samples.DeadItems;
 using Moltaro.Work.Samples.Defer;
 using Moltaro.Work.Samples.Deployment;
@@ -90,3 +91,7 @@ await WorkInOneTransaction.RunAsync(connectionString, CancellationToken.None);
 Console.WriteLine();
 Console.WriteLine("== 15 A wake without an enqueue");
 await WakingWithoutEnqueue.RunAsync(connectionString, CancellationToken.None);
+
+Console.WriteLine();
+Console.WriteLine("== 16 A batch handler");
+await HandlingInBatches.RunAsync(connectionString, CancellationToken.None);

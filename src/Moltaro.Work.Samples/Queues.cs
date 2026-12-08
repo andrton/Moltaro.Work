@@ -94,4 +94,7 @@ internal static class Queues
 
     // 15: one run per job that an administrator starts with a command-line tool.
     public static readonly WorkQueue AdminJobs = new("admin-jobs", WorkShapeEnum.Run);
+
+    // 16: one item per change of an order line, with the change as its payload; a batch handler applies many at a time.
+    public static readonly WorkQueue OrderLineChanges = new("order-line-changes", WorkShapeEnum.Log);
 }

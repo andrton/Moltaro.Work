@@ -400,6 +400,12 @@ public sealed class HandOutWorkStore : IWorkStore
         return Task.FromResult(!RefusesWrites);
     }
 
+    // Refused until the tests of the batch handler give this double its behavior.
+    public Task<IReadOnlyList<bool>> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("The outcomes of a batch are not written by this double yet.");
+    }
+
     public Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
     {
         return Task.FromResult(WorkRequeueStatusEnum.NotDead);

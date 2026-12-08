@@ -38,7 +38,7 @@ public sealed class WorkWorkerTests : IAsyncDisposable
     [Fact]
     public void A_null_handler_is_refused()
     {
-        Assert.Throws<ArgumentNullException>("handler", () => new WorkWorker(_client, Balances, null!));
+        Assert.Throws<ArgumentNullException>("handler", () => new WorkWorker(_client, Balances, (IWorkHandler)null!));
     }
 
     [Fact]

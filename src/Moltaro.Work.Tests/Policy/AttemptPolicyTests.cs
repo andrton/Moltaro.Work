@@ -38,9 +38,9 @@ public sealed class AttemptPolicyTests
     [InlineData(10, false)]
     [InlineData(1, true)]
     [InlineData(10, true)]
-    public void A_completed_attempt_is_completed(int attempt, bool stopping)
+    public void A_completed_attempt_is_completed(int attempt, bool releasing)
     {
-        Assert.Equal(AttemptWriteEnum.Complete, AttemptPolicy.GetWrite(AttemptEndEnum.Completed, attempt, 10, stopping));
+        Assert.Equal(AttemptWriteEnum.Complete, AttemptPolicy.GetWrite(AttemptEndEnum.Completed, attempt, 10, releasing));
     }
 
     [Theory]
@@ -48,14 +48,14 @@ public sealed class AttemptPolicyTests
     [InlineData(9)]
     public void A_retry_below_the_limit_is_retried(int attempt)
     {
-        Assert.Equal(AttemptWriteEnum.Retry, AttemptPolicy.GetWrite(AttemptEndEnum.Retry, attempt, 10, stopping: false));
+        Assert.Equal(AttemptWriteEnum.Retry, AttemptPolicy.GetWrite(AttemptEndEnum.Retry, attempt, 10, releasing: false));
     }
 
     [Fact]
     public void A_retry_at_the_limit_is_given_up()
     {
-        Assert.Equal(AttemptWriteEnum.GiveUp, AttemptPolicy.GetWrite(AttemptEndEnum.Retry, 10, 10, stopping: false));
-        Assert.Equal(AttemptWriteEnum.GiveUp, AttemptPolicy.GetWrite(AttemptEndEnum.Retry, 1, 1, stopping: false));
+        Assert.Equal(AttemptWriteEnum.GiveUp, AttemptPolicy.GetWrite(AttemptEndEnum.Retry, 10, 10, releasing: false));
+        Assert.Equal(AttemptWriteEnum.GiveUp, AttemptPolicy.GetWrite(AttemptEndEnum.Retry, 1, 1, releasing: false));
     }
 
     // Whatever attempts are left.
@@ -64,7 +64,7 @@ public sealed class AttemptPolicyTests
     [InlineData(10)]
     public void A_give_up_is_given_up(int attempt)
     {
-        Assert.Equal(AttemptWriteEnum.GiveUp, AttemptPolicy.GetWrite(AttemptEndEnum.GiveUp, attempt, 10, stopping: false));
+        Assert.Equal(AttemptWriteEnum.GiveUp, AttemptPolicy.GetWrite(AttemptEndEnum.GiveUp, attempt, 10, releasing: false));
     }
 
     // A defer is not a failure: it has no limit, so a deferred item is never given up, and the stop does not change
@@ -74,10 +74,10 @@ public sealed class AttemptPolicyTests
     [InlineData(10, false)]
     [InlineData(1, true)]
     [InlineData(10, true)]
-    public void A_defer_is_deferred_at_the_first_attempt_at_the_limit_and_once_the_stop_began(int attempt, bool stopping)
+    public void A_defer_is_deferred_at_the_first_attempt_at_the_limit_and_once_the_stop_began(int attempt, bool releasing)
     {
-        Assert.Equal(AttemptWriteEnum.Defer, AttemptPolicy.GetWrite(AttemptEndEnum.Defer, attempt, 10, stopping));
-        Assert.Equal(AttemptWriteEnum.Defer, AttemptPolicy.GetWrite(AttemptEndEnum.Defer, 1, 1, stopping));
+        Assert.Equal(AttemptWriteEnum.Defer, AttemptPolicy.GetWrite(AttemptEndEnum.Defer, attempt, 10, releasing));
+        Assert.Equal(AttemptWriteEnum.Defer, AttemptPolicy.GetWrite(AttemptEndEnum.Defer, 1, 1, releasing));
     }
 
     // The stop, not the item, ended the attempt, so a failure during a stop keeps neither its reason nor its backoff,
@@ -91,7 +91,7 @@ public sealed class AttemptPolicyTests
     {
         AttemptEndEnum end = givenUp ? AttemptEndEnum.GiveUp : AttemptEndEnum.Retry;
 
-        Assert.Equal(AttemptWriteEnum.Release, AttemptPolicy.GetWrite(end, attempt, 10, stopping: true));
+        Assert.Equal(AttemptWriteEnum.Release, AttemptPolicy.GetWrite(end, attempt, 10, releasing: true));
     }
 
     // A failure, a null result included, has no result, and a failed enqueue would commit the handler's writes without

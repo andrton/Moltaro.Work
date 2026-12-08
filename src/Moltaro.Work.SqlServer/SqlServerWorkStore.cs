@@ -358,6 +358,12 @@ public sealed class SqlServerWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
+    public Task<IReadOnlyList<bool>> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
+    {
+        throw new NotSupportedException("The outcomes of a batch are not written on SQL Server yet.");
+    }
+
+    /// <inheritdoc/>
     public async Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
     {
         // The transaction commits without the token, so that a requeue that committed completes with its status and the

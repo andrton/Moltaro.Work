@@ -99,6 +99,11 @@ internal sealed class RecordingWorkStore : IWorkStore
         throw NotExpected();
     }
 
+    public Task<IReadOnlyList<bool>> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
+    {
+        throw NotExpected();
+    }
+
     public Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
     {
         RequeueCalls.Add((queue, itemId));

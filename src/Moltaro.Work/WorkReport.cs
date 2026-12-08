@@ -71,7 +71,7 @@ internal sealed class WorkReport : IDisposable
     {
         try
         {
-            Task? call = _worker.Handler.HandleDeadAsync(Report.Item, Report.Reason, _callToken.Token);
+            Task? call = _worker.Handler!.HandleDeadAsync(Report.Item, Report.Reason, _callToken.Token);
 
             if (call is null)
             {

@@ -84,7 +84,8 @@ public sealed class WorkItem
 
     /// <summary>
     /// The number of this attempt, 1 for the first. Every claim counts, also one whose lease was lost, except a claim
-    /// that a worker gave back: by a release when it stopped, or by a <see cref="WorkHandlerResult.Defer"/> of the
+    /// that a worker gave back: by a release when it stopped, or when a heartbeat refused the claim of another item of
+    /// the same batch of an <see cref="IWorkBatchHandler"/>, or by a <see cref="WorkHandlerResult.Defer"/> of the
     /// handler, so the claim after a defer has the number of the attempt that deferred. The count starts again from
     /// zero when the item is revived, requeued, or made waiting again by an enqueue while it was held.
     /// </summary>

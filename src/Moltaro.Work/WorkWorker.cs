@@ -5,8 +5,9 @@ using Moltaro.Work.Policy;
 namespace Moltaro.Work;
 
 /// <summary>
-/// Runs the handler of one queue: claims due items, runs the handler for each on its lanes, keeps their leases and
-/// writes their outcomes, reports each dead item to the handler, and waits for new work without polling.
+/// Runs the handler of one queue: claims due items, runs the handler for each on its lanes, or a batch handler for
+/// each batch of them, keeps their leases and writes their outcomes, reports each dead item to the handler, and waits
+/// for new work without polling.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -80,17 +81,75 @@ public sealed class WorkWorker
     /// </exception>
     /// <exception cref="ArgumentException">
     /// <see cref="WorkWorkerOptions.HeartbeatInterval"/> is above half of <see cref="WorkWorkerOptions.LeaseDuration"/>,
-    /// with the <see cref="ArgumentException.ParamName"/> <c>HeartbeatInterval</c>.
+    /// with the <see cref="ArgumentException.ParamName"/> <c>HeartbeatInterval</c>; or
+    /// <see cref="WorkWorkerOptions.BatchSize"/> is above 1, because this handler runs one item per call, with the
+    /// <see cref="ArgumentException.ParamName"/> <c>BatchSize</c>.
     /// </exception>
     public WorkWorker(WorkClient client, WorkQueue queue, IWorkHandler handler, WorkWorkerOptions? options = null)
+        : this(client, queue, handler, batchHandler: null, options)
+    {
+    }
+
+    /// <summary>
+    /// Creates a worker of a queue over a batch handler, which gets up to <see cref="WorkWorkerOptions.BatchSize"/>
+    /// claimed items in one call, with its options validated and copied. It starts nothing: <see cref="RunAsync"/>
+    /// runs it.
+    /// </summary>
+    /// <param name="client">The client whose store and signals the worker uses.</param>
+    /// <param name="queue">The queue whose items the worker handles.</param>
+    /// <param name="handler">The handler run for each batch of items.</param>
+    /// <param name="options">
+    /// The options of the worker; <see langword="null"/> means the defaults of <see cref="WorkWorkerOptions"/>, whose
+    /// <see cref="WorkWorkerOptions.BatchSize"/> of 1 gives the handler one item per call. They are copied: a later
+    /// change of the object has no effect on the worker.
+    /// </param>
+    /// <exception cref="ArgumentNullException">
+    /// <paramref name="client"/>, <paramref name="queue"/> or <paramref name="handler"/> is <see langword="null"/>.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// An option is outside its range, <see cref="WorkWorkerOptions.BatchSize"/> among them, with the name of the
+    /// property as the <see cref="ArgumentException.ParamName"/>.
+    /// </exception>
+    /// <exception cref="ArgumentException">
+    /// <see cref="WorkWorkerOptions.HeartbeatInterval"/> is above half of <see cref="WorkWorkerOptions.LeaseDuration"/>,
+    /// with the <see cref="ArgumentException.ParamName"/> <c>HeartbeatInterval</c>;
+    /// <see cref="WorkWorkerOptions.Lanes"/> times <see cref="WorkWorkerOptions.BatchSize"/> is above 1000, with the
+    /// <see cref="ArgumentException.ParamName"/> <c>BatchSize</c>; or the <see cref="WorkQueue.HandleInTransaction"/> of
+    /// <paramref name="queue"/> is on, with the <see cref="ArgumentException.ParamName"/> <c>queue</c>, because a batch
+    /// is never handled in a transaction of the handler's.
+    /// </exception>
+    public WorkWorker(WorkClient client, WorkQueue queue, IWorkBatchHandler handler, WorkWorkerOptions? options = null)
+        : this(client, queue, handler: null, batchHandler: handler, options)
+    {
+    }
+
+    // The constructor of both: exactly one of handler and batchHandler is set by a caller that gave a handler.
+    private WorkWorker(
+        WorkClient client,
+        WorkQueue queue,
+        IWorkHandler? handler,
+        IWorkBatchHandler? batchHandler,
+        WorkWorkerOptions? options)
     {
         ArgumentNullException.ThrowIfNull(client);
         ArgumentNullException.ThrowIfNull(queue);
-        ArgumentNullException.ThrowIfNull(handler);
+
+        if (handler is null && batchHandler is null)
+        {
+            throw new ArgumentNullException(nameof(handler));
+        }
+
+        if (batchHandler is not null && queue.HandleInTransaction)
+        {
+            throw new ArgumentException(
+                "A batch handler is never run in a transaction of the handler's: the queue's HandleInTransaction is on.",
+                nameof(queue));
+        }
 
         options ??= new WorkWorkerOptions();
 
         int lanes = options.Lanes;
+        int batchSize = options.BatchSize;
         TimeSpan leaseDuration = options.LeaseDuration;
         TimeSpan heartbeatInterval = options.HeartbeatInterval;
         TimeSpan attemptTimeout = options.AttemptTimeout;
@@ -99,6 +158,7 @@ public sealed class WorkWorker
         int retentionBatchSize = options.RetentionBatchSize;
 
         WorkChecks.CheckRange(lanes, 1, 1000, nameof(WorkWorkerOptions.Lanes));
+        WorkChecks.CheckRange(batchSize, 1, 1000, nameof(WorkWorkerOptions.BatchSize));
         WorkChecks.CheckTimeSpan(leaseDuration, WorkChecks.LongestTimer, nameof(WorkWorkerOptions.LeaseDuration));
         WorkChecks.CheckTimeSpan(heartbeatInterval, WorkChecks.LongestTimer, nameof(WorkWorkerOptions.HeartbeatInterval));
         WorkChecks.CheckTimeSpan(attemptTimeout, WorkChecks.LongestTimer, nameof(WorkWorkerOptions.AttemptTimeout));
@@ -114,9 +174,26 @@ public sealed class WorkWorker
                 nameof(WorkWorkerOptions.HeartbeatInterval));
         }
 
+        if (handler is not null && batchSize > 1)
+        {
+            throw new ArgumentException(
+                "A handler of one item at a time takes a batch size of 1; a batch handler takes more.",
+                nameof(WorkWorkerOptions.BatchSize));
+        }
+
+        // A claim and a heartbeat carry at most 1,000 claims, the bound of the provider contract.
+        if (lanes * batchSize > 1000)
+        {
+            throw new ArgumentException(
+                "The lanes times the batch size are at most 1000, the most items one claim asks for.",
+                nameof(WorkWorkerOptions.BatchSize));
+        }
+
         Client = client;
         Handler = handler;
+        BatchHandler = batchHandler;
         Lanes = lanes;
+        BatchSize = batchSize;
         LeaseDuration = leaseDuration;
         HeartbeatInterval = heartbeatInterval;
         AttemptTimeout = attemptTimeout;
@@ -134,11 +211,16 @@ public sealed class WorkWorker
     // The client whose store, signals and clock the worker, its lanes and its attempts use.
     internal WorkClient Client { get; }
 
-    // The handler run for each item.
-    internal IWorkHandler Handler { get; }
+    // The handler run for each item, of a worker created over one; null for a worker over a batch handler.
+    internal IWorkHandler? Handler { get; }
+
+    // The handler run for each batch, of a worker created over one; null for a worker over a handler of one item.
+    internal IWorkBatchHandler? BatchHandler { get; }
 
     // The validated options, copied by the constructor, as WorkWorkerOptions describes each.
     internal int Lanes { get; }
+
+    internal int BatchSize { get; }
 
     internal TimeSpan LeaseDuration { get; }
 
@@ -157,7 +239,8 @@ public sealed class WorkWorker
     /// take of reports, a look or a delete of expired items, which the worker tries again after
     /// <see cref="WorkWorkerOptions.FailureDelay"/>; a heartbeat, which it tries again after
     /// <see cref="WorkWorkerOptions.FailureDelay"/> or <see cref="WorkWorkerOptions.HeartbeatInterval"/>, whichever is
-    /// shorter; a write of an outcome in a transaction of the store's own, or a commit of the transaction of an attempt
+    /// shorter; a write of an outcome, or of the outcomes of a batch, in a transaction of the store's own, or a commit
+    /// of the transaction of an attempt
     /// in a queue whose <see cref="WorkQueue.HandleInTransaction"/> is on, either of which leaves its item to its lease;
     /// a completion of a report, which leaves the report to its lease; or a set of the queue's key that hands the signal
     /// on, which is not tried again, because the idle bound covers it. Raised also once for every report of a dead item
@@ -187,7 +270,8 @@ public sealed class WorkWorker
 
     /// <summary>
     /// Raised once for every attempt whose outcome the worker wrote, or whose write the fence refused, after that write,
-    /// until a raise in which a subscriber threw, or a wait for the signal that failed.
+    /// until a raise in which a subscriber threw, or a wait for the signal that failed; for a batch handler, once for
+    /// each item of the batch, after the batch's one write.
     /// </summary>
     /// <remarks>
     /// <para>
@@ -220,8 +304,10 @@ public sealed class WorkWorker
     /// The worker first calls <see cref="IWorkStore.CheckDatabaseAsync"/>; an
     /// <see cref="InvalidOperationException"/> of it, a schema version or a database setting that does not fit, ends
     /// the run. It then joins its queue's signal, as a member of the group <c>moltaro.work</c> on the queue's key, and
-    /// does one pass after every wait: it claims as many due items as it has free lanes, runs the handler for each on
-    /// a lane of its own, renews their leases every <see cref="WorkWorkerOptions.HeartbeatInterval"/> for at most
+    /// does one pass after every wait: it claims as many due items as it has free lanes, times
+    /// <see cref="WorkWorkerOptions.BatchSize"/>, runs the handler for each item on a lane of its own, or a batch
+    /// handler for each batch of up to <see cref="WorkWorkerOptions.BatchSize"/> of them, in the claim's order, on a lane
+    /// of its own, renews their leases every <see cref="WorkWorkerOptions.HeartbeatInterval"/> for at most
     /// <see cref="WorkWorkerOptions.AttemptTimeout"/>, and writes each outcome with the claim's fence: a completion; a
     /// retry after the queue's backoff, for a failure or a <see cref="WorkHandlerResult.Retry"/>; giving up, at the
     /// queue's attempt limit or for a <see cref="WorkHandlerResult.GiveUp"/>; or a defer, at any attempt, for a
@@ -232,8 +318,22 @@ public sealed class WorkWorker
     /// <see cref="WorkWorkerOptions.RetentionBatchSize"/>, as a paragraph below says.
     /// </para>
     /// <para>
+    /// A call of an <see cref="IWorkBatchHandler"/> is one attempt of each item of its batch. Its result for an item
+    /// counts as a single handler's result counts, and each item's outcome is written on its own. A throw, a
+    /// <see langword="null"/> list, a list of another length than the batch and a <see langword="null"/> element fail
+    /// every item of the batch, each as a single attempt's failure: a retry after the backoff of its own attempt, or a
+    /// give-up at the attempt limit, with an <see cref="InvalidOperationException"/> that says what was wrong for a
+    /// result that does not fit. An item of the batch beyond the attempt limit is given up without the handler, also
+    /// while the worker releases, and a batch with no other item calls no handler. The worker writes the outcomes of a
+    /// batch in one command, <see cref="IWorkStore.WriteOutcomesAsync"/>, each with its claim's fence, so that a refused
+    /// claim changes nothing and the others are written, and then raises <see cref="AttemptEnded"/> for each item, in
+    /// the batch's order. A command that fails raises <see cref="Failed"/> once and leaves every item of the batch to
+    /// its lease.
+    /// </para>
+    /// <para>
     /// Once an attempt has run for <see cref="WorkWorkerOptions.AttemptTimeout"/>, the worker cancels the handler's
-    /// token and renews the lease of that attempt no more; that is all the timeout does. The handler's result then
+    /// token and renews the leases of that attempt's items no more; that is all the timeout does, and for a batch
+    /// handler it bounds the whole call. The handler's result then
     /// counts as usual: <see cref="WorkHandlerResult.Completed"/> completes the item while the fence still holds, a
     /// retry retries, a give-up gives up and a defer defers. A failure after the timeout, a throw or a
     /// <see langword="null"/> result alike, is recorded as the timeout:
@@ -262,9 +362,10 @@ public sealed class WorkWorker
     /// <para>
     /// The token of a handler is cancelled when the stop begins, at the attempt's timeout, when the fence refuses a
     /// heartbeat of the attempt, and once <see cref="WorkWorkerOptions.LeaseDuration"/> has passed, by the client's
-    /// clock, since the last renewal of the attempt's lease was sent. Each attempt watches its lease with a timer of its
-    /// own, so a worker that a slow subscriber, a slow statement or a failing database holds up still cancels the token
-    /// at the lease's end, when another worker may claim the item. The token is cancelled at the lease's end by the
+    /// clock, since the last renewal of the attempt's lease was sent; the token of a batch handler at the first of these
+    /// for any item of its batch, each item's lease being its own. Each attempt watches each of its leases with a timer
+    /// of its own, so a worker that a slow subscriber, a slow statement or a failing database holds up still cancels the
+    /// token at the lease's end, when another worker may claim the item. The token is cancelled at the lease's end by the
     /// worker's clock, as a system timer fires: up to one tick of it early, or a few milliseconds late, when another
     /// worker may already hold the item. The fence, not the token, decides who may write: it refuses this holder's
     /// write once another claim took the item. Each heartbeat ends at the earliest end of a lease it renews; that end is
@@ -294,8 +395,8 @@ public sealed class WorkWorker
     /// <para>
     /// Because a set of a signal wakes one member of the group, a worker that knows of claimable work it does not take
     /// sets the queue's key itself: after a claim that filled its free lanes and found more claimable work, when a due
-    /// time it knows of is reached while no lane is free, once for that time, after it released an item at its stop,
-    /// and once at its stop when a completion, a retry, a defer or a give-up of its own ended an attempt since its last
+    /// time it knows of is reached while no lane is free, once for that time, after it released an item, or once after
+    /// it released a batch, at its stop, and once at its stop when a completion, a retry, a defer or a give-up of its own ended an attempt since its last
     /// claim, or when it knows a time at which an item falls due, because a stopping worker claims nothing. While no
     /// lane is free it does not wait for its signal, which a set then hands to another member or leaves pending for its
     /// next wait. After any other write of its own that ends an attempt, it takes what that write made claimable on the
@@ -318,8 +419,8 @@ public sealed class WorkWorker
     /// <para>
     /// For every item of its queue that becomes dead, given up by the handler, at the attempt limit or at a claim
     /// beyond it, the statement of the give-up wrote a pending report, unless it revived a coalescing item, and the
-    /// worker calls <see cref="IWorkHandler.HandleDeadAsync"/> for it. It takes the queue's due reports, the earliest
-    /// first, as many as it has free lanes: at the time its last look said the next report may be taken, within the
+    /// worker calls <see cref="IWorkHandler.HandleDeadAsync"/>, or <see cref="IWorkBatchHandler.HandleDeadAsync"/>, for
+    /// it, one report per call. It takes the queue's due reports, the earliest first, as many as it has free lanes: at the time its last look said the next report may be taken, within the
     /// idle bound, and on a lane that frees once a report is due. Reports and items share the lanes, and while both are
     /// due they take turns on each lane once the worker knows of the report, so that neither waits for more than one
     /// call of the other per lane: it knows of the report of its own give-up, of one its look found and of one that a
@@ -350,6 +451,15 @@ public sealed class WorkWorker
     /// handler has ended.
     /// </para>
     /// <para>
+    /// A batch handler's attempt is released in the same way, item by item, when the stop began, and also when a
+    /// heartbeat refused the claim of an item of the batch before the attempt's timeout: the call's token is cancelled,
+    /// <see cref="WorkHandlerResult.Completed"/> completes, <see cref="WorkHandlerResult.Defer"/> defers, and every other
+    /// item is released with its attempt given back, except, after a refusal, an item whose own lease had ended, whose
+    /// result counts as the paragraph on batches says. A release after a refusal hands nothing on: the lane it freed
+    /// claims or looks. Otherwise, after a lease of the batch ended or after the timeout, every result counts, as for a
+    /// single attempt after its timeout, so the items of a call that throws then spend an attempt.
+    /// </para>
+    /// <para>
     /// A database error never ends the run: the statement that failed raises <see cref="Failed"/>, and the worker
     /// tries again after <see cref="WorkWorkerOptions.FailureDelay"/>. A wait for the signal that fails other than by
     /// the stop's cancellation ends the run with that exception, after the worker stopped, and raises neither event
@@ -372,6 +482,11 @@ public sealed class WorkWorker
     /// </exception>
     public Task RunAsync(CancellationToken stoppingToken)
     {
+        if (BatchHandler is not null)
+        {
+            throw new NotSupportedException("A worker over a batch handler is not implemented yet.");
+        }
+
         if (Interlocked.Exchange(ref _runCalled, 1) == 1)
         {
             throw new InvalidOperationException("RunAsync was called before: a worker runs once.");

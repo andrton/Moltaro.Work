@@ -152,7 +152,7 @@ internal sealed class WorkAttempt : IDisposable
 
         try
         {
-            WorkHandlerResult? result = await _worker.Handler.HandleAsync(item, _handlerToken.Token).ConfigureAwait(false);
+            WorkHandlerResult? result = await _worker.Handler!.HandleAsync(item, _handlerToken.Token).ConfigureAwait(false);
 
             if (result is not null)
             {
@@ -267,7 +267,7 @@ internal sealed class WorkAttempt : IDisposable
             _ => throw new UnreachableException(),
         };
 
-        AttemptWriteEnum write = AttemptPolicy.GetWrite(end, Claim.Item.Attempt, queue.AttemptLimit, _stoppingToken.IsCancellationRequested);
+        AttemptWriteEnum write = AttemptPolicy.GetWrite(end, Claim.Item.Attempt, queue.AttemptLimit, releasing: _stoppingToken.IsCancellationRequested);
 
         return write switch
         {
