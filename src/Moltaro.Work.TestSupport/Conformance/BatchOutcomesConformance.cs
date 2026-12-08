@@ -32,7 +32,7 @@ public abstract class BatchOutcomesConformance
 
     public static TheoryData<WorkShapeEnum, string> ShapesAndWrites { get; } = CreateShapesAndWrites();
 
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [MemberData(nameof(ShapesAndWrites))]
     public async Task Each_outcome_alone_leaves_the_rows_of_its_single_write(WorkShapeEnum shape, string write)
     {
@@ -41,7 +41,7 @@ public abstract class BatchOutcomesConformance
         await AssertSameRowsAsync(shape, [write], marked: false, cancellationToken);
     }
 
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(WorkShapeEnum.Coalescing)]
     [InlineData(WorkShapeEnum.Log)]
     [InlineData(WorkShapeEnum.Run)]
@@ -54,7 +54,7 @@ public abstract class BatchOutcomesConformance
 
     // A coalescing item enqueued again while held is marked to run again: a completion makes it waiting at the mark's
     // due time, and a give-up revives it, as their single writes do.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Every_outcome_of_coalescing_items_marked_to_run_again_leaves_the_rows_of_its_single_write()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -63,7 +63,7 @@ public abstract class BatchOutcomesConformance
     }
 
     // The kinds of the outcomes take turns, so that a batch of 10 or 50 holds every kind.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(1)]
     [InlineData(10)]
     [InlineData(50)]
@@ -90,7 +90,7 @@ public abstract class BatchOutcomesConformance
 
     // The second claim's item is released by its single write and claimed again by another store, a takeover with a new
     // fence; the batch's outcome of it is refused and changes nothing of the new holder's claim.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_claim_whose_fence_no_longer_holds_is_refused_and_the_other_outcomes_of_its_batch_are_written()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -127,7 +127,7 @@ public abstract class BatchOutcomesConformance
 
     // The leases ended by the database's clock, and another store claimed both items again: the first holder's batch,
     // a completion and a give-up, is refused whole and writes no report.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_batch_of_an_old_holder_after_a_takeover_is_refused_and_changes_nothing()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -164,7 +164,7 @@ public abstract class BatchOutcomesConformance
     // item and locks it, and the outcome waits for it; the caller then enqueues the other keys, which an outcome that
     // locked them in its input's order would hold: the two would deadlock. Locked in key order, the outcome holds no row
     // while it waits, and both commit, the outcome applying the caller's marks.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_batch_claimed_out_of_key_order_and_a_caller_that_enqueues_its_keys_in_key_order_both_commit()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -207,7 +207,7 @@ public abstract class BatchOutcomesConformance
     // both keys holds both items, so that the batches wait for it together; batches that locked in their input's order
     // would then deadlock once it commits. A provider may refuse an old claim from the version of the item that its
     // statement reads, without a lock: the old holder's batch then ends at once.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Two_batches_over_one_reclaimed_pair_in_opposite_orders_both_commit()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();

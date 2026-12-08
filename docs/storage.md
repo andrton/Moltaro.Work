@@ -18,7 +18,8 @@ concurrently.
   disposes the connection. A completion, a retry, a give-up and a release run in the transaction
   they are given, one that `BeginTransactionAsync` of the same store began, which they leave
   uncommitted, or, given none, in a transaction of the store's own, as
-  [a fenced write in a given transaction](#a-fenced-write-in-a-given-transaction) says.
+  [a fenced write in a given transaction](#a-fenced-write-in-a-given-transaction) says. The
+  outcomes of a batch, `WriteOutcomesAsync`, run in a transaction of the store's own, always.
   `ApplySchemaAsync` applies the schema as its provider states, in the section of its database
   below. Every other operation runs on a connection and in a transaction of the store's own, at
   the isolation the provider names.
@@ -27,10 +28,10 @@ concurrently.
   counted from the database's now, where `null` or zero means at once; "now plus the enqueue's delay"
   below is the due time it asks for. A retry takes a delay too, the backoff of its attempt, and so
   does a release: zero at a worker's stop, the handler's delay for a defer.
-- **The fence.** A fenced write — heartbeat, complete, retry, give up, release — applies only to an
-  item that is held with the claim's fence: held, and its fence is the one the claim was given.
-  Otherwise it writes nothing and reports the refusal: `false`, or the claim among those
-  `HeartbeatAsync` refused.
+- **The fence.** A fenced write — heartbeat, complete, retry, give up, release, and each outcome of
+  a batch — applies only to an item that is held with the claim's fence: held, and its fence is the
+  one the claim was given. Otherwise it writes nothing and reports the refusal: `false`, the claim
+  among those `HeartbeatAsync` refused, or `false` at the outcome's position.
 - **Errors.** A failure of the database reaches the caller as the driver's `DbException`, through
   the task. A database error that ends the enqueue reaches the caller through the task, as the
   driver's `DbException`, and the transaction is as its database leaves it: rolled back, aborted, or
@@ -50,10 +51,13 @@ concurrently.
   statements it holds. A fenced write in a given transaction sends its one command in it, and
   `BeginTransactionAsync` sends nothing but the driver's begin. BEGIN and COMMIT count as none. So a
   worker sends the same statements on every database, and its statements per item compare; under
-  `HandleInTransaction` an attempt's outcome costs one statement in the handler's transaction.
-- **Bounds.** A claim is asked for 1 to 1,000 items, a take for 1 to 1,000 reports, and a heartbeat
-  gets at most 1,000 claims, as many as a worker has lanes (`WorkWorkerOptions.Lanes`); a provider
-  may rely on it.
+  `HandleInTransaction` an attempt's outcome costs one statement in the handler's transaction, and
+  the outcomes of a batch cost one command, whatever their number and kinds.
+- **Bounds.** A claim is asked for 1 to 1,000 items, the free lanes of a worker times its
+  `WorkWorkerOptions.BatchSize`; a take for 1 to 1,000 reports, one per free lane; a heartbeat gets
+  at most 1,000 claims, as many as a worker holds, `Lanes` × `BatchSize` at most, which its
+  options keep at 1,000; and a write of outcomes gets 1 to 1,000, the claims of one batch, all of
+  one queue, each named once. A provider may rely on it.
 
 What each operation does to an item and to the report of a dead item, all times by the database's
 clock:
@@ -71,6 +75,7 @@ clock:
 | Retry | Held, with the claim's fence | Waiting at now plus the retry's delay, the backoff, with the reason |
 | Give up | Held, with the claim's fence | Dead with the reason, and its pending report added, due now with the claim's fence, or the stale report of an earlier death replaced; a coalescing item with a mark is revived at once, as by an enqueue: waiting at `again_due_at`, `attempts` 0, the reason kept, and gets no report |
 | Release | Held, with the claim's fence | Waiting at now plus the release's delay, with the attempts it had before the claim; a mark stays, as with a retry, and so does the reason. A worker releases at its stop with no delay, and writes a handler's defer as a release with the handler's delay |
+| Write outcomes | Each outcome's item, held with its claim's fence | Each outcome as the single write of its kind: complete, retry, give up or release, with its delay and its reason, the give-up's report included. An outcome whose item is not held with its fence is refused alone, and the others are written. One flag per outcome, in their order |
 | Requeue | Dead | Waiting at now, `attempts` 0, the reason kept |
 | Delete expired | Finished, at or after `finished_at` plus the queue's finished retention; dead, at or after `finished_at` plus its dead retention | Deleted, at most the batch, the oldest `finished_at` first whichever the state; an item that another transaction locks is skipped |
 | Take reports | A pending report of the queue with `due_at` reached | Live, its item dead with the report's fence: `due_at` now plus the lease, and returned; stale: deleted. At most the count, the earliest `due_at` first; a report that another transaction locks is skipped |
@@ -144,10 +149,32 @@ stale one, so it may return fewer than its count while more are due. A completio
 report while it has the report's fence, and returns `false`, writing nothing, once another taker
 completed it or a later death of the item replaced it.
 
+**The outcomes of a batch.** `WriteOutcomesAsync` writes the outcomes of the claims of one batch,
+any mix of kinds, in one command in a transaction of the store's own, and returns one flag per
+outcome, in their order: `true` for a write, `false` for a refusal. Each outcome is written as its
+single write is, and judged by the item as the latest commit left it: it waits for a transaction
+that locks the item, as the single writes do, keeps or applies the mark of an enqueue that
+committed, and is never refused with the current fence. A command that fails writes none of them,
+and the worker leaves every item of the batch to its lease.
+
 **Lock order.** A give-up locks the item, then its report; a take locks reports and no item. So a
 give-up that replaces a stale report that a take has locked waits for that take, which reads the
 item as still held and deletes the report, and then adds the new one; a take skips a report that a
 give-up holds, and no two operations wait for each other in a cycle.
+
+A write of outcomes locks in an order that its SQL takes, never its input's: the items with a key
+in key order, the order of the provider's index of the active keys under its binary collation, then
+the items without a key in id order, then the reports of its give-ups, then its scope rows. Each
+provider locks a key through the protocol by which its single writes lock it: PostgreSQL locks the
+item's row. So two writes of outcomes over shared
+items, and a write of outcomes and a caller's transaction that enqueues the batch's keys in key
+order, never wait for each other in a cycle; a single write locks one item, and a heartbeat, a
+claim and a delete of expired items skip a row that another transaction locks. A caller's
+transaction that enqueues several keys of a held batch out of key order can deadlock with the write
+of its outcomes; the database ends one of them, and an ended write of outcomes writes nothing.
+
+PostgreSQL writes the outcomes of a batch; the stores of SQL Server and MySQL do not yet, and their
+`WriteOutcomesAsync` throws `NotSupportedException`.
 
 Three operations change neither an item nor a report. `ApplySchemaAsync` brings the schema to the version that the
 store needs where it is missing or older, through the step of each version it lacks, in order,
@@ -174,10 +201,10 @@ that. It counts the waiting items, and the dead items up to that bound, so its c
 A backlog of waiting items fills a worker's lanes, so a worker whose claims fill them looks about
 once per idle bound. The dead items fill none, so a worker that keeps up with its queue counts them
 at every look: after each attempt or report that frees a lane when its last claim found nothing
-more, after each claim or take of reports that took fewer items than its free lanes, and after every
-batch of a delete pass, besides the look at each idle bound. At a queue that keeps 20,000 dead items
-and nothing waiting a look took 4.2 ms on PostgreSQL, 6.7 ms on SQL Server and 4.5 ms on MySQL,
-against 1.6, 3.5 and 3.1 ms at an empty queue, on the machine of
+more, after each claim that took fewer items than it asked for or take that took fewer reports than
+its free lanes, and after every batch of a delete pass, besides the look at each idle bound. At a
+queue that keeps 20,000 dead items and nothing waiting a look took 4.2 ms on PostgreSQL, 6.7 ms on
+SQL Server and 4.5 ms on MySQL, against 1.6, 3.5 and 3.1 ms at an empty queue, on the machine of
 [Performance](../README.md#performance).
 
 ### A fenced write in a given transaction
@@ -218,8 +245,9 @@ costs. A worker sends no statement while it waits; an idle one looks once per id
 - **A claim that takes nothing** is followed by a look. When that claim came at once after a look
   that returned zero, and the new look returns zero again, a transaction keeps a due item locked:
   the worker then waits for its signal or its idle bound, not for that item's due time.
-- **A write that ends an attempt** is followed, outside a stop, on the lane it freed, by a claim
-  when the worker's last claim found more, and otherwise by a look.
+- **A write that ends an attempt,** or the write of the outcomes of a batch, is followed, outside a
+  stop, on the lane it freed, by a claim when the worker's last claim found more, and otherwise by a
+  look.
 - **A wake for nothing**, for work that another worker took, or from a `WorkClient.WakeAsync` that
   finds no claimable work, as a wake of the guide's code may at each connection, costs one claim
   and one look of one worker.
@@ -239,7 +267,8 @@ costs. A worker sends no statement while it waits; an idle one looks once per id
 - **A stop.** A stopping worker claims nothing, so it hands on, once, what its last writes made
   claimable and a due time that it knows, such as that of a delayed item whose wake reached only
   it. A hand-on for nothing costs another worker a claim and a look, once per stop; a worker that
-  ended no attempt since its last claim and knows no due time sets nothing.
+  ended no attempt since its last claim and knows no due time sets nothing. A worker that releases
+  items at its stop hands on after each release, once per batch for a batch handler.
 - **Reports.** A worker with a free lane takes reports at the look's next report, and on a lane
   that an attempt freed once that time is reached or a claim found a report due, before it claims; a
   take that does not fill the free lanes is followed by a look. A take that fills them leaves that
@@ -448,6 +477,15 @@ or deleted, and the next take that reaches it deletes it.
   a short window of its statement, or a lock taken outside the store — the database may end the
   write as a deadlock victim (`deadlock_detected`, 40P01): the task reports it, and the item is
   claimed again after its lease.
+- **The outcomes of a batch.** One statement: the outcomes travel as arrays, one element per
+  outcome, of the ids, the fences, the kinds, the delays and the reasons, which `unnest … WITH
+  ORDINALITY` numbers. It first locks every item of the batch with one `SELECT … ORDER BY item_key,
+  id FOR UPDATE`, whose locks follow its sort, the items without a key last, where a set `UPDATE` or
+  `DELETE` would lock in the order of its join; then it deletes or updates the items held with
+  their fences, adds the reports of the give-ups in id order and deletes the scope rows. Each
+  outcome's flag comes from the position that the write returns, never from a read after it. A
+  caller's enqueue of the batch's keys out of key order may end it as a deadlock victim
+  (`deadlock_detected`, 40P01).
 - **A transaction that has ended.** Npgsql keeps the connection of a transaction after its commit
   or its rollback, so the core cannot see that it ended: an enqueue on it is refused by Npgsql,
   whose `InvalidOperationException` reaches the caller through the task, and nothing is written.

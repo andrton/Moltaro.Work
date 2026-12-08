@@ -18,7 +18,7 @@ internal static class AttemptPolicy
     // one, whose refused claim is its own, so it is releasing at the stop alone.
     public static bool IsReleasing(bool stopping, bool refusedBeforeTimeout, bool leaseEnded)
     {
-        throw new NotSupportedException("Releasing after a refusal in a batch is not implemented yet.");
+        return stopping || (refusedBeforeTimeout && !leaseEnded);
     }
 
     // After the handler: Complete for Completed, also after the timeout or while releasing; Defer for Defer at any

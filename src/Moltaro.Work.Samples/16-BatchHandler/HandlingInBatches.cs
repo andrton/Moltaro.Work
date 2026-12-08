@@ -35,16 +35,7 @@ internal static class HandlingInBatches
         builder.Services.AddSingleton<Orders>();
 
         // At most 50 items in one call.
-        try
-        {
-            builder.Services.AddWorkBatchWorker<OrderLinesHandler>(Queues.OrderLineChanges, options => options.BatchSize = 50);
-        }
-        catch (NotSupportedException)
-        {
-            Console.WriteLine("Stops here: the worker of a batch handler is not implemented yet.");
-
-            return;
-        }
+        builder.Services.AddWorkBatchWorker<OrderLinesHandler>(Queues.OrderLineChanges, options => options.BatchSize = 50);
 
         using IHost app = builder.Build();
 

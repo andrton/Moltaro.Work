@@ -28,7 +28,7 @@ public abstract class BatchWorkerConformance
     // One lane of a batch as large as the queue's items, so that the claim fills it, as the claim of one item fills the
     // lane of a worker over a handler of one item: both send the same statements until the call. Between the call and
     // the attempts' ends the batch sends its outcome command alone. The results take turns.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(1)]
     [InlineData(10)]
     [InlineData(50)]
@@ -98,7 +98,7 @@ public abstract class BatchWorkerConformance
         Assert.Equal(expected, ended.Select(attempt => attempt.Outcome));
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_leases_of_a_batch_of_50_are_renewed_by_one_heartbeat_command_per_interval()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -154,7 +154,7 @@ public abstract class BatchWorkerConformance
     // after it refuses that claim, which cancels the call; the handler then returns Completed and two retries. The
     // worker completes the first item, its write of the second is refused, and it releases the third with its attempt
     // given back, so that its next claim takes the third item as attempt 1 again.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_claim_of_a_batch_that_another_store_took_cancels_the_call_and_the_other_claims_are_released_but_a_completion()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -211,7 +211,7 @@ public abstract class BatchWorkerConformance
 
     // The handler throws once its token is cancelled, as a handler that awaits with its token does: at the stop the
     // worker releases every item of the batch, with its attempt given back, and hands the signal on once.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_stop_releases_the_batch_with_the_attempts_given_back_and_hands_the_signal_on_once()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -251,7 +251,7 @@ public abstract class BatchWorkerConformance
     // second lease ends at 30 seconds, by the worker's clock, which cancels the call; the handler throws, and the
     // failure counts the attempt of both items. Their outcome command waits for the caller's lock, and the case rolls
     // the caller's transaction back once it does.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_claim_whose_own_lease_ended_cancels_the_call_and_the_failure_counts_the_attempt_of_every_item()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -310,7 +310,7 @@ public abstract class BatchWorkerConformance
     // Two items of order-a, one of order-b and one without a scope: the first batch takes the first of order-a, the
     // item of order-b and the one without a scope, and the second of order-a comes in the next batch, once the first
     // batch's outcome ended its scope's hold.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_claim_of_a_scoped_queue_takes_one_item_per_scope_into_its_batch()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();

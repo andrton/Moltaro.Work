@@ -1,5 +1,4 @@
 using Moltaro.Work.Policy;
-using Moltaro.Work.TestSupport;
 
 namespace Moltaro.Work.Tests.Policy;
 
@@ -98,7 +97,7 @@ public sealed class AttemptPolicyTests
 
     // The stop, not the item, ended the attempt, also after the timeout, after a refusal of a claim of the batch and for
     // a claim whose own lease ended: every claim is releasing.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(false, false)]
     [InlineData(true, false)]
     [InlineData(false, true)]
@@ -110,7 +109,7 @@ public sealed class AttemptPolicyTests
 
     // Another worker took a claim of the batch, so the batch is given up as at a stop: a claim whose lease holds was
     // ended by its batch-mate's refusal, not by its item.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void After_a_refusal_before_the_timeout_a_claim_whose_lease_holds_is_releasing()
     {
         Assert.True(AttemptPolicy.IsReleasing(stopping: false, refusedBeforeTimeout: true, leaseEnded: false));
@@ -118,14 +117,14 @@ public sealed class AttemptPolicyTests
 
     // The refused claim itself, and any other whose own lease ended, may be held by another worker already: its result
     // counts, as for a single attempt whose claim was refused.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void After_a_refusal_before_the_timeout_a_claim_whose_own_lease_ended_is_not_releasing()
     {
         Assert.False(AttemptPolicy.IsReleasing(stopping: false, refusedBeforeTimeout: true, leaseEnded: true));
     }
 
     // Without a stop or a refusal before the timeout, an ended lease or the timeout itself leaves every result counted.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void Without_a_stop_or_a_refusal_before_the_timeout_no_claim_is_releasing(bool leaseEnded)

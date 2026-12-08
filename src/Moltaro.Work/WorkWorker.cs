@@ -482,11 +482,6 @@ public sealed class WorkWorker
     /// </exception>
     public Task RunAsync(CancellationToken stoppingToken)
     {
-        if (BatchHandler is not null)
-        {
-            throw new NotSupportedException("A worker over a batch handler is not implemented yet.");
-        }
-
         if (Interlocked.Exchange(ref _runCalled, 1) == 1)
         {
             throw new InvalidOperationException("RunAsync was called before: a worker runs once.");
@@ -818,18 +813,19 @@ public sealed class WorkWorker
         return (false, false);
     }
 
-    // Claims for the free lanes, measures the items it took, starts an attempt of each claim, and keeps the next due
-    // time and the due report that the claim found. Returns whether a look follows: after a claim that took fewer than
-    // it asked for, and after one that filled them once the last look is an idle bound old, so that a worker whose
-    // claims keep finding more still deletes expired items and reports its gauges. A claim that filled them and found
-    // more claimable work hands the signal on. Returns too whether that look follows a claim that took nothing at once
-    // after a look that returned zero.
+    // Claims BatchSize items for each free lane, measures the items it took, starts an attempt on a lane of its own for
+    // each batch of them, at most BatchSize in the order of the claim, one claim each over a handler of one item, and
+    // keeps the next due time and the due report that the claim found. Returns whether a look follows: after a claim
+    // that took fewer than it asked for, and after one that filled the lanes once the last look is an idle bound old, so
+    // that a worker whose claims keep finding more still deletes expired items and reports its gauges. A claim that
+    // filled them and found more claimable work hands the signal on. Returns too whether that look follows a claim that
+    // took nothing at once after a look that returned zero.
     private async Task<(bool Look, bool AfterEmptyClaim)> ClaimAsync(
         WorkLanes lanes,
         bool afterZeroLook,
         CancellationToken stopToken)
     {
-        int count = lanes.Free;
+        int count = lanes.Free * BatchSize;
 
         if (count == 0)
         {
@@ -852,9 +848,9 @@ public sealed class WorkWorker
             }
         }
 
-        foreach (WorkClaim claim in claimed.Claims)
+        foreach (WorkClaim[] batch in claimed.Claims.Chunk(BatchSize))
         {
-            lanes.StartAttempt(claim, sentAt);
+            lanes.StartAttempt(batch, sentAt);
         }
 
         _moreClaimable = claimed.MoreClaimable;
@@ -1010,16 +1006,15 @@ public sealed class WorkWorker
         return true;
     }
 
-    // Takes the attempt that ended out of the lanes and reports how it ended: AttemptEnded after its write, Failed when
-    // the write or the commit of the handler's transaction failed, which leaves the item to its lease, and nothing
-    // when the run was cancelled. After a retry or a
-    // defer the claimable time it knows is at most its delay away, also when the freed lane claims without a look;
-    // after a release it hands the signal on with no token, because the stop has cancelled its own; a completion, a
-    // retry, a defer or a give-up is remembered until the next claim, for the hand-on of the stop. False when the write
-    // or the commit failed.
+    // Takes the attempt that ended out of the lanes and reports how it ended for each of its claims: AttemptEnded after
+    // its write, once per item, Failed once when the write, the outcome command of a batch or the commit of the
+    // handler's transaction failed, which leaves the items to their leases, and nothing when the run was cancelled.
+    // After a retry or a defer the claimable time it knows is at most its delay away, also when the freed lane claims
+    // without a look; a completion, a retry, a defer or a give-up is remembered until the next claim, for the hand-on of
+    // the stop. False when the write or the commit failed.
     private async Task<bool> EndAttemptAsync(WorkLanes lanes)
     {
-        Task<WorkAttemptEndedEventArgs> ended = lanes.TakeEndedAttempt();
+        Task<IReadOnlyList<WorkAttemptEndedEventArgs>> ended = lanes.TakeEndedAttempt();
 
         if (ended.IsFaulted)
         {
@@ -1033,7 +1028,28 @@ public sealed class WorkWorker
             return true;
         }
 
-        WorkAttemptEndedEventArgs attempt = ended.Result;
+        bool released = false;
+
+        foreach (WorkAttemptEndedEventArgs attempt in ended.Result)
+        {
+            EndAttempt(attempt);
+            released |= attempt.Outcome == WorkAttemptOutcomeEnum.Released;
+        }
+
+        // After the raises, a release at the stop hands on, once for the attempt, the items that the stopping worker no
+        // longer claims. A release after a refusal hands nothing on: the freed lane claims or looks instead. The stop has
+        // cancelled the worker's own token, so the hand-on takes none.
+        if (released && _stop!.IsCancellationRequested)
+        {
+            await HandOnAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+
+        return true;
+    }
+
+    // Measures the outcome of one item's attempt, keeps what it tells of the queue, and raises AttemptEnded.
+    private void EndAttempt(WorkAttemptEndedEventArgs attempt)
+    {
         KeyValuePair<string, object?> tag = WorkMetrics.Tag(Queue);
 
         // Before the raise: the measurement, so that a collector has it once the attempt was reported, and before both
@@ -1074,14 +1090,6 @@ public sealed class WorkWorker
         }
 
         Raise(AttemptEnded, attempt);
-
-        // After the raise, a release hands on the item that the stopping worker no longer claims.
-        if (attempt.Outcome == WorkAttemptOutcomeEnum.Released)
-        {
-            await HandOnAsync(CancellationToken.None).ConfigureAwait(false);
-        }
-
-        return true;
     }
 
     // A failed claim or look: reported, and no claim or look is sent before FailureDelay has passed.

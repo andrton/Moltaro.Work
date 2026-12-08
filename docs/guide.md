@@ -164,7 +164,8 @@ it, as sample 03 does.
 
 | Option of `WorkWorkerOptions` | Default | Range | What it sets |
 | --- | --- | --- | --- |
-| `Lanes` | 1 | 1 to 1000 | The attempts and reports of dead items that run at once, and the most items one claim, or reports one take, asks for |
+| `Lanes` | 1 | 1 to 1000 | The calls of the handler that run at once, each on a lane: attempts of an item, or of a batch for a batch handler, and reports of dead items. A claim asks for the free lanes times `BatchSize` items, and a take for as many reports as there are free lanes |
+| `BatchSize` | 1 | 1 to 1000, and `Lanes` × `BatchSize` at most 1000 | The most items one call of a batch handler gets, as [Batch handlers](#batch-handlers) says. A worker on `IWorkHandler` runs one item per call and takes only 1 |
 | `LeaseDuration` | 30 seconds | Above zero, at most the longest timer | The lease that each claim and each heartbeat sets, by the database's clock; also the lease of a report of a dead item, after which another worker may take it |
 | `HeartbeatInterval` | 10 seconds | Above zero, at most half of `LeaseDuration` | How often the worker renews the leases of the items it holds |
 | `AttemptTimeout` | 1 hour | Above zero, at most the longest timer | The longest one attempt runs before the worker cancels its handler's token and renews its lease no more |
@@ -175,14 +176,17 @@ it, as sample 03 does.
 The longest timer is that of `TimeProvider`, `TimeSpan.FromMilliseconds(uint.MaxValue - 1)`,
 about 49.7 days. The constructor of `WorkWorker` validates the options and copies them: a value
 outside its range gives `ArgumentOutOfRangeException`, and a `HeartbeatInterval` above half of
-`LeaseDuration` gives `ArgumentException`. In a generic host such a value fails the start of the
-application.
+`LeaseDuration` gives `ArgumentException`. So do `Lanes` × `BatchSize` above 1000, because one
+heartbeat renews the leases of every item a worker holds, and a `BatchSize` above 1 for a worker
+on `IWorkHandler`. In a generic host such a value fails the start of the application.
 
 ## Handlers
 
 A handler implements `IWorkHandler` for the items of one queue: `HandleAsync` runs each attempt,
 and the optional `HandleDeadAsync` is told of each item that becomes dead, as
-[Reporting a dead item](#reporting-a-dead-item) says.
+[Reporting a dead item](#reporting-a-dead-item) says. A batch handler, `IWorkBatchHandler`, gets
+many items in one call and returns a result for each, as [Batch handlers](#batch-handlers) says;
+the rules below hold for each of its items.
 
 - **It may run more than once for an item,** for example when the lease of its attempt was lost
   after its effect, so it is written to be idempotent. The library never lets two holders
@@ -200,11 +204,12 @@ and the optional `HandleDeadAsync` is told of each item that becomes dead, as
   the backoff and is dead at the attempt limit. The reason kept with a failed attempt is the
   exception's `ToString()`, cut to at most 4000 characters.
 - **Its token is cancelled** when the worker's stop begins, at the attempt timeout, and when the
-  lease of the attempt is lost. After a stop began, an attempt that ends with anything but
-  `Completed` or `Defer` is released: the item is waiting again at once, with the attempts it had
-  before.
-- **It may be called from several threads at once,** one per lane. In a generic host each item
-  gets a service scope and a handler of its own.
+  lease of the attempt is lost; a batch handler's token when the lease of any item of its batch is
+  lost. After a stop began, an attempt that ends with anything but `Completed` or `Defer` is
+  released: the item is waiting again at once, with the attempts it had before.
+- **It may be called from several threads at once,** one call per lane: an item, or a batch for a
+  batch handler. In a generic host each item, or each batch, gets a service scope and a handler of
+  its own.
 
 Sample 05 gives an item up and asks for a retry:
 
@@ -500,6 +505,129 @@ commit happened, so it raises `Failed`, pauses for its `FailureDelay` and wakes 
 [Storage](storage.md#a-fenced-write-in-a-given-transaction) says how each provider writes the
 outcome in the handler's transaction.
 
+### Batch handlers
+
+A batch handler implements `IWorkBatchHandler`: its `HandleAsync` gets up to `BatchSize` items in
+one call and returns one result per item, in the items' order. `AddWorkBatchWorker` registers its
+worker, as sample 16 does:
+
+```csharp
+builder.Services.AddWorkBatchWorker<OrderLinesHandler>(Queues.OrderLineChanges, options => options.BatchSize = 50);
+```
+
+Without a generic host, the application creates a `WorkWorker` over the batch handler. A worker
+claims up to its free lanes times `BatchSize` items in one claim, splits them in the claim's order
+into batches of at most `BatchSize`, the last one the shorter, and runs each batch as one call on
+one lane. It writes the outcomes of a batch in one command, each with its claim's fence. A batch
+of any size costs one claim and one outcome command, and one heartbeat per heartbeat interval
+renews the leases of every item the worker holds; a worker of `BatchSize` 1 sends what a worker on
+`IWorkHandler` sends. The outcome command runs on PostgreSQL; the stores of SQL Server and MySQL
+do not write it yet, and their `WriteOutcomesAsync` throws `NotSupportedException`.
+[How a worker runs a batch](explanations/batches.md) follows a batch step by step.
+
+**When to use one.** For many small items, where one claim, one call and one outcome command per
+item cost more than the work, and for items that are cheaper to handle together, such as the
+changes of one order, which sample 16 applies together and totals once. Not for long items: a
+batch gains them nothing, and its items wait for the whole call and may fail together. Not for a
+queue whose `HandleInTransaction` is on, whose items are handled one per transaction, as below.
+A handler that needs no item's data, only that a group needs work, such as a total that it
+recomputes from the application's own rows, needs no batch either: a coalescing item keyed by the
+group runs once for many enqueues of its key. Sample 16 needs each change, which a coalescing item
+would lose, because it carries no payload, so it enqueues a log item per change.
+
+**How a handler groups its items.** The worker hands the items over in the order of the claim and
+groups nothing: the handler groups them by its own data, as sample 16 groups the changes by their
+order. The items of one group may come in several batches: a group larger than `BatchSize`,
+items that fall due apart, or a claim split over lanes. So a handler is correct when a group comes
+in parts, as sample 16 is, because it totals an order from the application's rows. On a scoped
+queue a claim takes at most one item per scope, so a batch holds at most one item of each scope,
+and the items of one scope come in separate calls, one after the other.
+
+**How batches fill.** The worker never waits to fill a batch: a call gets what was claimable
+together. A batch fills when that many items are due at once: in a backlog, after one transaction
+enqueued them, as in sample 16, or when their enqueues delayed them to one instant. Items enqueued
+in separate transactions, each woken at once, usually go to separate calls. A caller that wants
+them together delays each enqueue to a shared instant, such as the next whole ten seconds; a fixed
+delay only moves each item by the same time and keeps them apart:
+
+```csharp
+// Due at the next whole ten seconds, so that the changes of those ten seconds share a batch.
+long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+TimeSpan delay = TimeSpan.FromMilliseconds(10_000 - (now % 10_000));
+
+await work.EnqueueAsync(Queues.OrderLineChanges, payload: change.ToPayload(), delay: delay, cancellationToken: cancellationToken);
+```
+
+The delay counts from the database's now, so the instant moves by the difference between the
+process's clock and the database's, the same for each of its enqueues. The items still fall due
+a few milliseconds apart, so a claim that comes between them splits them into two calls.
+
+**A throw fails the whole batch.** The library cannot tell which item a throw belongs to. So an
+exception, a `null` list, a list of another length than the batch and a `null` element fail every
+item of the batch, each as a single attempt's failure: retried after the backoff of its own
+attempt, or dead at the attempt limit, with the exception's `ToString()` as its reason. For a list
+that does not fit, the exception is an `InvalidOperationException` that says what was wrong.
+Items that fail together share a backoff where their attempts match, come back together, and may
+die together. So do the items of a worker that dies holding a batch: each is claimed again after
+its lease, and each item's attempt counts. A handler isolates a bad item by returning a result for
+each item instead of throwing, such as a retry for the bad one and a completion for the others.
+Sample 16 retries the changes of an order whose rows another transaction locks, and completes the
+others:
+
+```csharp
+foreach (IGrouping<long, int> order in byOrder)
+{
+    // An order that fails retries its own lines alone; a throw would fail the whole batch.
+    bool applied = await orders.TryApplyAsync(order.Key, order.Select(i => changes[i]), cancellationToken);
+
+    foreach (int i in order)
+    {
+        results[i] = applied ? WorkHandlerResult.Completed : WorkHandlerResult.Retry("Its order is locked.");
+    }
+}
+```
+
+An item claimed beyond the attempt limit, after an attempt whose lease ended without an outcome,
+is given up in the outcome command without the handler; a batch with no other item calls no
+handler.
+
+**No batch in the handler's transaction.** The constructor of a batch worker refuses a queue whose
+`HandleInTransaction` is on, with `ArgumentException`: the outcome of each item of such a queue
+commits with the writes of its own transaction, one item per transaction, so an `IWorkHandler`
+handles it.
+
+**When the call is cancelled.** Each item keeps its own lease. The token of the call is cancelled
+at the stop, at the attempt timeout, which bounds the whole call, and when the lease of any item of
+the batch ends: when a heartbeat is refused its claim because another claim took the item, or when
+the lease was not renewed in time. What the worker then writes:
+
+- **After the stop began, or after a heartbeat refused a claim of the batch before the timeout,**
+  the worker releases: a `Completed` completes, a `Defer` defers, and any other result, a throw
+  included, releases its item, waiting again at once with the attempts it had before the claim.
+  The refused claim's own write is refused by the fence. After a refusal, an item whose own lease
+  had ended is not released: its result counts. The stop hands the queue's signal on once per
+  batch it released; a release after a refusal hands nothing on.
+- **Otherwise, after a lease of the batch ended or after the timeout,** every result counts as
+  usual. A handler that stops at its token by throwing fails every item, counted: a claim whose
+  own lease ended cancels the call, so its batch-mates spend an attempt if the handler throws.
+- **The fence, not the token, decides who writes:** a result returned after the token was cancelled
+  is still written for each item whose claim holds, and refused for one that another claim took.
+
+`AttemptEnded`, the log lines, the counters and the gauges stay per item: a batch raises
+`AttemptEnded` for each of its items after its one outcome command, in the batch's order. An
+outcome command that fails, such as a deadlock victim, writes nothing: the worker raises `Failed`
+once, and every item of the batch waits for its lease and is claimed again, its attempt counted.
+`HandleDeadAsync` is called for each dead item on its own, one report per lane.
+
+**Lock order.** The outcome command locks the items of its batch in key order, the binary order of
+the keys, whatever the order of the batch, as [Storage](storage.md#the-provider-contract) says, so
+two batches over the same items, and a batch and a caller's transaction that enqueues the batch's
+keys in key order, never wait for each other in a cycle. A caller's transaction that enqueues
+several keys of a held batch out of key order can deadlock with the batch's outcome command; when
+the database ends the outcome command, the worker leaves the batch to its leases, as above. A
+caller that enqueues several keys in one transaction enqueues them in key order: for keys of ASCII
+characters, the order in which `StringComparer.Ordinal` sorts them.
+
 ## Deployment
 
 The workers are woken through [Moltaro.Signals](https://github.com/andrton/Moltaro.Signals).
@@ -685,7 +813,9 @@ reports and a `Failed` that is also raised for a report, are listed in the
 A worker that `AddWorkWorker` registers writes these lines through the container's
 `ILoggerFactory`, in the category `Moltaro.Work.WorkWorker`. Their named values are structured
 properties; the message text is not part of the contract. A completed attempt, a released one,
-a deferred one and a retry that the handler asked for write nothing.
+a deferred one and a retry that the handler asked for write nothing. A worker over a batch handler,
+which `AddWorkBatchWorker` registers, writes them for each item of a batch, and one
+`FailedWorker` for an outcome command that failed.
 
 | Event | Level | When | Values |
 | --- | --- | --- | --- |
@@ -766,7 +896,7 @@ What to know when reading them:
   [Limitations](#limitations) says.
 - Each process reports what its workers last found: the workers of one queue in one process
   write one series.
-- Under a steady backlog, while every claim fills the worker's free lanes, the gauges are
+- Under a steady backlog, while every claim takes all the items it asks for, the gauges are
   refreshed about once per idle bound.
 
 ## Limitations
@@ -820,7 +950,7 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   [Reporting a dead item](#reporting-a-dead-item).
 - **A hanging report slows its queue:** a report whose call runs to the end of its lease holds a
   lane for a lease at each turn, so while as many such reports as the worker has lanes keep failing,
-  the worker runs about one item per lease per lane.
+  the worker runs about one item, or one batch, per lease per lane.
   [Reporting a dead item](#reporting-a-dead-item).
 - **Items reported to nothing:** an item that a worker of 0.1 gives up on schema version 2, during
   a rollout, gets no report at all; one whose report a worker takes whose handler lacks
@@ -838,16 +968,34 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   and its dead items up to 10,001, so its cost grows with them. A backlog of waiting items fills a
   worker's lanes, so a worker whose claims fill them asks about once per idle bound. Dead items fill
   no lane, so a worker that keeps up with its queue counts them at every look: after each attempt or
-  report that frees a lane when its last claim found nothing more, after each claim or take of
-  reports that took fewer items than its free lanes, and after every batch of a delete pass, besides
-  the look at each idle bound. At a queue that keeps 20,000 dead items and nothing waiting a look
-  took 4.2 ms on PostgreSQL, 6.7 ms on SQL Server and 4.5 ms on MySQL, against 1.6, 3.5 and 3.1 ms
-  at an empty queue, on the machine of [Performance](../README.md#performance).
+  report that frees a lane when its last claim found nothing more, after each claim that took fewer
+  items than it asked for or take that took fewer reports than its free lanes, and after every batch
+  of a delete pass, besides the look at each idle bound. At a queue that keeps 20,000 dead items and
+  nothing waiting a look took 4.2 ms on PostgreSQL, 6.7 ms on SQL Server and 4.5 ms on MySQL,
+  against 1.6, 3.5 and 3.1 ms at an empty queue, on the machine of
+  [Performance](../README.md#performance).
   [The provider contract](storage.md#the-provider-contract).
 - **A scoped claim reads past a crowded scope:** where many items of one scope fall due before
   those of other scopes, a claim reads each of them, and its next due time reads each later item
   of a held scope that falls due before the first item of a free scope.
   [The provider contract](storage.md#the-provider-contract).
+- **A throw fails a whole batch:** the library cannot tell which item of a batch a throw belongs
+  to, so an exception of a batch handler, or a list of results that does not fit, fails every item
+  of the batch, and a worker that dies holding a batch counts the attempt of each item. Items that
+  fail together share a backoff and may die together; a handler isolates a bad item with a result
+  per item. [Batch handlers](#batch-handlers).
+- **A batch is never filled by waiting:** a call gets the items that were claimable together, and
+  items enqueued apart go to separate calls unless their enqueues delay them to one instant.
+  [Batch handlers](#batch-handlers).
+- **No batch handler under `HandleInTransaction`,** and the outcomes of a batch are written on
+  PostgreSQL only: the stores of SQL Server and MySQL do not write them yet.
+  [Batch handlers](#batch-handlers).
+- **A lost lease cancels a whole batch:** the lease of one item that ends cancels the call of its
+  batch, and if the handler then throws, every item of the batch spends an attempt.
+  [Batch handlers](#batch-handlers).
+- **Lock order with a batch:** a caller's transaction that enqueues several keys of a held batch out
+  of key order can deadlock with the batch's outcome command, which then fails and leaves the batch
+  to its leases. [Batch handlers](#batch-handlers).
 - **Strict reads of the tables take locks:** on SQL Server a read at REPEATABLE READ or
   SERIALIZABLE, and on MySQL a read at SERIALIZABLE, in a transaction of the application, makes
   claims and writes wait. [Reading the tables](storage.md#reading-the-tables).

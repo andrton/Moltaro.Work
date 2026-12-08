@@ -2,7 +2,6 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Moltaro.Signals.Hosting;
 using Moltaro.Work.Hosting.Tests.Doubles;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Hosting.Tests.Registration;
@@ -14,7 +13,7 @@ public sealed class AddWorkBatchWorkerTests
     private static readonly WorkQueue Balances = new("balances", WorkShapeEnum.Coalescing);
 
     // One lane of two: items 7 and 8 come in one call, 9 and 10 in the next, each call in a scope of its own.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_batch_handler_runs_in_a_scope_of_its_own_for_every_batch()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -48,7 +47,7 @@ public sealed class AddWorkBatchWorkerTests
 
     // The handler gives the item up, and the report of the dead item reaches the same handler type, resolved in a scope
     // of its own.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_batch_handler_gets_the_report_of_a_dead_item_in_a_scope_of_its_own()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -81,7 +80,7 @@ public sealed class AddWorkBatchWorkerTests
         Assert.Throws<ArgumentException>("queue", () => services.AddWorkBatchWorker<CompletingBatchHandler>(sameName));
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public void A_worker_or_a_batch_worker_of_a_queue_that_has_a_batch_worker_is_refused()
     {
         var services = new ServiceCollection();
@@ -93,7 +92,7 @@ public sealed class AddWorkBatchWorkerTests
     }
 
     // The constructor of the worker refuses the queue when the host starts the worker's service.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_batch_worker_of_a_queue_whose_HandleInTransaction_is_on_fails_the_start()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

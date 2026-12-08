@@ -245,7 +245,22 @@ public static class WorkServiceCollectionExtensions
 
         CheckNoWorker(services, queue);
 
-        throw new NotSupportedException("A worker over a batch handler is not registered yet.");
+        services.TryAddScoped<THandler>();
+
+        services.AddKeyedSingleton(queue.Name, (provider, _) =>
+        {
+            var options = new WorkWorkerOptions();
+            configure?.Invoke(options);
+
+            var handler = new ScopedWorkBatchHandler<THandler>(provider.GetRequiredService<IServiceScopeFactory>());
+            var worker = new WorkWorker(provider.GetRequiredService<WorkClient>(), queue, handler, options);
+
+            return new WorkWorkerService(worker, provider.GetRequiredService<ILoggerFactory>());
+        });
+
+        services.AddSingleton<IHostedService>(provider => provider.GetRequiredKeyedService<WorkWorkerService>(queue.Name));
+
+        return services;
     }
 
     // The service of each worker, of either kind, is registered under the name of its queue, by which a second worker

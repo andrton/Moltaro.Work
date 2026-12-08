@@ -4,14 +4,15 @@ using Moltaro.Work.Policy;
 
 namespace Moltaro.Work;
 
-// One claim on a lane: the handler with a token of its own, which the stop, the attempt's timeout and the end of the
-// lease cancel, then the outcome written with the claim's fence, as AttemptPolicy decides it; in a queue whose
-// HandleInTransaction is on, the handler in a transaction of the attempt, in which the outcome of its result is written
-// and committed.
+// The claims that one lane runs at once, each with its lease: over a handler of one item, the attempt of one claim, in
+// a queue whose HandleInTransaction is on with a transaction of the attempt, in which the outcome of its result is
+// written and committed; over a batch handler, the claims of one batch, run as one call, whose outcomes are written in
+// one command. The handler's token is cancelled by the stop, the attempt's timeout and the end of any lease of the
+// attempt; then each claim's outcome is written with its fence, as AttemptPolicy decides it.
 //
-// Its members but RunAsync run on the worker's loop; RunAsync runs on the thread pool. The timeout and the lease are
-// token sources on the client's clock, so that neither waits for the loop: the handler's token is cancelled at the
-// lease's end, whatever the loop is doing. The loop owns the sources: WorkLanes disposes the attempt when it takes it
+// Its members but RunAsync run on the worker's loop; RunAsync runs on the thread pool. The timeout and the leases are
+// token sources on the client's clock, so that neither waits for the loop: the handler's token is cancelled at the end
+// of a lease, whatever the loop is doing. The loop owns the sources: WorkLanes disposes the attempt when it takes it
 // out, so that no renewal meets a disposed source, and RunAsync disposes none of them.
 internal sealed class WorkAttempt : IDisposable
 {
@@ -23,65 +24,86 @@ internal sealed class WorkAttempt : IDisposable
     // starts at once.
     private readonly CancellationTokenSource _timeout;
 
-    // Cancelled at the end of the lease, as LeasePolicy gives it, which a renewal moves, or at once when the lease is
-    // lost.
-    private readonly CancellationTokenSource _lease;
-
-    // The token of the handler, which links the stop, the timeout and the lease.
+    // The token of the handler, which links the stop, the timeout and every lease of the attempt.
     private readonly CancellationTokenSource _handlerToken;
 
-    public WorkAttempt(WorkWorker worker, WorkClaim claim, DateTimeOffset claimSentAt, CancellationToken stoppingToken)
-    {
-        TimeProvider clock = worker.Client.TimeProvider;
+    // Whether a heartbeat refused a claim of the attempt before its timeout. The loop sets it before it ends that claim's
+    // lease, so that RunAsync, which reads it once the handler returned, sees it whenever the end of that lease cancelled
+    // the handler.
+    private volatile bool _refusedBeforeTimeout;
 
+    public WorkAttempt(WorkWorker worker, IReadOnlyList<WorkClaim> claims, DateTimeOffset claimSentAt, CancellationToken stoppingToken)
+    {
         _worker = worker;
         _stoppingToken = stoppingToken;
-        _timeout = new CancellationTokenSource(worker.AttemptTimeout, clock);
-        _lease = new CancellationTokenSource(LeaseDelay(claimSentAt), clock);
-        _handlerToken = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, _timeout.Token, _lease.Token);
-        RenewalSentAt = claimSentAt;
-        Claim = claim;
+        _timeout = new CancellationTokenSource(worker.AttemptTimeout, worker.Client.TimeProvider);
+        Leases = [.. claims.Select(claim => new WorkLease(worker, claim, claimSentAt))];
+        _handlerToken = CancellationTokenSource.CreateLinkedTokenSource(
+            [stoppingToken, _timeout.Token, .. Leases.Select(lease => lease.Token)]);
     }
 
-    // The claim of the attempt.
-    public WorkClaim Claim { get; }
+    // The lease of each claim, in the order of the claims.
+    public IReadOnlyList<WorkLease> Leases { get; }
 
-    // When the last renewal of the lease was sent, by the client's clock.
-    public DateTimeOffset RenewalSentAt { get; private set; }
+    // Whether the timeout came, after which no lease of the attempt is renewed.
+    public bool TimedOut => _timeout.IsCancellationRequested;
 
-    // Until the timeout came or the lease ended or was lost.
-    public bool Renewing => !_timeout.IsCancellationRequested && !_lease.IsCancellationRequested;
+    // The lease of the attempt of one item.
+    private WorkLease Lease => Leases[0];
 
-    // A heartbeat sent at sentAt renewed the lease, whose end moves with it. A lease that has ended stays ended.
-    public void Renewed(DateTimeOffset sentAt)
+    // A heartbeat refused the lease's claim: the lease ends at once, which cancels the handler's token. A refusal before
+    // the timeout makes the worker release the attempt's other claims, as AttemptPolicy.IsReleasing says.
+    public void Refuse(WorkLease lease)
     {
-        RenewalSentAt = sentAt;
-        _lease.CancelAfter(LeaseDelay(sentAt));
+        if (!TimedOut)
+        {
+            _refusedBeforeTimeout = true;
+        }
+
+        lease.Lose();
     }
 
-    // Ends the lease at once: the handler's token is cancelled, and the lease is renewed no more. The handler's
-    // callbacks run on the thread pool, not on the loop.
-    public void LoseLease()
+    // The arguments of AttemptEnded for each claim, in the order of the claims, once the outcomes were written or
+    // refused, and the attempt's transaction committed or rolled back; faulted with the store's exception when a write
+    // in a transaction of the store's own, the outcome command of a batch or the commit of the attempt's transaction
+    // failed. Every attempt of one item writes once in a transaction of the store's own, unless the outcome of its result
+    // was written in its transaction; a batch writes once, in its outcome command. A write does not take the stop's
+    // token, nor does a commit: after the stop each outcome is written once.
+    public async Task<IReadOnlyList<WorkAttemptEndedEventArgs>> RunAsync()
     {
-        _ = _lease.CancelAsync();
+        if (_worker.BatchHandler is not null)
+        {
+            return await RunBatchAsync().ConfigureAwait(false);
+        }
+
+        return [await RunOneAsync().ConfigureAwait(false)];
     }
 
-    // The arguments of AttemptEnded once the write was done or refused, and its transaction committed or rolled back,
-    // faulted with the store's exception when a write in a transaction of the store's own or the commit of the
-    // attempt's transaction failed; every attempt writes once in a transaction of the store's own, unless the outcome of
-    // its result was written in its transaction. A write does not take the stop's token, nor does a commit: after the
-    // stop each outcome is written once.
-    public async Task<WorkAttemptEndedEventArgs> RunAsync()
+    // Its token sources, and with them the timers of the timeout and the leases.
+    public void Dispose()
     {
-        WorkItem item = Claim.Item;
+        _handlerToken.Dispose();
+
+        foreach (WorkLease lease in Leases)
+        {
+            lease.Dispose();
+        }
+
+        _timeout.Dispose();
+    }
+
+    // The attempt of one item, over the handler of one item.
+    private async Task<WorkAttemptEndedEventArgs> RunOneAsync()
+    {
+        WorkItem item = Lease.Claim.Item;
         WorkQueue queue = _worker.Queue;
 
         if (AttemptPolicy.IsBeyondLimit(item.Attempt, queue.AttemptLimit))
         {
-            string beyond = $"Attempt {item.Attempt} is beyond the attempt limit of {queue.AttemptLimit}: "
-                + "the lease of the attempt before it ended without an outcome.";
+            var beyond = new WorkOutcome(Lease.Claim, WorkOutcomeKindEnum.GiveUp, Reason: BeyondLimitReason(item));
+            bool givenUp = await WriteOneAsync(transaction: null, beyond).ConfigureAwait(false);
 
-            return await GiveUpAsync(transaction: null, beyond, failure: null).ConfigureAwait(false);
+            return Ended(AttemptWriteEnum.GiveUp, beyond, failure: null, givenUp);
         }
 
         WorkTransaction? transaction = null;
@@ -137,12 +159,69 @@ internal sealed class WorkAttempt : IDisposable
         return await WriteAsync(transaction: null, result, failure).ConfigureAwait(false);
     }
 
-    // Its token sources, and with them the timers of the timeout and the lease.
-    public void Dispose()
+    // The attempts of a batch: the claims beyond the attempt limit are given up without the handler, which is called
+    // once for the other claims, unless there is none; then the outcome of every claim, those beyond the limit included,
+    // is written in one command, in the order of the claims. A failure of the call fails each item it got: what the
+    // handler threw, or a list of results that does not fit its items. The stop and a refusal before the timeout, read
+    // once the call returned, decide for every claim alike, and each claim's own lease decides for that claim.
+    private async Task<IReadOnlyList<WorkAttemptEndedEventArgs>> RunBatchAsync()
     {
-        _handlerToken.Dispose();
-        _lease.Dispose();
-        _timeout.Dispose();
+        WorkQueue queue = _worker.Queue;
+        WorkItem[] items =
+        [
+            .. Leases
+                .Select(lease => lease.Claim.Item)
+                .Where(item => !AttemptPolicy.IsBeyondLimit(item.Attempt, queue.AttemptLimit)),
+        ];
+        WorkHandlerResult[]? results = null;
+        Exception? failure = null;
+
+        if (items.Length > 0)
+        {
+            (results, failure) = await HandleBatchAsync(items).ConfigureAwait(false);
+        }
+
+        bool stopping = _stoppingToken.IsCancellationRequested;
+        bool refusedBeforeTimeout = _refusedBeforeTimeout;
+        var writes = new AttemptWriteEnum[Leases.Count];
+        var outcomes = new WorkOutcome[Leases.Count];
+        var failures = new Exception?[Leases.Count];
+        int handled = 0;
+
+        for (int index = 0; index < Leases.Count; index++)
+        {
+            WorkLease lease = Leases[index];
+            WorkItem item = lease.Claim.Item;
+
+            if (AttemptPolicy.IsBeyondLimit(item.Attempt, queue.AttemptLimit))
+            {
+                writes[index] = AttemptWriteEnum.GiveUp;
+                outcomes[index] = new WorkOutcome(lease.Claim, WorkOutcomeKindEnum.GiveUp, Reason: BeyondLimitReason(item));
+
+                continue;
+            }
+
+            WorkHandlerResult? result = results?[handled];
+            handled++;
+
+            bool releasing = AttemptPolicy.IsReleasing(stopping, refusedBeforeTimeout, lease.Ended);
+            writes[index] = AttemptPolicy.GetWrite(EndOf(result), item.Attempt, queue.AttemptLimit, releasing);
+            outcomes[index] = OutcomeOf(writes[index], lease.Claim, result, failure);
+            failures[index] = failure;
+        }
+
+        IReadOnlyList<bool> written = await _worker.Client.Store
+            .WriteOutcomesAsync(outcomes, CancellationToken.None)
+            .ConfigureAwait(false);
+
+        var ended = new WorkAttemptEndedEventArgs[Leases.Count];
+
+        for (int index = 0; index < Leases.Count; index++)
+        {
+            ended[index] = Ended(writes[index], outcomes[index], failures[index], written[index]);
+        }
+
+        return ended;
     }
 
     // The handler's result, or its failure: what it threw, or a null result.
@@ -160,6 +239,51 @@ internal sealed class WorkAttempt : IDisposable
             }
 
             failure = new InvalidOperationException("The handler returned no result.");
+        }
+        catch (Exception exception)
+        {
+            failure = exception;
+        }
+
+        return (null, AttemptFailure(failure));
+    }
+
+    // The batch handler's results, one per item in the order of the items, or the failure of the call: what it threw, or
+    // a list of results that is null, of another length or with a null result. The results are copied, so that a list
+    // that the handler changes later changes no outcome.
+    private async Task<(WorkHandlerResult[]? Results, Exception? Failure)> HandleBatchAsync(WorkItem[] items)
+    {
+        Exception failure;
+
+        try
+        {
+            IReadOnlyList<WorkHandlerResult>? returned = await _worker.BatchHandler!
+                .HandleAsync(items, _handlerToken.Token)
+                .ConfigureAwait(false);
+
+            if (returned is null)
+            {
+                failure = new InvalidOperationException("The batch handler returned no list of results.");
+            }
+            else
+            {
+                WorkHandlerResult[] results = [.. returned];
+                int missing = Array.FindIndex(results, result => result is null);
+
+                if (results.Length != items.Length)
+                {
+                    failure = new InvalidOperationException(
+                        $"The batch handler returned {results.Length} results for {items.Length} items: one result per item is needed.");
+                }
+                else if (missing >= 0)
+                {
+                    failure = new InvalidOperationException($"The batch handler returned no result for the item at index {missing}.");
+                }
+                else
+                {
+                    return (results, null);
+                }
+            }
         }
         catch (Exception exception)
         {
@@ -252,13 +376,61 @@ internal sealed class WorkAttempt : IDisposable
         }
     }
 
-    // The write of the handler's result or failure, as AttemptPolicy.GetWrite decides it, in transaction, or in one of
-    // the store's own where it is null.
+    // The write of the handler's result or failure for the attempt of one item, as AttemptPolicy.GetWrite decides it, in
+    // transaction, or in one of the store's own where it is null.
     private async Task<WorkAttemptEndedEventArgs> WriteAsync(DbTransaction? transaction, WorkHandlerResult? result, Exception? failure)
     {
         WorkQueue queue = _worker.Queue;
+        bool releasing = AttemptPolicy.IsReleasing(_stoppingToken.IsCancellationRequested, _refusedBeforeTimeout, Lease.Ended);
+        AttemptWriteEnum write = AttemptPolicy.GetWrite(EndOf(result), Lease.Claim.Item.Attempt, queue.AttemptLimit, releasing);
+        WorkOutcome outcome = OutcomeOf(write, Lease.Claim, result, failure);
 
-        AttemptEndEnum end = result?.Kind switch
+        bool written = await WriteOneAsync(transaction, outcome).ConfigureAwait(false);
+
+        return Ended(write, outcome, failure, written);
+    }
+
+    // The single fenced write of the outcome, the write that IWorkStore.WriteOutcomesAsync makes of it in a batch.
+    private Task<bool> WriteOneAsync(DbTransaction? transaction, WorkOutcome outcome)
+    {
+        IWorkStore store = _worker.Client.Store;
+
+        return outcome.Kind switch
+        {
+            WorkOutcomeKindEnum.Complete => store.CompleteAsync(transaction, outcome.Claim, CancellationToken.None),
+            WorkOutcomeKindEnum.Retry => store.RetryAsync(transaction, outcome.Claim, outcome.Delay, outcome.Reason!, CancellationToken.None),
+            WorkOutcomeKindEnum.GiveUp => store.GiveUpAsync(transaction, outcome.Claim, outcome.Reason!, CancellationToken.None),
+            WorkOutcomeKindEnum.Release => store.ReleaseAsync(transaction, outcome.Claim, outcome.Delay, CancellationToken.None),
+            _ => throw new UnreachableException(),
+        };
+    }
+
+    // The outcome of the write for the claim: a retry's delay is the backoff of its attempt, counted from the database's
+    // now, and its reason or a give-up's is ReasonOf's; a release has no delay, and a defer is a release with the
+    // handler's delay, which writes no reason.
+    private WorkOutcome OutcomeOf(AttemptWriteEnum write, WorkClaim claim, WorkHandlerResult? result, Exception? failure)
+    {
+        WorkQueue queue = _worker.Queue;
+
+        return write switch
+        {
+            AttemptWriteEnum.Complete => new WorkOutcome(claim, WorkOutcomeKindEnum.Complete),
+            AttemptWriteEnum.Retry => new WorkOutcome(
+                claim,
+                WorkOutcomeKindEnum.Retry,
+                AttemptPolicy.GetRetryDelay(claim.Item.Attempt, queue.RetryDelay, queue.MaxRetryDelay),
+                ReasonOf(result, failure)),
+            AttemptWriteEnum.GiveUp => new WorkOutcome(claim, WorkOutcomeKindEnum.GiveUp, Reason: ReasonOf(result, failure)),
+            AttemptWriteEnum.Release => new WorkOutcome(claim, WorkOutcomeKindEnum.Release),
+            AttemptWriteEnum.Defer => new WorkOutcome(claim, WorkOutcomeKindEnum.Release, result!.Delay!.Value),
+            _ => throw new UnreachableException(),
+        };
+    }
+
+    // How the handler ended for one item: a failure, a null result, counts as a retry.
+    private static AttemptEndEnum EndOf(WorkHandlerResult? result)
+    {
+        return result?.Kind switch
         {
             WorkHandlerResultEnum.Completed => AttemptEndEnum.Completed,
             WorkHandlerResultEnum.GiveUp => AttemptEndEnum.GiveUp,
@@ -266,78 +438,37 @@ internal sealed class WorkAttempt : IDisposable
             WorkHandlerResultEnum.Defer => AttemptEndEnum.Defer,
             _ => throw new UnreachableException(),
         };
+    }
 
-        AttemptWriteEnum write = AttemptPolicy.GetWrite(end, Claim.Item.Attempt, queue.AttemptLimit, releasing: _stoppingToken.IsCancellationRequested);
+    // The arguments of AttemptEnded for a claim whose outcome was written or refused by the fence, with the provider's
+    // item: a retry and a give-up carry their reason, a retry and a defer the delay that the write counted, and a retry,
+    // a give-up and a release the failure, if there was one; a refusal carries the failure alone. A completion and a
+    // defer follow a result, so there is no failure with them.
+    private static WorkAttemptEndedEventArgs Ended(AttemptWriteEnum write, WorkOutcome outcome, Exception? failure, bool written)
+    {
+        WorkItem item = outcome.Claim.Item;
+
+        if (!written)
+        {
+            return new WorkAttemptEndedEventArgs(item, WorkAttemptOutcomeEnum.Refused, reason: null, failure, delay: null);
+        }
 
         return write switch
         {
-            AttemptWriteEnum.Complete => await CompleteAsync(transaction).ConfigureAwait(false),
-            AttemptWriteEnum.Retry => await RetryAsync(transaction, ReasonOf(result, failure), failure).ConfigureAwait(false),
-            AttemptWriteEnum.GiveUp => await GiveUpAsync(transaction, ReasonOf(result, failure), failure).ConfigureAwait(false),
-            AttemptWriteEnum.Release => await ReleaseAsync(transaction, failure).ConfigureAwait(false),
-            AttemptWriteEnum.Defer => await DeferAsync(transaction, result!.Delay!.Value).ConfigureAwait(false),
+            AttemptWriteEnum.Complete => new WorkAttemptEndedEventArgs(item, WorkAttemptOutcomeEnum.Completed, null, null, null),
+            AttemptWriteEnum.Retry => new WorkAttemptEndedEventArgs(item, WorkAttemptOutcomeEnum.Retried, outcome.Reason, failure, outcome.Delay),
+            AttemptWriteEnum.GiveUp => new WorkAttemptEndedEventArgs(item, WorkAttemptOutcomeEnum.Dead, outcome.Reason, failure, null),
+            AttemptWriteEnum.Release => new WorkAttemptEndedEventArgs(item, WorkAttemptOutcomeEnum.Released, null, failure, null),
+            AttemptWriteEnum.Defer => new WorkAttemptEndedEventArgs(item, WorkAttemptOutcomeEnum.Deferred, null, null, outcome.Delay),
             _ => throw new UnreachableException(),
         };
     }
 
-    private async Task<WorkAttemptEndedEventArgs> CompleteAsync(DbTransaction? transaction)
+    // The reason of the give-up of a claim beyond the attempt limit, whose lease ended before without an outcome.
+    private string BeyondLimitReason(WorkItem item)
     {
-        bool completed = await _worker.Client.Store.CompleteAsync(transaction, Claim, CancellationToken.None).ConfigureAwait(false);
-
-        return Ended(completed ? WorkAttemptOutcomeEnum.Completed : WorkAttemptOutcomeEnum.Refused, reason: null, exception: null);
-    }
-
-    // The retry's delay is the backoff of its attempt, counted from the database's now.
-    private async Task<WorkAttemptEndedEventArgs> RetryAsync(DbTransaction? transaction, string reason, Exception? failure)
-    {
-        WorkQueue queue = _worker.Queue;
-        TimeSpan delay = AttemptPolicy.GetRetryDelay(Claim.Item.Attempt, queue.RetryDelay, queue.MaxRetryDelay);
-        bool retried = await _worker.Client.Store
-            .RetryAsync(transaction, Claim, delay, reason, CancellationToken.None)
-            .ConfigureAwait(false);
-
-        return retried
-            ? Ended(WorkAttemptOutcomeEnum.Retried, reason, failure, delay)
-            : Ended(WorkAttemptOutcomeEnum.Refused, reason: null, failure);
-    }
-
-    private async Task<WorkAttemptEndedEventArgs> GiveUpAsync(DbTransaction? transaction, string reason, Exception? failure)
-    {
-        bool givenUp = await _worker.Client.Store.GiveUpAsync(transaction, Claim, reason, CancellationToken.None).ConfigureAwait(false);
-
-        return givenUp
-            ? Ended(WorkAttemptOutcomeEnum.Dead, reason, failure)
-            : Ended(WorkAttemptOutcomeEnum.Refused, reason: null, failure);
-    }
-
-    private async Task<WorkAttemptEndedEventArgs> ReleaseAsync(DbTransaction? transaction, Exception? failure)
-    {
-        bool released = await _worker.Client.Store
-            .ReleaseAsync(transaction, Claim, TimeSpan.Zero, CancellationToken.None)
-            .ConfigureAwait(false);
-
-        return Ended(released ? WorkAttemptOutcomeEnum.Released : WorkAttemptOutcomeEnum.Refused, reason: null, failure);
-    }
-
-    // A defer is a release with the handler's delay, counted from the database's now; it writes no reason.
-    private async Task<WorkAttemptEndedEventArgs> DeferAsync(DbTransaction? transaction, TimeSpan delay)
-    {
-        bool deferred = await _worker.Client.Store.ReleaseAsync(transaction, Claim, delay, CancellationToken.None).ConfigureAwait(false);
-
-        return deferred
-            ? Ended(WorkAttemptOutcomeEnum.Deferred, reason: null, exception: null, delay)
-            : Ended(WorkAttemptOutcomeEnum.Refused, reason: null, exception: null);
-    }
-
-    // The arguments of AttemptEnded, with the provider's item and the delay that the write of the outcome counted, if
-    // any.
-    private WorkAttemptEndedEventArgs Ended(
-        WorkAttemptOutcomeEnum outcome,
-        string? reason,
-        Exception? exception,
-        TimeSpan? delay = null)
-    {
-        return new WorkAttemptEndedEventArgs(Claim.Item, outcome, reason, exception, delay);
+        return $"Attempt {item.Attempt} is beyond the attempt limit of {_worker.Queue.AttemptLimit}: "
+            + "the lease of the attempt before it ended without an outcome.";
     }
 
     // The reason of a retry or a give-up: the handler's own, the text of the failure, or the sentence of a retry without
@@ -347,14 +478,5 @@ internal sealed class WorkAttempt : IDisposable
         string reason = result?.Reason ?? failure?.ToString() ?? "The handler asked for a retry.";
 
         return WorkChecks.CutReason(reason);
-    }
-
-    // The delay of the lease's token source, from now to the end of a lease renewed at renewalSentAt. A lease is at most
-    // the longest timer of TimeProvider, so the source never fires early.
-    private TimeSpan LeaseDelay(DateTimeOffset renewalSentAt)
-    {
-        DateTimeOffset leaseEnd = LeasePolicy.GetLeaseEnd(renewalSentAt, _worker.LeaseDuration);
-
-        return TimerDelay.Until(leaseEnd, _worker.Client.TimeProvider.GetUtcNow());
     }
 }

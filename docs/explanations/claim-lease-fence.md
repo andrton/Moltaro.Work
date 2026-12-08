@@ -22,8 +22,8 @@ completes it.
 
 ## The parts
 
-- **Claim.** A worker asks the store for a batch of claimable items: waiting items whose due
-  time has come, and held items whose lease has ended, those first. Each item it takes
+- **Claim.** A worker asks the store for many claimable items in one claim: waiting items whose
+  due time has come, and held items whose lease has ended, those first. Each item it takes
   becomes held, its fence and its attempts grow by one, and its lease ends a lease's length
   after the database's now. Two claims at once never take the same item.
 - **Fence.** A number of the item that grows by one with every claim and is never reset. The

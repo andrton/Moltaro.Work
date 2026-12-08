@@ -30,8 +30,8 @@ wait for the idle bound.
   the last look.
 - **Take.** One round trip that takes as many due reports of dead items as the worker has free
   lanes, each for a lease, and runs the handler's `HandleDeadAsync` for each on a lane.
-- **Claim.** One statement that takes as many due items as the worker has free lanes, and
-  says whether more is claimable, how long until the next waiting item falls due, and whether a
+- **Claim.** One statement that takes as many due items as the worker has free lanes, times its
+  `BatchSize` for a batch handler, and says whether more is claimable, how long until the next waiting item falls due, and whether a
   report is due. The worker adds that time to its own now after the answer, so that no hand-on
   comes before the item falls due.
 - **Wait state.** What the worker remembers between passes: the time of its last look, the
@@ -42,9 +42,11 @@ wait for the idle bound.
   claim; *IdleBound*, to look; *HandOn*, to set the queue's signal for another worker;
   *Expired*, to delete a batch of expired items; and *Report*, to take due reports, only while a
   lane is free. `GetDeadline` chooses it.
-- **Lanes.** The attempts and reports a worker runs at once. While a lane is free the worker
-  waits for its signal with the deadline; while none is free it waits for an attempt or a report
-  to end, with a timer for the deadline, and leaves the signal to another worker.
+- **Lanes.** The attempts and reports a worker runs at once; for a batch handler an attempt is
+  one call with a batch of items, as [How a worker runs a batch](batches.md) shows. A claim fills
+  the lanes when it takes all the items it asked for. While a lane is free the worker waits for
+  its signal with the deadline; while none is free it waits for an attempt or a report to end,
+  with a timer for the deadline, and leaves the signal to another worker.
 
 ## Step by step
 

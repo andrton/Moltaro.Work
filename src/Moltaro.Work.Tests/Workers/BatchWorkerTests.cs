@@ -2,7 +2,6 @@ using System.Diagnostics.Metrics;
 using System.Threading.Channels;
 using Moltaro.Signals;
 using Moltaro.Work.Tests.Doubles;
-using Moltaro.Work.TestSupport;
 using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Tests.Workers;
@@ -86,7 +85,7 @@ public sealed class BatchWorkerTests : IAsyncDisposable
 
     // Two lanes of three: the first claim asks for six of the seven items and makes two calls of three at once, in claim
     // order. The seventh comes in a later claim, as a batch of one.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_claim_asks_for_the_free_lanes_times_the_batch_size_and_splits_its_items_in_claim_order()
     {
         using CancellationTokenSource deadline = StartDeadline();
@@ -119,7 +118,7 @@ public sealed class BatchWorkerTests : IAsyncDisposable
 
     // The results of one call: a completion, a retry after the first backoff with the handler's reason, a give-up with
     // its reason and its report, and a defer with its delay, each the single write of its kind, all in one command.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task Each_result_of_a_batch_is_written_on_its_own_in_one_outcome_command()
     {
         using CancellationTokenSource deadline = StartDeadline();
@@ -158,7 +157,7 @@ public sealed class BatchWorkerTests : IAsyncDisposable
 
     // Items at their first, second and last attempt: a call that fails retries the first two with the backoff of their
     // own attempts, 10 and 20 seconds, and gives the last up, each with the failure.
-    [Theory(Skip = SkipReason.NotImplemented)]
+    [Theory]
     [InlineData("throw")]
     [InlineData("null list")]
     [InlineData("shorter list")]
@@ -207,7 +206,7 @@ public sealed class BatchWorkerTests : IAsyncDisposable
 
     // Item 1 was claimed beyond the limit of 3, after an attempt whose lease ended: the call gets item 2 alone, and one
     // command gives item 1 up and completes item 2.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task An_item_beyond_its_attempt_limit_is_given_up_in_the_outcome_command_without_the_handler()
     {
         using CancellationTokenSource deadline = StartDeadline();
@@ -241,7 +240,7 @@ public sealed class BatchWorkerTests : IAsyncDisposable
         Assert.Null(attempts[0].Exception);
     }
 
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_batch_of_items_beyond_their_attempt_limit_alone_calls_no_handler()
     {
         using CancellationTokenSource deadline = StartDeadline();
@@ -276,7 +275,7 @@ public sealed class BatchWorkerTests : IAsyncDisposable
     // and the handler returns a completion for item 1 and retries for items 2 and 3. The completion completes; item 3,
     // whose lease holds, is released with its attempt given back; item 2's own lease ended, so its retry counts, and the
     // fence refuses it.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_claim_that_a_heartbeat_refused_cancels_the_call_and_releases_the_others_while_a_completion_after_it_completes()
     {
         using CancellationTokenSource deadline = StartDeadline();
@@ -320,7 +319,7 @@ public sealed class BatchWorkerTests : IAsyncDisposable
     // As above, with a handler that throws once its token is cancelled: items 1 and 3 are released, item 2's failure
     // counts and is refused. Nothing ends an attempt but by a release or a refusal, so no set of the signal follows,
     // neither after the releases nor at the stop: the lane that the batch freed looks instead.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_release_after_a_refusal_hands_nothing_on()
     {
         using CancellationTokenSource deadline = StartDeadline();
@@ -359,7 +358,7 @@ public sealed class BatchWorkerTests : IAsyncDisposable
 
     // At the stop: a completion completes and a defer defers, while a retry and a give-up are released with their
     // attempts given back.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_stop_releases_a_running_batch_but_for_a_completion_and_a_defer()
     {
         using CancellationTokenSource deadline = StartDeadline();
@@ -409,7 +408,7 @@ public sealed class BatchWorkerTests : IAsyncDisposable
 
     // Two lanes of two run two batches, whose handlers throw at the stop: four items are released, and the signal is set
     // once per batch.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_stop_hands_the_signal_on_once_per_batch_it_released()
     {
         using CancellationTokenSource deadline = StartDeadline();
@@ -447,7 +446,7 @@ public sealed class BatchWorkerTests : IAsyncDisposable
     // The heartbeats skip item 2, whose row another transaction locks, so its lease ends 30 seconds after the claim
     // while the others are renewed. That cancels the call, and nothing releases: the handler's throw counts the attempt
     // of every item.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_lease_of_a_batch_that_ended_cancels_the_call_and_a_throw_then_counts_the_attempt_of_every_item()
     {
         using CancellationTokenSource deadline = StartDeadline();
@@ -494,7 +493,7 @@ public sealed class BatchWorkerTests : IAsyncDisposable
 
     // The attempt timeout bounds the whole call: at 5 seconds the token is cancelled, and the throw after it counts the
     // attempt of each item, recorded as the timeout.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task After_the_attempt_timeout_every_result_counts_and_a_throw_is_recorded_as_the_timeout()
     {
         using CancellationTokenSource deadline = StartDeadline();
@@ -530,7 +529,7 @@ public sealed class BatchWorkerTests : IAsyncDisposable
     // A handler that ignores its token: the heartbeat at 10 refuses the claim of item 2, the attempt timeout passes at
     // 15, and only then the handler throws. The refusal came before the timeout, so items 1 and 3 are still released,
     // and item 2's failure counts.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_refusal_before_the_timeout_releases_the_others_also_when_the_handler_ends_after_the_timeout()
     {
         using CancellationTokenSource deadline = StartDeadline();
@@ -574,7 +573,7 @@ public sealed class BatchWorkerTests : IAsyncDisposable
 
     // One lane of three and two pending reports: a take asks for one report, a lane's worth, so the second report is
     // called only after a later take.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_batch_worker_takes_one_report_of_a_dead_item_per_free_lane()
     {
         using CancellationTokenSource deadline = StartDeadline();
@@ -607,7 +606,7 @@ public sealed class BatchWorkerTests : IAsyncDisposable
     }
 
     // One call of three items: AttemptEnded comes once per item, and each counter counts each item.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_batch_raises_AttemptEnded_for_each_item_and_each_counter_counts_each_item()
     {
         using CancellationTokenSource deadline = StartDeadline();
@@ -641,7 +640,7 @@ public sealed class BatchWorkerTests : IAsyncDisposable
 
     // The outcome command fails: Failed is raised once for the batch, no AttemptEnded, and the worker waits its failure
     // delay before its next pass.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_failed_outcome_command_raises_Failed_once_and_no_AttemptEnded()
     {
         using CancellationTokenSource deadline = StartDeadline();

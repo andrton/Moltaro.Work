@@ -8,7 +8,8 @@ is [architecture.html](https://andrton.github.io/Moltaro.Work/explanations/archi
 How the library works at run time is the subject of the other explanations:
 [How an item is claimed, leased and fenced](claim-lease-fence.md),
 [How a worker wakes without polling](waking.md),
-[How a handler's writes commit with its item](handler-transaction.md) and
+[How a handler's writes commit with its item](handler-transaction.md),
+[How a worker runs a batch](batches.md) and
 [The three shapes](shapes.md).
 
 A test of each test project checks the dependencies of its library.
@@ -47,22 +48,26 @@ provider and, in a generic host, on the hosting package; nothing of the library 
 ## Inside the core
 
 - **The public contract.** The queue declaration, `WorkQueue`; the client, `WorkClient`, and
-  the transaction it joins, `WorkTransaction`, for enqueues and the wake; the handler,
-  `IWorkHandler`, and its result; the options and the results; and the provider contract,
-  `IWorkStore`.
+  the transaction it joins, `WorkTransaction`, for enqueues and the wake; the handlers,
+  `IWorkHandler` for one item per call and `IWorkBatchHandler` for a batch of items, and their
+  result; the options and the results; and the provider contract, `IWorkStore`.
 - **The worker.** `WorkWorker` claims, runs handlers on its lanes, keeps their leases, writes
   their outcomes, takes the reports of dead items and runs them on its lanes too, deletes expired
   items and waits for its queue's signal. In a queue whose `HandleInTransaction` is on, it begins a
   transaction for each attempt, hands it to the handler, and writes the outcome in it before it
-  commits it. It sends every statement through `IWorkStore` and knows no SQL.
-- **The decisions,** in the folder `Policy`: what becomes of an attempt, when a lease ends and
-  how long the worker waits. They take the time as input, depend on nothing else of the
+  commits it. Over a batch handler, one claim takes items for all its free lanes, each lane runs
+  one call with a batch of them, and the outcomes of a batch are one command of the store, each
+  fenced on its own, as [How a worker runs a batch](batches.md) shows. It sends every statement
+  through `IWorkStore` and knows no SQL.
+- **The decisions,** in the folder `Policy`: what becomes of an attempt, also of each item of a
+  batch, when a lease ends and how long the worker waits. They take the time as input, depend on nothing else of the
   library, and are tested without a database. The worker asks them; they never ask the worker.
 
 ## The boundary between the core and a provider
 
 `IWorkStore` is the provider contract: enqueue, claim, heartbeat, the begin of a handler's
-transaction, the fenced writes, in that transaction or in one of the store's own, requeue, the
+transaction, the fenced writes, in that transaction or in one of the store's own, the outcomes of
+a batch in one command, requeue, the
 look, the delete of expired items, the take and the completion of the reports of dead items, and
 applying and checking the schema. Its tables are the items, the rows of the held scopes, the
 pending reports of dead items, which the give-up of an item that becomes dead writes, and the
