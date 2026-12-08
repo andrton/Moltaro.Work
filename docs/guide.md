@@ -656,7 +656,9 @@ leaves the batch to its leases, as above. A caller that enqueues several keys in
 enqueues them in key order, the keys of each queue on their own: for keys without a character
 outside the Basic Multilingual Plane, the order in which `StringComparer.Ordinal` sorts them. Such a
 character sorts after U+E000–U+FFFF on PostgreSQL and MySQL, which order keys by code point, and
-before them on SQL Server, as in `StringComparer.Ordinal`.
+before them on SQL Server, as in `StringComparer.Ordinal`: so on SQL Server
+`StringComparer.Ordinal` fits every key, and on PostgreSQL and MySQL keys with such a character
+are sorted by code point, as their UTF-8 bytes compare.
 
 ## Deployment
 

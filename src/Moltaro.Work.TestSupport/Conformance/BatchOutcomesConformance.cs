@@ -270,14 +270,8 @@ public abstract class BatchOutcomesConformance
                 [.. old.OrderBy(claim => claim.Item.Key, StringComparer.Ordinal).Select(claim => OutcomeOf(claim, "complete"))],
                 cancellationToken);
 
-            using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
-            {
-                Task bothBlocked = _database.WaitUntilBlockedAsync(2, connection, waiting.Token);
-                await Task.WhenAny(oldOutcome, bothBlocked);
-                await waiting.CancelAsync();
-                await Task.WhenAny(bothBlocked);
-            }
-
+            await _database.WaitUntilBlockedAsync(2, connection, cancellationToken);
+            Assert.False(oldOutcome.IsCompleted);
             Assert.False(currentOutcome.IsCompleted);
             await transaction.CommitAsync(cancellationToken);
         }
@@ -335,14 +329,8 @@ public abstract class BatchOutcomesConformance
                 [.. old.OrderBy(claim => claim.Item.Id).Select(claim => OutcomeOf(claim, "complete"))],
                 cancellationToken);
 
-            using (var waiting = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
-            {
-                Task bothBlocked = _database.WaitUntilBlockedAsync(2, connection, waiting.Token);
-                await Task.WhenAny(oldOutcome, bothBlocked);
-                await waiting.CancelAsync();
-                await Task.WhenAny(bothBlocked);
-            }
-
+            await _database.WaitUntilBlockedAsync(2, connection, cancellationToken);
+            Assert.False(oldOutcome.IsCompleted);
             Assert.False(currentOutcome.IsCompleted);
             await transaction.CommitAsync(cancellationToken);
         }
