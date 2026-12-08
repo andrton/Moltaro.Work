@@ -46,25 +46,15 @@ internal static class EnqueueingABatch
         Console.WriteLine("Changed line 3 of order 17, in a transaction not committed yet.");
 
         WorkTransaction work = client.Join(transaction);
-        IReadOnlyList<WorkEnqueueResult> results;
 
-        try
-        {
-            // The summary of order 17 and its two notices, in one command of the same transaction.
-            results = await work.EnqueueAsync(
-                [
-                    new WorkEnqueueRequest(Queues.OrderSummaries, Key: "order-17"),
-                    new WorkEnqueueRequest(Queues.OrderNotices, Payload: """{"order":17,"to":"customer"}"""),
-                    new WorkEnqueueRequest(Queues.OrderNotices, Payload: """{"order":17,"to":"warehouse"}"""),
-                ],
-                cancellationToken);
-        }
-        catch (NotSupportedException)
-        {
-            Console.WriteLine("Stops here: the batch enqueue is not implemented yet.");
-
-            return;
-        }
+        // The summary of order 17 and its two notices, in one command of the same transaction.
+        IReadOnlyList<WorkEnqueueResult> results = await work.EnqueueAsync(
+            [
+                new WorkEnqueueRequest(Queues.OrderSummaries, Key: "order-17"),
+                new WorkEnqueueRequest(Queues.OrderNotices, Payload: """{"order":17,"to":"customer"}"""),
+                new WorkEnqueueRequest(Queues.OrderNotices, Payload: """{"order":17,"to":"warehouse"}"""),
+            ],
+            cancellationToken);
 
         // The application commits its own transaction; then each of the two queues is woken once.
         await transaction.CommitAsync(cancellationToken);

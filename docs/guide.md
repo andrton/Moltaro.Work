@@ -155,6 +155,62 @@ gives `ArgumentOutOfRangeException`, and `MaxRetryDelay` below `RetryDelay` give
 - **A name means one queue.** Every process that uses it declares it with the same shape and
   options; the library cannot check that across processes.
 
+## Enqueueing
+
+An application enqueues in the transaction of its business write: `WorkClient.Join` joins its
+`DbTransaction`, `EnqueueAsync` of the `WorkTransaction` writes on the transaction's connection,
+and `WakeAsync` after the commit wakes the workers of each queue it enqueued into, as the
+[quick start](../README.md#quick-start) shows. An item exists if and only if the transaction
+commits.
+
+### A batch enqueue
+
+`EnqueueAsync` of a list of `WorkEnqueueRequest` writes many items in one command, into any mix
+of queues and shapes, each request with the arguments of a single enqueue. Sample 17 enqueues the
+summary of an order and two notices with one change of the order:
+
+```csharp
+IReadOnlyList<WorkEnqueueResult> results = await work.EnqueueAsync(
+    [
+        new WorkEnqueueRequest(Queues.OrderSummaries, Key: "order-17"),
+        new WorkEnqueueRequest(Queues.OrderNotices, Payload: """{"order":17,"to":"customer"}"""),
+        new WorkEnqueueRequest(Queues.OrderNotices, Payload: """{"order":17,"to":"warehouse"}"""),
+    ],
+    cancellationToken);
+```
+
+- **Results.** One `WorkEnqueueResult` per request, in the order of the requests: the result
+  that its single enqueue would give if the requests were enqueued one after another in that
+  order. A later request of a coalescing key enqueues into the item that an earlier one added or
+  found, `Coalesced`; a later request of a log or run key gives `KeyActive`, and its payload is
+  dropped. An item keeps the scope of the request that added it, and a dead coalescing item is
+  revived, `Added`, as a single enqueue revives it.
+- **Order.** The effects follow the request order; the ids of new items, and so the order in
+  which workers claim them, need not. The provider writes the rows it may lock in the order of
+  their queues and keys, so two batch enqueues of shared keys never wait for each other in a
+  cycle, and neither do a batch enqueue and the outcome command of a batch handler. A
+  transaction that enqueues shared keys in another order, such as single enqueues out of key
+  order, can deadlock with either, as with another transaction's single enqueues.
+- **Limits.** At most 1,000 requests: a caller splits a longer list into calls of the same
+  transaction. An empty list sends nothing and returns an empty list. On MySQL the server's
+  `max_allowed_packet` bounds the payloads of one call together, and the database user of the
+  caller's connection needs CREATE TEMPORARY TABLES, as the [checklist](#mysql) says.
+- **Checks.** Every request is checked as a single enqueue checks its arguments, before
+  anything is written. An invalid request is refused by the call, with the `ParamName`
+  `requests` and a message that names its index; nothing is written, and the transaction stays
+  open.
+- **Errors.** A database error reaches the caller through the task, as the driver's
+  `DbException`, as for a single enqueue, and the transaction is as its database leaves it:
+  rolled back, aborted, or with the failed statement alone undone, which SQL Server and MySQL do
+  for some errors, so that the call's other writes stand until the caller rolls back. After a
+  failed or cancelled call the transaction takes no more enqueues: the caller rolls it back and
+  retries it, as for any write.
+- **The wake.** `WakeAsync` after the commit sets the signal of each queue that the call
+  enqueued into once, however many of its requests went there.
+
+[How a worker runs a batch](explanations/batches.md#a-batch-enqueue) follows a batch enqueue step
+by step.
+
 ## Workers
 
 A worker runs the handler of one queue. In a generic host, `AddWorkWorker` registers it with
@@ -1033,6 +1089,14 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **A caller's lock holds a whole batch:** a caller's transaction that holds one item of a batch
   delays the outcome of the whole batch and keeps its lane busy until it ends.
   [Batch handlers](#batch-handlers).
+- **A batch enqueue takes at most 1,000 requests,** a limit of the library, not an option: a
+  caller splits a longer list into calls of the same transaction. [A batch enqueue](#a-batch-enqueue).
+- **A batch enqueue keeps the request order in its effects, not in its ids:** its new items may
+  get their ids, and be claimed, in another order than their requests.
+  [A batch enqueue](#a-batch-enqueue).
+- **Part of a failed batch enqueue can stand until the rollback:** where the database undid
+  only the failed statement, as SQL Server and MySQL do for some errors, the call's other writes
+  stay in the transaction until the caller rolls it back. [A batch enqueue](#a-batch-enqueue).
 - **Strict reads of the tables take locks:** on SQL Server a read at REPEATABLE READ or
   SERIALIZABLE, and on MySQL a read at SERIALIZABLE, in a transaction of the application, makes
   claims and writes wait. [Reading the tables](storage.md#reading-the-tables).
@@ -1041,8 +1105,11 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **MySQL can commit after a failed enqueue:** MySQL can commit a transaction after one of its
   statements failed, and one that commits after its enqueue failed, instead of rolling back,
   may leave an item that no write can end. [MySQL](storage.md#mysql).
-- **MySQL: an enqueue changes `LAST_INSERT_ID()`,** so an application reads the id of its own
-  insert before the enqueue. [MySQL](storage.md#mysql).
+- **MySQL: an enqueue changes `LAST_INSERT_ID()`,** a batch enqueue too, so an application reads
+  the id of its own insert before the enqueue. [MySQL](storage.md#mysql).
+- **MySQL: a batch enqueue needs CREATE TEMPORARY TABLES** for the database user of the caller's
+  connection, which a single enqueue does not, and leaves its temporary table in the session.
+  [MySQL](storage.md#mysql).
 - **MySQL: gap locks:** in two cases, enqueues of other keys wait for the transaction of an
   enqueue. [MySQL](storage.md#mysql).
 - **The handler's transaction is open as long as the handler runs:** it holds the locks of the

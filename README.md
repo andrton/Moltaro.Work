@@ -18,8 +18,8 @@ TCP whose host runs in one of your processes.
 ## Status
 
 Version 0.4.0; the [changelog](CHANGELOG.md) says what changed in each version. The batch
-handler, below, is on `main` and comes with the next version. Versions stay 0.x until a first
-production adopter runs on the library, so the API may still change.
+handler and the batch enqueue, below, are on `main` and come with the next version. Versions
+stay 0.x until a first production adopter runs on the library, so the API may still change.
 
 It runs on .NET 10 with one of three databases:
 
@@ -34,6 +34,7 @@ database an application can:
   version 2;
 - enqueue coalescing, log and run items in the transaction of its business write, and wake
   the workers after the commit;
+- enqueue many items, of any queues and shapes, in one command;
 - wake the workers of a queue without an enqueue, for work that another process committed
   without a wake that reached them, or once its signal client is connected again;
 - run workers, in a .NET generic host or without one, each with several handlers at once;
@@ -287,6 +288,7 @@ order. `dotnet run --project Moltaro.Work.Samples`, from `src`, runs them all on
 | [`14-HandlerTransaction`](src/Moltaro.Work.Samples/14-HandlerTransaction) | A customer's total written through EF Core in the handler's transaction: rolled back with a failed attempt, committed with the completion of the next |
 | [`15-WakeWithoutEnqueue`](src/Moltaro.Work.Samples/15-WakeWithoutEnqueue) | A command-line tool's run whose wake reached no worker, started at once by the application's `WorkClient.WakeAsync` of its queue |
 | [`16-BatchHandler`](src/Moltaro.Work.Samples/16-BatchHandler) | A batch handler: five changes of the lines of two orders, committed in one transaction, handled in one call that applies each order's changes together and totals it once, with a result per change |
+| [`17-BatchEnqueue`](src/Moltaro.Work.Samples/17-BatchEnqueue) | A batch enqueue: an order's summary and two notices, of two queues of different shapes, written in one command of the application's transaction with a result per request; each queue woken once after the commit |
 
 ## Performance
 

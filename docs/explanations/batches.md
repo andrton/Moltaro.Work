@@ -2,13 +2,14 @@
 
 An explanation for a developer who uses the library, not a specification. The rules are
 decision D18 of [concept §6](../concept.md#6-decisions) and [concept §3, "Rules"](../concept.md#rules)
-4, 5, 6 and 7; how an application uses a batch handler is the guide's
-[Batch handlers](../guide.md#batch-handlers), and what the outcome command does to each item is
-[the provider contract](../storage.md#the-provider-contract). An animated version of this page is
-[batches.html](https://andrton.github.io/Moltaro.Work/explanations/batches.html).
+1, 2, 4, 5, 6 and 7; how an application uses a batch handler is the guide's
+[Batch handlers](../guide.md#batch-handlers), and a batch enqueue its
+[A batch enqueue](../guide.md#a-batch-enqueue); what the outcome command and the batch enqueue do
+to each item is [the provider contract](../storage.md#the-provider-contract). An animated version
+of this page is [batches.html](https://andrton.github.io/Moltaro.Work/explanations/batches.html).
 
-Every step below is held by a test of the worker, which runs without a database, or by a case
-of the conformance suite, which each provider passes on its real database.
+Every step below is held by a test of the core, which runs without a database, or by a case of
+the conformance suite, which each provider passes on its real database.
 
 ## The idea
 
@@ -166,6 +167,75 @@ test project.
   item of the batch waits for its lease. Held by
   `BatchWorkerTests.A_failed_outcome_command_raises_Failed_once_and_no_AttemptEnded`.
 
+## A batch enqueue
+
+> An application enqueues many items, of any queues and shapes, with one call in its own
+> transaction, and the store writes them in one command. The items are those that the single
+> enqueues of the requests would leave, one after another in request order; they exist only if
+> the transaction commits, and the wake after the commit sets the signal of each queue once.
+
+The steps follow the frame of sample 17. At 10:05:00 a transaction T of the application changes
+line 3 of order 17 and calls `WorkTransaction.EnqueueAsync` with four requests, in this order:
+
+- `r1`: the order's summary, of the coalescing queue `order-summaries`, key `order-17`, due in 30
+  seconds;
+- `r2` and `r3`: two notices of the change, of the log queue `order-notices`, each with its
+  payload, one to the customer and one to the warehouse;
+- `r4`: the order's summary again, key `order-17`, due now.
+
+1. **Every request checked, nothing sent.** The call checks the requests in their order, each as
+   a single enqueue checks its arguments: `r1` and `r4` have a key and no payload, as their
+   coalescing queue needs; `r2` and `r3` a payload, as their log queue needs. A request that broke
+   a check would refuse the whole call with the single enqueue's exception, its `ParamName`
+   `requests` and a message that names the request's index; nothing would be sent, and T would
+   stay open for enqueues. All four pass. Held by
+   `BatchEnqueueTests.A_request_that_breaks_a_check_of_the_single_enqueue_is_refused_as_the_single_enqueue_refuses_it`
+   and `BatchEnqueueTests.A_batch_refused_by_a_check_of_a_request_leaves_the_transaction_open_for_enqueues`.
+2. **One command in the caller's transaction.** The call hands the four requests, unchanged, to
+   the store, which writes them in one command on T's connection. It folds `r4` into `r1`, the
+   first request of key `order-17`: `r1` writes the summary's item once, with the earlier of the two
+   due times, 10:05:00. The store writes the rows that may be locked in the order of their queues
+   and keys; the notices, without a key, add new rows. The items are written in T and not
+   committed, so no worker sees them. Held by
+   `BatchEnqueueTests.Valid_requests_reach_the_store_unchanged_in_one_call_and_its_results_are_returned_in_their_order`
+   and `BatchEnqueueConformance.A_batch_enqueue_of_any_size_with_a_revive_among_its_requests_is_one_command`.
+3. **The results of the single enqueues, in request order.** The command returns one result per
+   request, in their order: `r1` `Added`, item 43; `r2` `Added`, item 41; `r3` `Added`, item 42;
+   `r4` `Coalesced`, item 43, as a second single enqueue of `order-17` would give, with its earlier
+   due time kept. A second request of a log or run key would give `KeyActive`, and its payload be
+   dropped. The ids need not follow the request order: here the store wrote the notices first, in
+   the order of the queues' names. Held by
+   `BatchEnqueueConformance.Requests_of_one_key_in_one_call_have_the_effects_of_their_single_enqueues_in_request_order`,
+   `BatchEnqueueConformance.Requests_of_every_shape_and_every_value_have_the_effects_of_their_single_enqueues`
+   and `BatchEnqueueConformance.Each_result_names_the_item_of_its_request_beside_a_concurrent_batch`.
+4. **The commit.** At 10:05:01 the application commits T: line 3 and the three items exist
+   together, and the items are due. Had T rolled back, the batch would have left nothing, as its
+   single enqueues would. Held by
+   `BatchEnqueueConformance.A_batch_in_a_rolled_back_transaction_leaves_nothing`.
+5. **One wake per queue.** `WakeAsync` after the commit sets the signal of `order-summaries` once
+   and the signal of `order-notices` once: two signals for four requests. The workers of each
+   queue wake and claim. Held by
+   `BatchEnqueueTests.A_wake_after_a_batch_sets_the_signal_of_each_of_its_queues_once`.
+
+When a batch enqueue fails or meets an item that exists:
+
+- **A failed command** reaches the caller through the task, as the driver's error, as for a single
+  enqueue. T then takes no more enqueues, a wake sets nothing, and the application rolls T back;
+  where the database undid the failed statement alone, the call's other writes stand until then.
+  Held by
+  `BatchEnqueueTests.A_batch_whose_task_faulted_or_was_cancelled_closes_the_transaction_to_further_enqueues`
+  and `BatchEnqueueTests.A_wake_after_a_batch_whose_task_faulted_sets_nothing`.
+- **A cancelled token** ends a batch that waits for a lock as cancelled. Held by
+  `BatchEnqueueConformance.A_batch_that_waits_for_a_lock_ends_cancelled_when_its_token_is_cancelled`.
+- **A key whose item exists** gets what its single enqueue would get in the item's state, and a
+  dead coalescing item is revived, `Added`, as by a single enqueue. Held by
+  `BatchEnqueueConformance.Requests_of_keys_whose_items_exist_in_every_state_have_the_effects_of_their_single_enqueues`
+  and `BatchEnqueueConformance.A_dead_coalescing_item_is_revived_by_a_batch_as_by_a_single_enqueue`.
+
+The cases of the batch enqueue are in `src/Moltaro.Work.Tests`, in `Enqueue/BatchEnqueueTests.cs`,
+which runs without a database, and in `BatchEnqueueConformance` of
+`src/Moltaro.Work.TestSupport/Conformance`, which runs in each provider's test project.
+
 ## The lock order
 
 The outcome command locks the items of its batch in an order of its own, whatever the order of
@@ -181,6 +251,15 @@ command, which writes nothing and leaves the batch to its leases. Held by
 `BatchOutcomesConformance.Two_batches_over_one_reclaimed_pair_in_opposite_orders_both_commit` and
 `BatchOutcomesConformance.Two_batches_over_one_reclaimed_pair_without_a_key_in_opposite_orders_both_commit`.
 
+A batch enqueue locks the keys of its requests in key order too, whatever the request order, each
+as its single enqueue locks it. So two batch enqueues over shared keys never wait for each other in
+a cycle, and neither do a batch enqueue and an outcome command. A transaction that enqueues the same
+keys in another order, such as by single enqueues out of key order, can deadlock with it, as with
+another transaction's single enqueues. Held by
+`BatchEnqueueConformance.Two_batch_enqueues_of_shared_keys_in_opposite_orders_both_commit`,
+`BatchEnqueueConformance.A_batch_enqueue_and_a_batch_outcome_over_the_same_keys_both_commit` and
+`BatchEnqueueConformance.Many_new_keys_that_concurrent_transactions_enqueue_in_batches_at_the_default_isolation_all_commit`.
+
 ## What an application can rely on
 
 - **Each item on its own.** Every item of a batch keeps its own lease, fence and result, and its
@@ -188,7 +267,11 @@ command, which writes nothing and leaves the batch to its leases. Held by
   Held by `BatchOutcomesConformance.Each_outcome_alone_leaves_the_rows_of_its_single_write`.
 - **Fewer statements.** A batch of any size and any mix of results costs one claim and one
   outcome command, and its leases one heartbeat per interval. A worker of `BatchSize` 1 sends as
-  many statements as a worker on `IWorkHandler`.
+  many statements as a worker on `IWorkHandler`. A batch enqueue of up to 1,000 requests costs
+  one command.
+- **The single enqueues, in one command.** A batch enqueue leaves the items and gives the results
+  that its single enqueues would, one after another in request order; only the ids of new items,
+  and so their claim order, may differ.
 - **One holder at a time.** A claim that another claim took is refused in the outcome command and
   changes nothing; the batch's other outcomes are written.
 - **No lock of the library across a call.** The claim and the outcome command are short
