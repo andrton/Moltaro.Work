@@ -350,6 +350,13 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
 
+    public override async Task<DateTime> ReadNowAsync(CancellationToken cancellationToken)
+    {
+        await using DbCommand command = DataSource.CreateCommand("SELECT SYSUTCDATETIME()");
+
+        return (DateTime)(await command.ExecuteScalarAsync(cancellationToken))!;
+    }
+
     public override async Task<HashSet<long>> ReadKeyHoldersAsync(WorkQueue queue, CancellationToken cancellationToken)
     {
         await using DbCommand command = DataSource.CreateCommand(
