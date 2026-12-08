@@ -773,7 +773,7 @@ public abstract class RetriesConformance
     }
 
     // The requeue makes the dead item wait again: the look counts it in the depth and no longer among the dead items.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_requeued_item_no_longer_counts_among_the_dead_items_of_its_queue()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

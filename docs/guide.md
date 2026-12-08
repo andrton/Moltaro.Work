@@ -726,12 +726,18 @@ of the package `OpenTelemetry.Extensions.Hosting` does the same.
 | `moltaro.work.idle_claims` | Counter, `{item}` | `moltaro_work_idle_claims_total` | The items a worker found only at its idle bound |
 | `moltaro.work.depth` | Gauge, `{item}` | `moltaro_work_depth` | The queue's waiting items, due or not |
 | `moltaro.work.oldest_due_age` | Gauge, `s` | `moltaro_work_oldest_due_age_seconds` | How long the oldest due item has waited, 0 when none is due |
+| `moltaro.work.dead_items` | Gauge, `{item}` | `moltaro_work_dead_items` | The dead items that the queue keeps, however long ago they died |
 
 What to know when reading them:
 
 - An item that a signal and the idle bound bring at the same moment counts as an idle claim.
 - `oldest_due_age` includes an item behind a held scope. It rises while a long item holds
   its scope, which is serialization, not a backlog.
+- `dead` counts the items as they die, so a range of it misses an item that died before the
+  range began, such as before a restart. `dead_items` counts each dead item that the queue keeps, until a
+  requeue, or an enqueue that revives a coalescing one, makes it wait again, or retention
+  deletes it after the queue's `DeadRetention`. An alert on dead items that nobody has handled
+  reads `dead_items`.
 - The gauges come with the question a worker already asks the database, of when its queue
   next has an item to claim, a report to take or an item to delete, so they cost no statement
   more.
@@ -806,7 +812,8 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   at most 200, and a key or a scope does not end with a space, because SQL Server ignores
   trailing spaces when it compares. [The schema](storage.md#the-schema-version-2).
 - **The question for the next due time grows with the queue:** it counts the queue's waiting
-  items, so its cost grows with them. [The provider contract](storage.md#the-provider-contract).
+  items and its dead items, so its cost grows with them.
+  [The provider contract](storage.md#the-provider-contract).
 - **A scoped claim reads past a crowded scope:** where many items of one scope fall due before
   those of other scopes, a claim reads each of them, and its next due time reads each later item
   of a held scope that falls due before the first item of a free scope.

@@ -321,7 +321,8 @@ MySQL 8.4.13 in Docker on the same machine, through Npgsql 10.0.0, Microsoft.Dat
   from the end of its lease to the start of the handler in an idle worker, at most its idle
   bound of 10 seconds.
 - **The question for the next due time:** the statement an idle worker sends once per idle
-  bound, over 100,000 waiting items; the mean of 10. Its cost grows with the waiting items.
+  bound, over 100,000 waiting items; the mean of 10. Its cost grows with the waiting items and
+  the dead items.
 - **Enqueues per second:** 20 transactions at once, each enqueuing 5,000 new keys, without a
   scope and in 1,000 scopes. On SQL Server concurrent enqueues wait for each other in tempdb,
   as [storage](docs/storage.md#sql-server) says.

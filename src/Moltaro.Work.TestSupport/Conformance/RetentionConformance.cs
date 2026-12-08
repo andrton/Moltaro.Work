@@ -111,7 +111,7 @@ public abstract class RetentionConformance
     }
 
     // Past its retention the dead item still counts until a delete removes it; then the look counts none.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task A_dead_item_that_retention_deleted_no_longer_counts_among_the_dead_items_of_its_queue()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

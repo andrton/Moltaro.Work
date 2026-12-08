@@ -677,7 +677,7 @@ public abstract class ClaimsConformance
 
     // The queue of runs has a waiting, a held, a finished and two dead items, and another queue a dead item of its own:
     // only the two dead items of the queue count.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_dead_items_count_the_dead_items_of_the_queue_and_no_waiting_held_or_finished_one()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

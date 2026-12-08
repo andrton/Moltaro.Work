@@ -1421,7 +1421,7 @@ public abstract class WorkerConformance
     // The item died, and was reported, before the worker started: the first look counts it. Its requeue, which wakes no
     // worker, makes it the waiting item that the look at the idle bound finds, and that look counts no dead item. The
     // handler keeps the claimed item, so that no look follows until the case has read the gauge.
-    [Fact(Skip = SkipReason.NotImplemented)]
+    [Fact]
     public async Task The_gauge_of_dead_items_reports_the_dead_items_of_the_queue_at_each_look()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();

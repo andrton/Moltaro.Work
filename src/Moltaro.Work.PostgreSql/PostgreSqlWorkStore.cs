@@ -405,7 +405,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                     UntilReport: DurationOf(reader, 4),
                     Depth: reader.GetInt64(2),
                     OldestDueAge: DurationOf(reader, 3),
-                    DeadItems: 0);
+                    DeadItems: reader.GetInt64(5));
             },
             commitWithoutToken: false,
             cancellationToken);
@@ -1133,9 +1133,10 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // the ended index, as the earliest waiting item is, so that no statistics taken before a backlog make it read the
     // whole range: the look after every batch of a delete pass reads it while the range is largest. For the gauges, the
     // statement counts the queue's waiting items through the waiting index, whose time grows with them, and reads the
-    // earliest due one from its first entry; the age is NULL when no waiting item is due. The next report is the
-    // earliest due_at of the queue's pending reports, read from the first entry of its range of the index on queue and
-    // due_at, a stale report included: zero once one is due.
+    // earliest due one from its first entry; the age is NULL when no waiting item is due. It counts the queue's dead
+    // items through their range of the ended index, whose time grows with them too. The next report is the earliest
+    // due_at of the queue's pending reports, read from the first entry of its range of the index on queue and due_at, a
+    // stale report included: zero once one is due.
     private const string NextDueSql =
         """
         SELECT
@@ -1188,7 +1189,8 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 WHERE queue = @queue
                 ORDER BY due_at
                 LIMIT 1
-            ) - statement_timestamp()) * 1000000)::bigint AS until_report
+            ) - statement_timestamp()) * 1000000)::bigint AS until_report,
+            (SELECT count(*) FROM moltaro_work_item WHERE queue = @queue AND state = 4) AS dead_items
         """;
 
     // A fenced write of one statement, as EndingHold or CompleteCoalescingSql makes it, in the given transaction, which

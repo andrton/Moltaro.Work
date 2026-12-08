@@ -165,8 +165,10 @@ out a waiting item whose scope is held, so that it does not hide the later due t
 scopes; until an item is expired, a finished run by the finished retention and a dead item by
 the dead retention; and until the queue's next pending report may be taken, zero once one is due,
 a stale one included, and none while none is pending. The same statement returns what the worker's gauges report: the number of the
-queue's waiting items, due or not, and the time since the due time of the earliest of them that is
-due, none when no waiting item is due. It counts the waiting items, so its cost grows with them.
+queue's waiting items, due or not; the time since the due time of the earliest of them that is
+due, none when no waiting item is due; and the number of the queue's dead items, each one until a
+requeue or a revive makes it wait again or retention deletes it. It counts the waiting and the
+dead items, so its cost grows with them.
 
 ### A fenced write in a given transaction
 
@@ -301,7 +303,8 @@ order of `due_at` and `id`, for claims; the waiting items of each scope of a que
 item of an item's scope waits;
 the held items of a queue by `lease_until`, for leases that ended; the finished and dead items of a
 queue by `state` and `finished_at`, for retention, so that the finished and the dead items each have a
-range of their own under the retention of their state.
+range of their own under the retention of their state, which also serves the count of the dead items
+that `GetNextDueAsync` returns.
 
 `moltaro_work_scope` has a row exactly while an item of a scope is held, with `queue`, `scope` and
 the held item's `item_id`. Its primary key on `queue` and `scope` is the scope rule, kept without
@@ -643,7 +646,9 @@ their second column as well. Without a partial index the ended index holds every
 updated on every change of an item's state, the price of a retention that reads a range of its own
 per state. The scoped index, `queue`, `state`, `scope`, `due_at` and `id`, holds every row as well,
 so every enqueue and every change of an item's state updates it, the price of a scoped claim that
-checks with one seek that no earlier due item of an item's scope waits.
+checks with one seek that no earlier due item of an item's scope waits. Because the four indexes
+hold every row, the counts of the waiting and the dead items that `GetNextDueAsync` returns read
+the range of their state in whichever of them the optimizer picks.
 `datetime(6)` keeps microseconds and holds UTC, because it has no time zone. The collations
 `ascii_bin` and `utf8mb4_0900_bin` compare bytes and code points, and `utf8mb4_0900_bin` does not
 pad.
