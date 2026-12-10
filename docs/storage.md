@@ -1,59 +1,69 @@
 # Storage
 
-**Schema version 2.** What the provider contract does to the items of a queue, what the tables of
-the schema mean, and what each database needs. The schema is part of the public contract: the
-provider's store creates the tables where they are missing and brings an older version up, or the
-application does with the provider's scripts and its own migration tool, and an application may
-read them.
+**Schema version 2.** This document says what the provider contract does to the items of a queue,
+what the tables of the schema mean, and what each database needs.
+
+The schema is part of the public contract, and an application may read its tables. The provider's
+store creates the tables where they are missing and brings an older version up, or the application
+does so with the provider's scripts and its own migration tool.
 
 ## The provider contract
 
 `IWorkStore` is implemented once per database by a provider package. Every method may be called
 concurrently.
 
-- **Transactions.** An enqueue, single or a batch, runs on the caller's connection, inside the
-  caller's transaction, at its isolation. `BeginTransactionAsync` opens a connection of the store's
-  own and begins a transaction on it at READ COMMITTED, for an attempt of a queue whose
-  `HandleInTransaction` is on, and hands both over: the worker commits the transaction or disposes
-  it uncommitted, and then disposes the connection. A completion, a retry, a give-up and a release
-  run in the transaction they are given, one that `BeginTransactionAsync` of the same store began,
-  which they leave uncommitted, or, given none, in a transaction of the store's own, as
-  [a fenced write in a given transaction](#a-fenced-write-in-a-given-transaction) says. The
-  outcomes of a batch, `WriteOutcomesAsync`, run in a transaction of the store's own, always.
-  `ApplySchemaAsync` applies the schema as its provider states, in the section of its database
-  below. Every other operation runs on a connection and in a transaction of the store's own, at
-  the isolation the provider names.
+- **Transactions.**
+  - An enqueue, single or a batch, runs on the caller's connection, inside the caller's
+    transaction, at its isolation.
+  - `BeginTransactionAsync` opens a connection of the store's own and begins a transaction on it
+    at READ COMMITTED, for an attempt of a queue whose `HandleInTransaction` is on. It hands both
+    over: the worker commits the transaction or disposes it uncommitted, and then disposes the
+    connection.
+  - A completion, a retry, a give-up and a release run in the transaction they are given, one that
+    `BeginTransactionAsync` of the same store began, which they leave uncommitted. Given none, they
+    run in a transaction of the store's own, as
+    [a fenced write in a given transaction](#a-fenced-write-in-a-given-transaction) says.
+  - The outcomes of a batch, `WriteOutcomesAsync`, run in a transaction of the store's own, always.
+  - `ApplySchemaAsync` applies the schema as its provider states, in the section of its database
+    below.
+  - Every other operation runs on a connection and in a transaction of the store's own, at the
+    isolation the provider names.
 - **Time.** Every time is the database's. Due times, lease ends and retention are compared with the
-  database's clock, and no operation takes an instant from the caller. An enqueue takes a delay,
-  counted from the database's now, where `null` or zero means at once; "now plus the enqueue's delay"
-  below is the due time it asks for. A retry takes a delay too, the backoff of its attempt, and so
-  does a release: zero at a worker's stop, the handler's delay for a defer.
+  database's clock, and no operation takes an instant from the caller.
+  - An enqueue takes a delay, counted from the database's now, where `null` or zero means at once.
+    "Now plus the enqueue's delay" below is the due time it asks for.
+  - A retry takes a delay too, the backoff of its attempt, and so does a release: zero at a
+    worker's stop, the handler's delay for a defer.
 - **The fence.** A fenced write — heartbeat, complete, retry, give up, release, and each outcome of
   a batch — applies only to an item that is held with the claim's fence: held, and its fence is the
   one the claim was given. Otherwise it writes nothing and reports the refusal: `false`, the claim
   among those `HeartbeatAsync` refused, or `false` at the outcome's position.
 - **Errors.** A failure of the database reaches the caller as the driver's `DbException`, through
-  the task. A database error that ends the enqueue reaches the caller through the task, as the
-  driver's `DbException`, and the transaction is as its database leaves it: rolled back, aborted, or
-  with that statement alone undone. The provider retries neither that statement nor the transaction.
-  Inside its statement it may handle one error itself: the duplicate key that a concurrent enqueue of
-  the same key causes once that enqueue committed, which it takes as an enqueue into that item. Each
-  provider documents which errors its enqueue can raise at which isolation. The caller rolls its
-  transaction back and retries it, as for any write. A refusal of a requeue is a status, never a
-  unique violation.
+  the task.
+  - After a database error that ends the enqueue, the transaction is as its database leaves it:
+    rolled back, aborted, or with that statement alone undone.
+  - The provider retries neither that statement nor the transaction. Inside its statement it may
+    handle one error itself: the duplicate key that a concurrent enqueue of the same key causes once
+    that enqueue committed. It takes that as an enqueue into that item.
+  - Each provider documents which errors its enqueue can raise at which isolation.
+  - The caller rolls its transaction back and retries it, as for any write.
+  - A refusal of a requeue is a status, never a unique violation.
 - **Cancellation.** Once the token of an operation is cancelled, the task ends cancelled, and a
   requeue that committed completes with its status, as `IWorkStore` states for every store. The
   SQL Server and MySQL stores also end it cancelled where their driver reports the cancellation as
-  a failure of its own, with the driver's exception as its inner one; their sections name those
+  a failure of its own, with the driver's exception as its inner one. Their sections name those
   forms.
-- **Statements.** Every operation in a transaction of the store's own, `ApplySchemaAsync` and
-  `CheckDatabaseAsync` aside, sends one command or one batch in it: one round trip, however many
-  statements it holds. A fenced write in a given transaction sends its one command in it, and
-  `BeginTransactionAsync` sends nothing but the driver's begin. BEGIN and COMMIT count as none. So a
-  worker sends the same statements on every database, and its statements per item compare; under
-  `HandleInTransaction` an attempt's outcome costs one statement in the handler's transaction, and
-  the outcomes of a batch cost one command, whatever their number and kinds. A batch enqueue sends
-  one command in the caller's transaction, whatever its number of requests.
+- **Statements.** BEGIN and COMMIT count as none.
+  - Every operation in a transaction of the store's own, `ApplySchemaAsync` and
+    `CheckDatabaseAsync` aside, sends one command or one batch in it: one round trip, however many
+    statements it holds.
+  - A fenced write in a given transaction sends its one command in it, and `BeginTransactionAsync`
+    sends nothing but the driver's begin.
+  - A batch enqueue sends one command in the caller's transaction, whatever its number of requests.
+
+  So a worker sends the same statements on every database, and its statements per item compare.
+  Under `HandleInTransaction` an attempt's outcome costs one statement in the handler's
+  transaction. The outcomes of a batch cost one command, whatever their number and kinds.
 - **Bounds.** A provider may rely on these:
   - a claim is asked for 1 to 1,000 items, the free lanes of a worker times its
     `WorkWorkerOptions.BatchSize`;
@@ -89,72 +99,108 @@ clock:
 | Complete report | A pending report, with the report's fence | Deleted |
 
 A fenced write that ends a hold also deletes the item's scope row. A finished or dead log or run
-item gives up its `active_key`, on MySQL its rows of the active keys, so its key is free again. An
-enqueue reports `Added` when an item became waiting that was neither waiting nor held, `Coalesced`
-with the id of the coalescing item that absorbed it, and `KeyActive` with the id of the active log
-or run item that has its key. A requeue
-reports `NotDead` when the queue has no dead item with that id, and `KeyActive` when a dead log or
-run item's key belongs to an active item.
+item gives up its `active_key`, on MySQL its rows of the active keys, so its key is free again.
 
-A claim takes first the held items whose lease ended, by `lease_until`, then the waiting items by
-`due_at` and `id`. It reports its claims, at most its count, and whether it found a claimable item
-beyond those it took. It knows that from its own statement: it reads one claimable item more than
-its count, skipping locked rows, and takes its count; the row it read and did not take stays locked
-until the claim's transaction ends. In the same round trip it says, from its own now, how long until
-the queue's earliest waiting item that was not due then falls due, `WorkClaimResult.UntilDue`, and
-whether a pending report of the queue was due then, a stale one included,
-`WorkClaimResult.ReportDue`. It reads both without a lock and waits for no transaction: the first
-waiting item after its now, in the order of the due time, with the filter of the next claimable
-time, which in a scoped queue leaves out an item whose scope is held once the claim ended, the
-scopes that this claim took included; and the first of the queue's pending reports.
-It never counts a due item that it did not take, beyond its count or locked by another transaction,
-nor the end of a lease. A heartbeat reports the claims it renewed and the claims it refused, whose
-item is not held with the claim's fence or is gone. It skips a row that another transaction locks,
-usually a caller's enqueue of its key, so that it delays no other claim, and reports that claim in
-neither list. A completion, a retry, a give-up and a release, unlike a heartbeat, wait for such a
-lock and decide by the item as that transaction left it: they keep or apply the mark of an enqueue
-that commits, and are never refused with the current fence. A delete of expired items, like a
-heartbeat, skips an item that another transaction locks, such as a requeue or an enqueue that
-revives a dead coalescing item, so that it waits for no transaction and deletes nothing that one may
-change: it deletes fewer, or none. It judges each item it locked by its state and `finished_at` as
-they are then. An enqueue of a log or run key that an uncommitted enqueue of another transaction
-added waits for that transaction, and a requeue of a dead log or run item waits in the same way:
-each reports `KeyActive` once that transaction committed.
+**Results.** An enqueue reports:
+- `Added` when an item became waiting that was neither waiting nor held;
+- `Coalesced` with the id of the coalescing item that absorbed it;
+- `KeyActive` with the id of the active log or run item that has its key.
 
-In a scoped queue a claim takes at most one item per scope and none whose scope has a row: it leaves
-out the waiting items of a held scope, and all but the first of a free one, before it counts, so
-that they never fill its count, and only an item that a larger count would have taken is more
-claimable. A held item whose lease ended is claimed again with the scope row that names it. Items
-without a scope are not serialized. A queue that is not scoped ignores the scopes of its items,
-which a process that declared it scoped may have added: its claim serializes none of them, and its
-next claimable time counts each. Claims insert their scope rows in the order of the scope, so
-that two claims never wait for each other's rows in a cycle; of two claims that race for one free
-scope, the one whose row came second leaves its item out, never with a unique violation, and takes
-fewer. A due item that another transaction locks holds back the other items of its scope: no claim
-takes them, and the next claimable time still counts the locked item, until that transaction ends.
-A claim of a scoped queue reads the due waiting items in the order of their due time until it has
-its count and one more, so it reads each due item it passes over, of a held scope or behind an
-earlier due item of its scope: where many items of one scope fall due before those of other scopes,
-a claim reads each of them. The claim's next due time, and the next claimable time of
-`GetNextDueAsync`, read the waiting items in the same order up to the first whose scope has no row,
-so each reads each later waiting item of a held scope that falls due before the first item of a
-free scope; the next claimable time's count of the waiting items, which the gauges report, still
-grows with them. The measurement program, `src/Moltaro.Work.Measurements`, measures on each database
-one scoped claim of 20 over a backlog of 100,000 due items in 1,000 scopes and, where that claim
-takes 100 ms or less, the drain of 20,000 items of that backlog beside the drain of 20,000 items of
-a backlog of 100,000 without a scope. [`README.md`](../README.md#performance) gives the figures.
+A requeue reports `NotDead` when the queue has no dead item with that id, and `KeyActive` when a
+dead log or run item's key belongs to an active item.
 
-A pending report of a dead item is live while its item is dead with the report's fence, the fence of
-the claim whose give-up made it dead, and stale once the item was requeued, revived, or deleted by
-retention, which write nothing to the report table. A take locks up to its count of the queue's due
-reports, the earliest first, skipping those that another transaction locks, and no item; a later
-statement of the same round trip reads their items as the latest commit left them, so a take never
-judges a report by an item older than the report it locked. It returns each live report with the
-item as its last claim took it and the item's reason, and moves its due time to the
-database's now plus the take's lease, so that no other take returns it before then. It deletes each
-stale one, so it may return fewer than its count while more are due. A completion deletes the
-report while it has the report's fence, and returns `false`, writing nothing, once another taker
-completed it or a later death of the item replaced it.
+**The claim.** A claim takes first the held items whose lease ended, by `lease_until`, then the
+waiting items by `due_at` and `id`. It reports its claims, at most its count, and whether it found
+a claimable item beyond those it took.
+
+It knows that from its own statement. It reads one claimable item more than its count, skipping
+locked rows, and takes its count. The row it read and did not take stays locked until the claim's
+transaction ends.
+
+In the same round trip it says, from its own now:
+- how long until the queue's earliest waiting item that was not due then falls due,
+  `WorkClaimResult.UntilDue`;
+- whether a pending report of the queue was due then, a stale one included,
+  `WorkClaimResult.ReportDue`.
+
+It reads both without a lock and waits for no transaction:
+- the first waiting item after its now, in the order of the due time, with the filter of the next
+  claimable time. In a scoped queue that filter leaves out an item whose scope is held once the
+  claim ended, the scopes that this claim took included;
+- the first of the queue's pending reports.
+
+It never counts a due item that it did not take, beyond its count or locked by another
+transaction, nor the end of a lease.
+
+**The heartbeat.** A heartbeat reports the claims it renewed and the claims it refused, whose item
+is not held with the claim's fence or is gone. It skips a row that another transaction locks,
+usually a caller's enqueue of its key, so that it delays no other claim. It reports that claim in
+neither list.
+
+**The fenced writes.** A completion, a retry, a give-up and a release, unlike a heartbeat, wait for
+a lock that another transaction holds on the item's row, and decide by the item as that transaction
+left it. They keep or apply the mark of an
+enqueue that commits, and are never refused with the current fence.
+
+**The delete of expired items.** Like a heartbeat, it skips an item that another transaction locks,
+such as a requeue or an enqueue that revives a dead coalescing item. So it waits for no transaction
+and deletes nothing that one may change: it deletes fewer, or none. It judges each item it locked
+by its state and `finished_at` as they are then.
+
+**Waits on a key.** An enqueue of a log or run key that an uncommitted enqueue of another
+transaction added waits for that transaction. A requeue of a dead log or run item waits in the same
+way. Each reports `KeyActive` once that transaction committed.
+
+**Scoped claims.** In a scoped queue a claim takes at most one item per scope, and none whose scope
+has a row. Before it counts, it leaves out the waiting items of a held scope, and all but the first
+of a free one. So they never fill its count, and the claim reports more only for an item that a
+larger count would have taken.
+- A held item whose lease ended is claimed again with the scope row that names it.
+- Items without a scope are not serialized.
+- A queue that is not scoped ignores the scopes of its items, which a process that declared it
+  scoped may have added. Its claim serializes none of them, and its next claimable time counts
+  each.
+- Claims insert their scope rows in the order of the scope, so that two claims never wait for each
+  other's rows in a cycle. Of two claims that race for one free scope, the one whose row came
+  second leaves its item out, never with a unique violation, and takes fewer.
+- A due item that another transaction locks holds back the other items of its scope, until that
+  transaction ends. No claim takes them, and the next claimable time still counts the locked item.
+
+What a scoped claim reads:
+- It reads the due waiting items in the order of their due time until it has its count and one
+  more. So it reads each due item it passes over, of a held scope or behind an earlier due item of
+  its scope. Where many items of one scope fall due before those of other scopes, a claim reads
+  each of them.
+- The claim's next due time, and the next claimable time of `GetNextDueAsync`, read the waiting
+  items in the same order up to the first whose scope has no row. So each reads each later waiting
+  item of a held scope that falls due before the first item of a free scope.
+- The next claimable time's count of the waiting items, which the gauges report, still grows with
+  them.
+
+The measurement program, `src/Moltaro.Work.Measurements`, measures on each database:
+- one scoped claim of 20 over a backlog of 100,000 due items in 1,000 scopes;
+- where that claim takes 100 ms or less, the drain of 20,000 items of that backlog beside the
+  drain of 20,000 items of a backlog of 100,000 without a scope.
+
+[`README.md`](../README.md#performance) gives the figures.
+
+**Reports.** A pending report of a dead item is:
+- live while its item is dead with the report's fence, the fence of the claim whose give-up made
+  it dead;
+- stale once the item was requeued, revived, or deleted by retention, which write nothing to the
+  report table.
+
+A take locks up to its count of the queue's due reports, the earliest first, skipping those that
+another transaction locks, and no item. A later statement of the same round trip reads their items
+as the latest commit left them. So a take never judges a report by an item older than the report
+it locked.
+- It returns each live report with the item as its last claim took it and the item's reason. It
+  moves the report's due time to the database's now plus the take's lease, so that no other take
+  returns it before then.
+- It deletes each stale one, so it may return fewer than its count while more are due.
+
+A completion deletes the report while it has the report's fence. It returns `false`, writing
+nothing, once another taker completed it or a later death of the item replaced it.
 
 **The outcomes of a batch.** `WriteOutcomesAsync` writes the outcomes of the claims of one batch,
 in any mix of kinds. It writes them in one command, in a transaction of the store's own. It returns
@@ -191,10 +237,11 @@ A command that fails reaches the caller as a single enqueue's error does, and th
 back. Where the database undid the failed statement alone, the command's other writes stand until
 then.
 
-**Lock order.** A give-up locks the item, then its report; a take locks reports and no item. So a
-give-up that replaces a stale report that a take has locked waits for that take, which reads the
-item as still held and deletes the report, and then adds the new one; a take skips a report that a
-give-up holds, and no two operations wait for each other in a cycle.
+**Lock order.** A give-up locks the item, then its report. A take locks reports and no item. So:
+- a give-up that replaces a stale report that a take has locked waits for that take. The take
+  reads the item as still held and deletes the report, and then the give-up adds the new one;
+- a take skips a report that a give-up holds;
+- no two operations wait for each other in a cycle.
 
 A write of outcomes locks in an order that its SQL takes, never its input's:
 1. the items with a key, in key order: the order of the provider's index of the active keys under
@@ -239,65 +286,101 @@ Because it writes in key order, and locks each key through the protocol of its s
 A caller's transaction that locks the same keys in another order, such as by single enqueues out
 of key order, can deadlock with the batch enqueue, as with another transaction's single enqueues.
 
-Three operations change neither an item nor a report. `ApplySchemaAsync` brings the schema to the version that the
-store needs where it is missing or older, through the step of each version it lacks, in order,
-changes nothing where that version is in place, and fails with `InvalidOperationException`, naming
-both versions, where another version is found. The application calls it, usually once at its start,
-before a worker runs; the core never does. Calls at once all end with one version row, the one the
-store needs, one perhaps waiting for another, without an advisory lock. It needs the rights to
-create tables; an application whose database user lacks them applies the scripts with its own
-migration tool. It does not check the database's settings. `CheckDatabaseAsync` checks the schema
-version and the settings the provider needs, and names in its `InvalidOperationException` what it
-found; for a missing or an earlier version it says how to bring the database up.
-`GetNextDueAsync` returns three durations from the database's now: until an item may be claimed,
-zero once a lease has ended and never the time until a lease ends, which in a scoped queue leaves
-out a waiting item whose scope is held, so that it does not hide the later due times of the other
-scopes; until an item is expired, a finished run by the finished retention and a dead item by
-the dead retention; and until the queue's next pending report may be taken, zero once one is due,
-a stale one included, and none while none is pending. The same statement returns what the worker's gauges report: the number of the
-queue's waiting items, due or not; the time since the due time of the earliest of them that is
-due, none when no waiting item is due; and the number of the queue's dead items, each one until a
-requeue or a revive makes it wait again or retention deletes it, exact up to 10,000; 10,001 means
-more than 10,000. The statement counts at most `WorkNextDue.MaxDeadItems`, 10,001, of the dead
-items, through the range of their state in an index, so that a pile of them costs no more than
-that. It counts the waiting items, and the dead items up to that bound, so its cost grows with them.
+Three operations change neither an item nor a report.
+
+**`ApplySchemaAsync`** brings the schema to the version that the store needs where it is missing or
+older, through the step of each version it lacks, in order.
+- It changes nothing where that version is in place.
+- It fails with `InvalidOperationException`, naming both versions, where another version is found.
+- The application calls it, usually once at its start, before a worker runs. The core never does.
+- Calls at once all end with one version row, the one the store needs, one perhaps waiting for
+  another, without an advisory lock.
+- It needs the rights to create tables. An application whose database user lacks them applies the
+  scripts with its own migration tool.
+- It does not check the database's settings.
+
+**`CheckDatabaseAsync`** checks the schema version and the settings the provider needs, and names in
+its `InvalidOperationException` what it found. For a missing or an earlier version it says how to
+bring the database up.
+
+**`GetNextDueAsync`** returns three durations from the database's now:
+- until an item may be claimed: zero once a lease has ended, and never the time until a lease
+  ends. In a scoped queue it leaves out a waiting item whose scope is held, so that it does not
+  hide the later due times of the other scopes;
+- until an item is expired, a finished run by the finished retention and a dead item by the dead
+  retention;
+- until the queue's next pending report may be taken: zero once one is due, a stale one included,
+  and none while none is pending.
+
+The same statement returns what the worker's gauges report:
+- the number of the queue's waiting items, due or not;
+- the time since the due time of the earliest of them that is due, none when no waiting item is
+  due;
+- the number of the queue's dead items, each one until a requeue or a revive makes it wait again
+  or retention deletes it. It is exact up to 10,000, and 10,001 means more than 10,000.
+
+The statement counts at most `WorkNextDue.MaxDeadItems`, 10,001, of the dead items, through the
+range of their state in an index, so that a pile of them costs no more than that. It counts the
+waiting items, and the dead items up to that bound, so its cost grows with them.
+
 A backlog of waiting items fills a worker's lanes, so a worker whose claims fill them looks about
-once per idle bound. The dead items fill none, so a worker that keeps up with its queue counts them
-at every look: after each attempt or report that frees a lane when its last claim found nothing
-more, after each claim that took fewer items than it asked for or take that took fewer reports than
-its free lanes, and after every batch of a delete pass, besides the look at each idle bound. At a
-queue that keeps 20,000 dead items and nothing waiting a look took 4.2 ms on PostgreSQL, 6.7 ms on
-SQL Server and 4.5 ms on MySQL, against 1.6, 3.5 and 3.1 ms at an empty queue, on the machine of
-[Performance](../README.md#performance).
+once per idle bound. The dead items fill none. So a worker that keeps up with its queue counts them
+at every look, besides the look at each idle bound:
+- after each attempt or report that frees a lane when its last claim found nothing more;
+- after each claim that took fewer items than it asked for, or take that took fewer reports than
+  its free lanes;
+- after every batch of a delete pass.
+
+At a queue that keeps 20,000 dead items and nothing waiting, a look took 4.2 ms on PostgreSQL,
+6.7 ms on SQL Server and 4.5 ms on MySQL. At an empty queue it took 1.6, 3.5 and 3.1 ms. Both ran
+on the machine of [Performance](../README.md#performance).
 
 ### A fenced write in a given transaction
 
 Under the queue's option `HandleInTransaction`, the worker begins a transaction for each attempt
-through `BeginTransactionAsync`, the handler writes and enqueues in it, and the worker writes the
+through `BeginTransactionAsync`. The handler writes and enqueues in it. The worker writes the
 attempt's outcome in it, a completion, a retry, a give-up or a release, as its last statement, and
-commits it. The write is the same as in a transaction of the store's own: the fence, the wait for a
-transaction that locks the item's row, the effect on the item, one command, the database's time of
-the statement, not of the transaction's start. It is the transaction's only statement that locks
-the item's row, unless the handler enqueued into its own item. Refused, it writes nothing, and the
-worker rolls the transaction back with the handler's writes; a holder whose lease was reclaimed
-thus commits none of its writes in that transaction. A transaction whose connection is not of the
-store's database gives `ArgumentException`, as an enqueue's does.
+commits it.
+
+The write is the same as in a transaction of the store's own:
+- the fence;
+- the wait for a transaction that locks the item's row;
+- the effect on the item;
+- one command;
+- the database's time of the statement, not of the transaction's start.
+
+It is the transaction's only statement that locks the item's row, unless the handler enqueued into
+its own item.
+
+Refused, it writes nothing, and the worker rolls the transaction back with the handler's writes.
+So a holder whose lease was reclaimed commits none of its writes in that transaction.
+
+A transaction whose connection is not of the store's database gives `ArgumentException`, as an
+enqueue's does.
 
 The write fails, sending at most its one command and changing no row, when the session is no
-longer in the transaction: after a commit or a rollback by the handler, after the server ended the
-session, on SQL Server after a caught error that rolled the whole transaction back, such as a
-deadlock, and on MySQL after a deadlock or a statement that commits implicitly. On SQL Server it
-also fails in a nested transaction that the handler began, in which the worker's commit would
-commit nothing. Otherwise SqlClient and MySqlConnector would run it in autocommit, and on MySQL a
-holder whose lease was reclaimed would write through the fence. The section of each database says
-how its provider sees it. The handler's own writes after its transaction ended run in autocommit
-and commit at once, outside the fence, also for a holder whose lease was reclaimed, except, on SQL
-Server, the writes after a `BEGIN TRANSACTION` of the handler's own, which never commit and keep
-their locks, as [its section](#sql-server) says: the store does not see them, and the outcome's
-write still fails. A handler that commits and then begins again may pass that check: on PostgreSQL
-through Npgsql's API or in SQL, and on MySQL in SQL, its outcome is written in the new
-transaction, and its writes before that commit committed without the fence. The handler's rule
-forbids it, and [the guide's limitations](guide.md#limitations) state it.
+longer in the transaction:
+- after a commit or a rollback by the handler;
+- after the server ended the session;
+- on SQL Server, after a caught error that rolled the whole transaction back, such as a deadlock;
+- on MySQL, after a deadlock or a statement that commits implicitly.
+
+On SQL Server it also fails in a nested transaction that the handler began, in which the worker's
+commit would commit nothing.
+
+Otherwise SqlClient and MySqlConnector would run it in autocommit, and on MySQL a holder whose
+lease was reclaimed would write through the fence. The section of each database says how its
+provider sees it.
+
+The handler's own writes after its transaction ended run in autocommit and commit at once, outside
+the fence, also for a holder whose lease was reclaimed. The exception is, on SQL Server, the writes
+after a `BEGIN TRANSACTION` of the handler's own, which never commit and keep their locks, as
+[its section](#sql-server) says. The store does not see them, and the outcome's write still fails.
+
+A handler that commits and then begins again may pass that check: on PostgreSQL through Npgsql's
+API or in SQL, and on MySQL in SQL. Its outcome is then written in the new transaction, and its
+writes before that commit committed without the fence. The handler's rule forbids it, and
+[the guide's limitations](guide.md#limitations) state it.
 
 ## What waiting costs
 
@@ -306,77 +389,94 @@ worker sends statements while nothing is due, beyond the look at each idle bound
 costs. A worker sends no statement while it waits; an idle one looks once per idle bound.
 
 - **A claim that takes nothing** is followed by a look. When that claim came at once after a look
-  that returned zero, and the new look returns zero again, a transaction keeps a due item locked:
-  the worker then waits for its signal or its idle bound, not for that item's due time.
+  that returned zero, and the new look returns zero again, a transaction keeps a due item locked.
+  The worker then waits for its signal or its idle bound, not for that item's due time.
 - **A write that ends an attempt,** or the write of the outcomes of a batch, is followed, outside a
-  stop, on the lane it freed, by a claim when the worker's last claim found more, and otherwise by a
-  look.
-- **A wake for nothing**, for work that another worker took, or from a `WorkClient.WakeAsync` that
-  finds no claimable work, as a wake of the guide's code may at each connection, costs one claim
-  and one look of one worker.
+  stop, on the lane it freed, by a claim when the worker's last claim found more. Otherwise it is
+  followed by a look.
+- **A wake for nothing** costs one claim and one look of one worker. That is a wake for work that
+  another worker took, or from a `WorkClient.WakeAsync` that finds no claimable work, as a wake of
+  the guide's code may at each connection.
 - **A due time learned before its scope became held**, in a scoped queue, costs a claim and a look
-  at that time, or one hand-on while the worker holds the other item of that scope with no lane free.
-- **A due time that a claim found.** Each claim reads, without a lock, two index entries more: the
-  first waiting item after its now and the first of the queue's pending reports; a scoped claim also
-  reads each later waiting item of a held scope that falls due before the first item of a free
-  scope, with a seek of the scope rows for each. A worker whose claim fills its lanes, for a batch
-  worker a claim that returns its free lanes × `BatchSize` items, hands that due time on once, at
-  that time, while no lane is free: a set, no statement. When another worker took the item first,
-  that wake costs the woken worker a claim and a look that find nothing, at most once per busy
-  worker that found that time. An item that waits behind a due item of its scope that the claim did
-  not take, because a transaction locks that item, another claim takes it or it lies beyond the
-  claim's count, is counted: its time costs one hand-on, and the woken worker a claim and a look
-  that find nothing, besides what that due item costs already. The next claim does not count it
-  again, because it is due then.
-- **A stop.** A stopping worker claims nothing, so it hands on, once, what its last writes made
+  at that time. While the worker holds the other item of that scope with no lane free, it costs one
+  hand-on instead.
+- **A due time that a claim found.**
+  - Each claim reads, without a lock, two index entries more: the first waiting item after its now
+    and the first of the queue's pending reports.
+  - A scoped claim also reads each later waiting item of a held scope that falls due before the
+    first item of a free scope, with a seek of the scope rows for each.
+  - A worker whose claim fills its lanes hands that due time on once, at that time, while no lane
+    is free: a set, no statement. For a batch worker that is a claim that returns its free lanes ×
+    `BatchSize` items.
+  - When another worker took the item first, that wake costs the woken worker a claim and a look
+    that find nothing. That happens at most once per busy worker that found that time.
+  - An item that waits behind a due item of its scope that the claim did not take is counted. The
+    claim did not take that due item because a transaction locks it, another claim takes it or it
+    lies beyond the claim's count. The waiting item's time costs one hand-on, and the woken worker
+    a claim and a look that find nothing, besides what that due item costs already. The next claim
+    does not count it again, because it is due then.
+- **A stop.** A stopping worker claims nothing. So it hands on, once, what its last writes made
   claimable and a due time that it knows, such as that of a delayed item whose wake reached only
-  it. A hand-on for nothing costs another worker a claim and a look, once per stop; a worker that
-  ended no attempt since its last claim and knows no due time sets nothing. A worker that releases
-  items at its stop hands on after each release, once per batch for a batch handler.
-- **Reports.** A worker with a free lane takes reports at the look's next report, and on a lane
-  that an attempt freed once that time is reached or a claim found a report due, before it claims; a
-  take that does not fill the free lanes is followed by a look. A take that fills them leaves that
-  time, so that the next lane that an attempt frees takes again, until a take takes fewer: at most
-  one take that finds nothing follows a take that filled the lanes. A lane that a report freed
-  claims, when the last claim found more, or looks, as a lane that an attempt freed does with no
-  report due, and takes only after that claim or that look, so that reports and items take turns on
-  a lane while both are due and the worker knows of the report, and a report's end costs no
-  statement more than an attempt's. A report due when the worker starts, or left by another worker,
-  takes its turn on the next lane that an attempt frees after a claim or a look found it; one that
-  only a busy worker's claim found waits for a lane of that worker, or for another worker's look at
-  its idle bound. A give-up of the worker is followed by a take, also for a coalescing item that its
-  give-up revived, which has no report: that take finds nothing, one take more than the end of
-  another attempt costs. A report that failed is taken again a lease after its take, once per lease,
-  at the cost of a take and a look. A worker whose look found a taken report, another worker's or
-  its own, wakes at that report's lease end unless a later look comes first; once that report was
-  completed, the wake costs a take and a look. A take that finds nothing at once after a look that
-  said a report was due, because a transaction locks that report, is followed by a look; when that
-  look says the same, the worker waits for its signal or its idle bound, not for that report, so a
-  report locked by an open transaction costs an idle worker no statement until its idle bound.
-  While a transaction keeps a due report locked, each claim says it is due, so a worker whose claims
-  keep filling its lanes sends a take that finds nothing on each lane that an attempt frees, until
-  that transaction ends. A report that a claim said was due and that another worker took first costs
-  one such take. Stale reports, which requeues and revivals leave behind while reports keep failing,
-  are deleted by takes, at most the free lanes per take, and a take that finds only stale ones
-  returns nothing: such a backlog drains at about the free lanes per idle bound in a queue whose
-  workers wait, and with a take on each lane that an attempt frees in one whose claims keep the
-  lanes full, and delays the live reports behind it.
-- **Deletes.** After a full batch and the look that follows it, the next comes at that look's
-  expiry, after a claim due at the same time. After a delete that took fewer than its batch, none
-  included, the next comes no sooner than an idle bound after the look that followed it: the rows
-  left expire one at a time, or are locked by a requeue, an enqueue that revives one, or another
-  worker's delete. So an expired item that a transaction keeps locked costs one delete and one look
-  per idle bound, and an expiry that comes meanwhile, of another item too, waits until then. While a
-  transaction keeps a due item locked, each batch also costs a claim and a look, or a hand-on while
-  no lane is free.
+  it.
+  - A hand-on for nothing costs another worker a claim and a look, once per stop.
+  - A worker that ended no attempt since its last claim and knows no due time sets nothing.
+  - A worker that releases items at its stop hands on after each release, once per batch for a
+    batch handler.
+- **Reports.** A worker with a free lane takes reports at the look's next report. It also takes on
+  a lane that an attempt freed, once that time is reached or a claim found a report due, before it
+  claims.
+  - A take that does not fill the free lanes is followed by a look.
+  - A take that fills them leaves that time, so that the next lane that an attempt frees takes
+    again, until a take takes fewer. At most one take that finds nothing follows a take that filled
+    the lanes.
+  - A lane that a report freed claims, when the last claim found more, or looks, as a lane that an
+    attempt freed does with no report due. It takes only after that claim or that look. So reports
+    and items take turns on a lane while both are due and the worker knows of the report, and a
+    report's end costs no statement more than an attempt's.
+  - A report due when the worker starts, or left by another worker, takes its turn on the next lane
+    that an attempt frees after a claim or a look found it. One that only a busy worker's claim
+    found waits for a lane of that worker, or for another worker's look at its idle bound.
+  - A give-up of the worker is followed by a take, also for a coalescing item that its give-up
+    revived, which has no report. That take finds nothing, one take more than the end of another
+    attempt costs.
+  - A report that failed is taken again a lease after its take, once per lease, at the cost of a
+    take and a look.
+  - A worker whose look found a taken report, another worker's or its own, wakes at that report's
+    lease end unless a later look comes first. Once that report was completed, the wake costs a
+    take and a look.
+  - A take that finds nothing at once after a look that said a report was due, because a
+    transaction locks that report, is followed by a look. When that look says the same, the worker
+    waits for its signal or its idle bound, not for that report. So a report locked by an open
+    transaction costs an idle worker no statement until its idle bound.
+  - While a transaction keeps a due report locked, each claim says it is due. So a worker whose
+    claims keep filling its lanes sends a take that finds nothing on each lane that an attempt
+    frees, until that transaction ends.
+  - A report that a claim said was due and that another worker took first costs one such take.
+  - Stale reports, which requeues and revivals leave behind while reports keep failing, are deleted
+    by takes, at most the free lanes per take. A take that finds only stale ones returns nothing.
+    So such a backlog delays the live reports behind it, and drains:
+    - at about the free lanes per idle bound in a queue whose workers wait;
+    - with a take on each lane that an attempt frees in one whose claims keep the lanes full.
+- **Deletes.**
+  - After a full batch and the look that follows it, the next comes at that look's expiry, after a
+    claim due at the same time.
+  - After a delete that took fewer than its batch, none included, the next comes no sooner than an
+    idle bound after the look that followed it. The rows left expire one at a time, or are locked
+    by a requeue, an enqueue that revives one, or another worker's delete.
+  - So an expired item that a transaction keeps locked costs one delete and one look per idle
+    bound. An expiry that comes meanwhile, of another item too, waits until then.
+  - While a transaction keeps a due item locked, each batch also costs a claim and a look, or a
+    hand-on while no lane is free.
 
 ## The schema, version 2
 
-The same four tables in every database, and on MySQL two tables of the active keys besides, created
-by the provider's scripts in the connection's default schema: `ApplySchemaAsync` applies them where
-they are missing or older, or the application applies them with its own migration tool. The scripts
-are the one text of the schema; the section of each database below links them, and this document
-says what they mean.
+The schema has the same four tables in every database, and on MySQL two tables of the active keys
+besides. The provider's scripts create them in the connection's default schema:
+`ApplySchemaAsync` applies them where they are missing or older, or the application applies them
+with its own migration tool.
+
+The scripts are the one text of the schema. The section of each database below links them, and
+this document says what they mean.
 
 `moltaro_work_item` holds the items of every queue:
 
@@ -399,22 +499,23 @@ says what they mean.
 | `finished_at` | When the item finished or died; set exactly for those two states |
 | `reason` | The last failure |
 
-Each of its indexes is built for one operation: the unique index on `queue` and `active_key`, where
-`active_key` is set, for one item per key, which MySQL has not; the waiting items of a queue in the
-order of `due_at` and `id`, for claims; the waiting items of each scope of a queue in the order of
-`due_at` and `id`, for the claim of a scoped queue, which checks with one seek that no earlier due
-item of an item's scope waits;
-the held items of a queue by `lease_until`, for leases that ended; the finished and dead items of a
-queue by `state` and `finished_at`, for retention, so that the finished and the dead items each have a
-range of their own under the retention of their state, which also serves the count of the dead items
-that `GetNextDueAsync` returns.
+Each of its indexes is built for one operation:
+- the unique index on `queue` and `active_key`, where `active_key` is set, for one item per key,
+  which MySQL has not;
+- the waiting items of a queue in the order of `due_at` and `id`, for claims;
+- the waiting items of each scope of a queue in the order of `due_at` and `id`, for the claim of a
+  scoped queue, which checks with one seek that no earlier due item of an item's scope waits;
+- the held items of a queue by `lease_until`, for leases that ended;
+- the finished and dead items of a queue by `state` and `finished_at`, for retention. So the
+  finished and the dead items each have a range of their own under the retention of their state,
+  which also serves the count of the dead items that `GetNextDueAsync` returns.
 
 `moltaro_work_scope` has a row exactly while an item of a scope is held, with `queue`, `scope` and
 the held item's `item_id`. Its primary key on `queue` and `scope` is the scope rule, kept without
 advisory locks.
 
-`moltaro_work_report` has a row exactly while the report of a dead item is pending: the give-up that
-made the item dead adds it, and the completion of the report, or a take that finds it stale,
+`moltaro_work_report` has a row exactly while the report of a dead item is pending. The give-up
+that made the item dead adds it, and the completion of the report, or a take that finds it stale,
 deletes it. A row stands for the pending report of one dead item:
 
 | Column | Meaning |
@@ -428,28 +529,30 @@ Its columns have the types and collations of the same columns of `moltaro_work_i
 index on `queue` and `due_at` serves the take of a queue's due reports.
 
 `moltaro_work_schema` holds one row, the version of the schema, which is its primary key. Each
-version has a script, its step: the script of version 1 creates the tables of version 1, as 0.1
-released it, and the script of version 2 brings a schema of version 1 up to version 2, adding
-`moltaro_work_report` and changing the row from 1 to 2. Creating the table takes no lock on
+version has a script, its step. The script of version 1 creates the tables of version 1, as 0.1
+released it. The script of version 2 brings a schema of version 1 up to version 2: it adds
+`moltaro_work_report` and changes the row from 1 to 2. Creating the table takes no lock on
 `moltaro_work_item`, because no foreign key points to it.
 
 - **The steps.** `ApplySchemaAsync` applies, in order, every step that the database lacks: both
   where there is no schema, the step of version 2 at version 1, none at version 2. A migration tool
-  applies the same scripts, each once and in the order of their versions; `GetSchemaScript(version)`
-  of each store returns them. Nothing brings a schema down.
+  applies the same scripts, each once and in the order of their versions.
+  `GetSchemaScript(version)` of each store returns them. Nothing brings a schema down.
 - **Refusals.** A store refuses, in `ApplySchemaAsync` and in `CheckDatabaseAsync`, a database whose
   version is neither its own nor an earlier one. `CheckDatabaseAsync` refuses an earlier one too,
   naming both versions and saying that `ApplySchemaAsync`, or the script of version 2, brings it
-  up: a worker on version 1 ends its run.
-- **Calls at once** end with one version row, 2, also beside a call of 0.1, except that on MySQL a
-  late row 1 of a call of 0.1 may stay beside it until the next `ApplySchemaAsync`; the section of
-  each database says how.
+  up. A worker on version 1 ends its run.
+- **Calls at once** end with one version row, 2, also beside a call of 0.1. The exception is
+  MySQL, where a late row 1 of a call of 0.1 may stay beside it until the next `ApplySchemaAsync`.
+  The section of each database says how.
 - **0.1 beside version 2.** A process of 0.1 refuses version 2 in `ApplySchemaAsync` and
-  `CheckDatabaseAsync`, so a worker of 0.1 does not start on it, apart from MySQL while such a
-  late row 1 stays, which lets 0.1 start. One that runs on version 2 goes on claiming and writing
-  items, because version 2 only adds a table, but its give-ups write no report: the items it gives
-  up are never reported, and retention still deletes them. An enqueue of either version works on a
-  schema of either version.
+  `CheckDatabaseAsync`, so a worker of 0.1 does not start on it. The exception is MySQL while such
+  a late row 1 stays, which lets 0.1 start.
+  - One that runs on version 2 goes on claiming and writing items, because version 2 only adds a
+    table.
+  - But its give-ups write no report: the items it gives up are never reported, and retention
+    still deletes them.
+  - An enqueue of either version works on a schema of either version.
 
 Rules every provider keeps:
 
@@ -458,25 +561,31 @@ Rules every provider keeps:
   one.
 - **Times** are stored in UTC to the microsecond, truncated.
 - **No foreign key**, because `READPAST` and skip-locked reads still wait on them.
-- **Limits that the schema fixes.** A queue name is at most 100 characters, a key and a scope at
-  most 200, as their columns fix; the core refuses a longer one. A reason is at most 4000
-  characters, as SQL Server's `nvarchar(4000)` fixes it, while PostgreSQL's and MySQL's `reason` is
-  `text`: the worker cuts a longer reason, the text of an exception or a handler's own, to that
-  length, never inside a surrogate pair, and replaces U+0000 and each unpaired surrogate in it with
-  U+FFFD, so that every provider stores it. These limits change only with the schema's version.
+- **Limits that the schema fixes.** These limits change only with the schema's version.
+  - A queue name is at most 100 characters, a key and a scope at most 200, as their columns fix.
+    The core refuses a longer one.
+  - A reason is at most 4000 characters, as SQL Server's `nvarchar(4000)` fixes it, while
+    PostgreSQL's and MySQL's `reason` is `text`. So that every provider stores a reason, the
+    worker:
+    - cuts a longer one, the text of an exception or a handler's own, to that length, never inside
+      a surrogate pair;
+    - replaces U+0000 and each unpaired surrogate in it with U+FFFD.
 
 ## Reading the tables
 
-There is no read API. The tables, their columns and the states above are part of the contract, so
+There is no read API. The tables, their columns and the states above are part of the contract. So
 an application reads them with its own SQL, read only: the history of its runs, or its dead items
-with their reasons. It writes to them only through the store. On SQL Server a read of these tables
-at REPEATABLE READ or SERIALIZABLE, in a transaction of the application, keeps locks on the rows it
-read that claims, heartbeats, deletes, takes of reports and the writes of an item's holder wait for
-until that transaction ends, and a transaction that then enqueues may deadlock with one of them; a read at
-READ COMMITTED keeps none. On MySQL a plain read of these tables at SERIALIZABLE takes shared
-next-key locks on the index records it reads, the record after them included, and a claim, a
-fenced write or a delete that moves an entry of an index into such a locked gap waits for that
-transaction: a claim of the queue whose entries come just before those that the read locked does.
+with their reasons. It writes to them only through the store.
+
+A strict read takes locks:
+- On SQL Server a read of these tables at REPEATABLE READ or SERIALIZABLE, in a transaction of the
+  application, keeps locks on the rows it read until that transaction ends. Claims, heartbeats,
+  deletes, takes of reports and the writes of an item's holder wait for them. A transaction that
+  then enqueues may deadlock with one of them. A read at READ COMMITTED keeps none.
+- On MySQL a plain read of these tables at SERIALIZABLE takes shared next-key locks on the index
+  records it reads, the record after them included. A claim, a fenced write or a delete that moves
+  an entry of an index into such a locked gap waits for that transaction. A claim of the queue
+  whose entries come just before those that the read locked does so.
 
 The history of a run queue is its rows, for example the latest runs of the queue `imports`:
 
@@ -487,12 +596,15 @@ WHERE queue = 'imports'
 ORDER BY enqueued_at DESC
 ```
 
-A run is waiting (1) or held (2) while it is active. After success it is finished (3), with its
-attempts, its times and its last reason, for the queue's finished retention; given up, it is dead
-(4), with the reason, for the dead retention, and its `id` is what a requeue takes. `attempts`
-counts its claims since it was added or requeued, less those a release or a defer gave back,
-`claimed_at` is its last claim and `finished_at` the time it finished or died. A coalescing or log
-item is deleted after success, so only its waiting, held and dead rows are there.
+A run's states:
+- waiting (1) or held (2) while it is active;
+- after success, finished (3), with its attempts, its times and its last reason, for the queue's
+  finished retention;
+- given up, dead (4), with the reason, for the dead retention. Its `id` is what a requeue takes.
+
+`attempts` counts its claims since it was added or requeued, less those a release or a defer gave
+back. `claimed_at` is its last claim and `finished_at` the time it finished or died. A coalescing
+or log item is deleted after success, so only its waiting, held and dead rows are there.
 
 The dead items of a queue whose report has not succeeded yet are the live rows of
 `moltaro_work_report`, those whose item is dead with the report's fence:
@@ -518,28 +630,33 @@ or deleted, and the next take that reaches it deletes it.
   [`version-1.sql`](../src/Moltaro.Work.PostgreSql/Schema/version-1.sql) and
   [`version-2.sql`](../src/Moltaro.Work.PostgreSql/Schema/version-2.sql) in
   `src/Moltaro.Work.PostgreSql/Schema`, which `PostgreSqlWorkStore.GetSchemaScript(1)` and `(2)`
-  return. `ApplySchemaAsync` applies the steps that the database lacks in one transaction, all or
-  nothing; an application with a migration tool of its own applies each once with that tool
-  instead. Of two calls at once that find a step missing, the CREATE TABLE of the later one waits
-  for the earlier one's transaction and then fails as a duplicate: of a key of the catalog (23505),
-  of the table (42P07) or, where the earlier one committed between the checks of the table's name
-  and of its row type's name, of that type (42710). The later call reads the version again and
-  applies the steps still missing, so one that loses to a call of 0.1 on an empty database applies
-  step 2. The tables are created in the connection's default schema, the first of
-  its `search_path`, where the store looks for them.
+  return.
+  - `ApplySchemaAsync` applies the steps that the database lacks in one transaction, all or
+    nothing. An application with a migration tool of its own applies each once with that tool
+    instead.
+  - Of two calls at once that find a step missing, the CREATE TABLE of the later one waits for the
+    earlier one's transaction and then fails as a duplicate:
+    - of a key of the catalog (23505);
+    - of the table (42P07);
+    - or, where the earlier one committed between the checks of the table's name and of its row
+      type's name, of that type (42710).
+  - The later call reads the version again and applies the steps still missing. So one that loses
+    to a call of 0.1 on an empty database applies step 2.
+  - The tables are created in the connection's default schema, the first of its `search_path`,
+    where the store looks for them.
 - **Isolation.** The store's own transactions run at READ COMMITTED, which it sets on each. The
   caller's transaction of an enqueue may run at any isolation.
 - **Rights.** The role of an enqueue needs, besides its rights on the tables, USAGE on the sequence
-  of `id` of `moltaro_work_item`, because the enqueue draws the new item's id itself; without it the
-  enqueue fails with `insufficient_privilege` (42501).
+  of `id` of `moltaro_work_item`, because the enqueue draws the new item's id itself. Without it
+  the enqueue fails with `insufficient_privilege` (42501).
 - **Errors of an enqueue.** At REPEATABLE READ or SERIALIZABLE, an enqueue that meets a concurrent
   change of its key fails with `serialization_failure` (40001). At any isolation an enqueue may fail
   with `deadlock_detected` (40P01). Both reach the caller as a `PostgresException`, and the
   transaction is then aborted: it takes nothing but a rollback.
 - **A fenced write in a deadlock.** A completion, a retry, a give-up and a release wait for a lock
-  on their item's row; when a transaction locks that row while one waits — an enqueue of its key in
-  a short window of its statement, or a lock taken outside the store — the database may end the
-  write as a deadlock victim (`deadlock_detected`, 40P01): the task reports it, and the item is
+  on their item's row. A transaction may lock that row while one waits: an enqueue of its key in a
+  short window of its statement, or a lock taken outside the store. The database may then end the
+  write as a deadlock victim (`deadlock_detected`, 40P01). The task reports it, and the item is
   claimed again after its lease.
 - **The outcomes of a batch.** One statement.
   - The outcomes travel as arrays, one element per outcome: of the ids, the fences, the kinds, the
@@ -569,24 +686,29 @@ or deleted, and the next take that reaches it deletes it.
   - A dead coalescing item is locked and left to the second statement, which revives it.
   - Its errors are those of an enqueue.
 - **A transaction that has ended.** Npgsql keeps the connection of a transaction after its commit
-  or its rollback, so the core cannot see that it ended: an enqueue on it is refused by Npgsql,
+  or its rollback, so the core cannot see that it ended. An enqueue on it is refused by Npgsql,
   whose `InvalidOperationException` reaches the caller through the task, and nothing is written.
 - **The handler's transaction.** `BeginTransactionAsync` opens a connection of the store's data
-  source and begins at READ COMMITTED. A fenced write in it is bound to it, and Npgsql, which
-  follows the session's transaction status, refuses the write once the transaction ended, with an
-  `InvalidOperationException`, and sends nothing, while the store's read of the connection of a
-  disposed transaction throws `ObjectDisposedException` by the call. After the handler's own commit,
-  a command of the handler that names no transaction runs in autocommit and commits at once. An
-  error of a statement aborts the transaction, so the outcome's write fails after an error that the
-  handler swallowed, unless it recovered through a savepoint of its own, as EF Core's `SaveChanges`
-  does in a transaction that is already open. An enqueue in the handler's transaction keeps the row
-  of its key's item, or of the item it adds, locked until the commit, as an application's enqueue
-  does: a heartbeat skips that item, and a fenced write of it in another transaction waits for the
-  commit. The outcome's write may end as a deadlock victim (40P01), as "A fenced write in a
-  deadlock" says: in the handler's transaction that is a failure of the attempt, counted and written
-  in a transaction of the store's own, where a write of the store's own that fails so leaves the
-  item to its lease. A transaction left open longer than `idle_in_transaction_session_timeout`,
-  where the server sets one, is ended by the server, and the attempt is a failure.
+  source and begins at READ COMMITTED.
+  - A fenced write in it is bound to it. Npgsql follows the session's transaction status, so it
+    refuses the write once the transaction ended, with an `InvalidOperationException`, and sends
+    nothing.
+  - The store's read of the connection of a disposed transaction throws `ObjectDisposedException`
+    by the call.
+  - After the handler's own commit, a command of the handler that names no transaction runs in
+    autocommit and commits at once.
+  - An error of a statement aborts the transaction. So the outcome's write fails after an error that
+    the handler swallowed, unless it recovered through a savepoint of its own. EF Core's
+    `SaveChanges` does so in a transaction that is already open.
+  - An enqueue in the handler's transaction keeps the row of its key's item, or of the item it adds,
+    locked until the commit, as an application's enqueue does. A heartbeat skips that item, and a
+    fenced write of it in another transaction waits for the commit.
+  - The outcome's write may end as a deadlock victim (40P01), as "A fenced write in a deadlock"
+    says. In the handler's transaction that is a failure of the attempt, counted and written in a
+    transaction of the store's own. A write of the store's own that fails so leaves the item to its
+    lease.
+  - A transaction left open longer than `idle_in_transaction_session_timeout`, where the server sets
+    one, is ended by the server, and the attempt is a failure.
 
 The partial indexes keep only the rows each operation reads, and the collation `"C"` compares
 bytes, which in UTF-8 is code point order.
@@ -606,17 +728,22 @@ bytes, which in UTF-8 is code point order.
   [`version-1.sql`](../src/Moltaro.Work.SqlServer/Schema/version-1.sql) and
   [`version-2.sql`](../src/Moltaro.Work.SqlServer/Schema/version-2.sql) in
   `src/Moltaro.Work.SqlServer/Schema`, which `SqlServerWorkStore.GetSchemaScript(1)` and `(2)`
-  return: one batch each, without `GO`. `ApplySchemaAsync` applies the steps that the database
-  lacks in one transaction, all or nothing; an application with a migration tool of its own
-  applies each once with that tool instead. Of two calls at once that find a step missing, the
-  CREATE TABLE of the later one waits for the earlier one's transaction and then fails as an
-  object that exists: the later call reads the version again and applies the steps still missing,
-  so one that loses to a call of 0.1 on an empty database applies step 2. The script of version 1
-  sets the SET options itself, because `sqlcmd` leaves QUOTED_IDENTIFIER OFF. The tables are
-  created in the connection's default schema, where the store looks for them. Lock escalation is
-  off for the item table, so that a large claim or delete never locks every queue. The report table
-  keeps the default: a statement of a take or of a write of outcomes locks at most 1,000 reports,
-  at most three locks each, below the 5,000 locks of one statement at which SQL Server escalates.
+  return: one batch each, without `GO`.
+  - `ApplySchemaAsync` applies the steps that the database lacks in one transaction, all or
+    nothing. An application with a migration tool of its own applies each once with that tool
+    instead.
+  - Of two calls at once that find a step missing, the CREATE TABLE of the later one waits for the
+    earlier one's transaction and then fails as an object that exists. The later call reads the
+    version again and applies the steps still missing. So one that loses to a call of 0.1 on an
+    empty database applies step 2.
+  - The script of version 1 sets the SET options itself, because `sqlcmd` leaves QUOTED_IDENTIFIER
+    OFF.
+  - The tables are created in the connection's default schema, where the store looks for them.
+  - Lock escalation is off for the item table, so that a large claim or delete never locks every
+    queue.
+  - The report table keeps the default. A statement of a take or of a write of outcomes locks at
+    most 1,000 reports, at most three locks each. That is below the 5,000 locks of one statement at
+    which SQL Server escalates.
 - **Isolation.** The store's own transactions run at READ COMMITTED. The caller's transaction of an
   enqueue may run at any isolation.
 - **Errors of an enqueue.** At any isolation an enqueue may fail as a deadlock victim (1205), and
@@ -627,8 +754,8 @@ bytes, which in UTF-8 is code point order.
   error in the loop that finds or adds the item ends the command at once, such as a wait for a lock
   beyond the caller's `LOCK_TIMEOUT` (1222).
 - **Concurrent enqueues.** The batch of an enqueue declares a table variable, which SQL Server
-  creates in tempdb, so enqueues in many transactions at once wait for each other on the pages of
-  tempdb, and they write fewer items per second than on PostgreSQL and MySQL, as the figures of
+  creates in tempdb. So enqueues in many transactions at once wait for each other on the pages of
+  tempdb. They write fewer items per second than on PostgreSQL and MySQL, as the figures of
   [`README.md`](../README.md#performance) show. `MEMORY_OPTIMIZED TEMPDB_METADATA = ON` brought no
   clear gain in the measurements. An enqueue without the table variable is planned.
 - **The batch enqueue.** One batch of statements in the caller's transaction.
@@ -642,10 +769,11 @@ bytes, which in UTF-8 is code point order.
     plan, which no `ORDER BY` fixes.
   - Its errors are those of an enqueue. Its table variables are in tempdb, as the single enqueue's
     is.
-- **Cancellation.** Microsoft.Data.SqlClient reports the cancellation of a command it sent as a
-  `SqlException` of error number 0 or 3980, with "Operation cancelled by user." among its errors,
-  and of a command not yet sent as an `InvalidOperationException`: that is the caller's
-  cancellation, not a database error.
+- **Cancellation.** Microsoft.Data.SqlClient reports the caller's cancellation, not a database
+  error:
+  - of a command it sent, as a `SqlException` of error number 0 or 3980, with "Operation cancelled
+    by user." among its errors;
+  - of a command not yet sent, as an `InvalidOperationException`.
 - **The outcomes of a batch.** One batch of statements.
   - The outcomes travel as one XML parameter, an element per outcome. One parameter, because SQL
     Server takes at most 2,100 parameters. XML, because every compatibility level reads it, where
@@ -664,39 +792,48 @@ bytes, which in UTF-8 is code point order.
   - Each outcome's flag comes from the position that the batch returns.
   - A caller's enqueue of the batch's keys out of key order may end it as a deadlock victim (1205).
 - **The handler's transaction.** `BeginTransactionAsync` opens a connection of the store's own and
-  begins at READ COMMITTED, which it names, because a pooled connection keeps the isolation of its
-  last transaction; under READ_COMMITTED_SNAPSHOT the handler's reads see the latest committed rows
-  without waiting for locks. Before it sends a fenced write in a given transaction, the store reads
-  the transaction's `Connection`, which SqlClient sets to null once the server reported the
-  transaction's end, and gives `ArgumentException` without sending anything: SqlClient would run the
-  command in autocommit. That check also sees a `COMMIT` of the handler followed by a
-  `BEGIN TRANSACTION`. The handler's writes after that `BEGIN TRANSACTION` never commit: their
-  transaction is rolled back only when the connection pool hands the connection out again or
-  closes it, and until then those writes keep their locks, so an idempotent retry that writes the
-  same rows may wait for them up to its attempt timeout. The command of the write starts with
-  `IF @@TRANCOUNT <> 1 THROW 50000, …`, in the same round trip, which stops it before its first
-  statement unless the session is in exactly one transaction: so a nested `BEGIN TRANSACTION` of
-  the handler, after which the worker's commit would only lower the count and commit nothing, fails
-  the write as a `SqlException`, a counted failure of the attempt. After the handler's own
-  `COMMIT`, or a caught error that rolls the whole transaction back, a deadlock (1205), an error
-  that aborts the batch and rolls the transaction back, such as a conversion error, or any error
-  under `SET XACT_ABORT ON`, its later statements run in autocommit and commit at once. Many
-  errors, such as a constraint violation or a lock timeout, undo only their statement and leave the
-  transaction open, so a handler that swallowed one commits the rest of its writes with the
-  outcome. An enqueue in the handler's transaction keeps the row of its key's item, or of the item
-  it adds, locked until the commit, as an application's enqueue does: a heartbeat skips that item,
-  and a fenced write of it in another transaction waits for the commit. The outcome's write may
-  end as a deadlock victim (1205): in the handler's transaction a failure of the attempt, counted
-  and written in a transaction of the store's own.
+  begins at READ COMMITTED.
+  - It names READ COMMITTED, because a pooled connection keeps the isolation of its last
+    transaction. Under READ_COMMITTED_SNAPSHOT the handler's reads see the latest committed rows
+    without waiting for locks.
+  - Before it sends a fenced write in a given transaction, the store reads the transaction's
+    `Connection`, which SqlClient sets to null once the server reported the transaction's end. When
+    it is null, the store gives `ArgumentException` without sending anything, because SqlClient
+    would run the command in autocommit. That check also sees a `COMMIT` of the handler followed by
+    a `BEGIN TRANSACTION`.
+  - The handler's writes after that `BEGIN TRANSACTION` never commit. Their transaction is rolled
+    back only when the connection pool hands the connection out again or closes it. Until then
+    those writes keep their locks, so an idempotent retry that writes the same rows may wait for
+    them up to its attempt timeout.
+  - The command of the write starts with `IF @@TRANCOUNT <> 1 THROW 50000, …`, in the same round
+    trip. It stops the command before its first statement unless the session is in exactly one
+    transaction. So a nested `BEGIN TRANSACTION` of the handler fails the write as a
+    `SqlException`, a counted failure of the attempt. After such a nested begin, the worker's
+    commit would only lower the count and commit nothing.
+  - After the handler's own `COMMIT`, or a caught error that rolls the whole transaction back, its
+    later statements run in autocommit and commit at once. Such an error is a deadlock (1205), an
+    error that aborts the batch and rolls the transaction back, such as a conversion error, or any
+    error under `SET XACT_ABORT ON`.
+  - Many errors, such as a constraint violation or a lock timeout, undo only their statement and
+    leave the transaction open. So a handler that swallowed one commits the rest of its writes with
+    the outcome.
+  - An enqueue in the handler's transaction keeps the row of its key's item, or of the item it adds,
+    locked until the commit, as an application's enqueue does. A heartbeat skips that item, and a
+    fenced write of it in another transaction waits for the commit.
+  - The outcome's write may end as a deadlock victim (1205). In the handler's transaction that is a
+    failure of the attempt, counted and written in a transaction of the store's own.
 
 The filtered indexes stand for PostgreSQL's partial ones, and the checks are spelled out, because
-T-SQL does not compare two conditions. `datetime2(6)` keeps microseconds, in UTC, and the collation
-`Latin1_General_100_BIN2` compares UTF-16 code units, as `StringComparer.Ordinal` does, so a
-character outside the Basic Multilingual Plane sorts before U+E000–U+FFFF. The primary key of
-`moltaro_work_scope` ignores a duplicate (`IGNORE_DUP_KEY = ON`), because a claim that checked for
-the scope's row first would read its snapshot: of two claims that race for one free scope, the
-second waits for the first one's row and, once it committed, leaves its item out with a warning
-instead of failing with a unique violation.
+T-SQL does not compare two conditions.
+
+`datetime2(6)` keeps microseconds, in UTC. The collation `Latin1_General_100_BIN2` compares UTF-16
+code units, as `StringComparer.Ordinal` does, so a character outside the Basic Multilingual Plane
+sorts before U+E000–U+FFFF.
+
+The primary key of `moltaro_work_scope` ignores a duplicate (`IGNORE_DUP_KEY = ON`), because a
+claim that checked for the scope's row first would read its snapshot. Of two claims that race for
+one free scope, the second waits for the first one's row. Once that row committed, the second
+leaves its item out with a warning instead of failing with a unique violation.
 
 ## MySQL
 
@@ -715,67 +852,81 @@ instead of failing with a unique violation.
   [`version-1.sql`](../src/Moltaro.Work.MySql/Schema/version-1.sql) and
   [`version-2.sql`](../src/Moltaro.Work.MySql/Schema/version-2.sql) in
   `src/Moltaro.Work.MySql/Schema`, which `MySqlWorkStore.GetSchemaScript(1)` and `(2)` return.
-  `ApplySchemaAsync` applies the steps that the database lacks; an application with a migration
-  tool of its own applies each once with that tool instead. MySQL commits every `CREATE TABLE` at
-  once, also inside a transaction, so a script or a call of `ApplySchemaAsync` that fails halfway
-  leaves the tables it created behind. Each script creates each table only where it is missing and
-  writes its version last, after its last table, so a version proves the tables of its step, and
-  the script applied again, by `ApplySchemaAsync` where the version is missing or earlier or by the
-  migration tool, completes what a run that failed halfway left. The version write of version 2
-  inserts the row 2 where it is missing and deletes the row 1. A run of the script of version 1
-  that began before another call reached version 2 may insert its row 1 after that write: the
-  store reads the highest version, so that row changes nothing for it, and the next
-  `ApplySchemaAsync` deletes it. A step 2, of `ApplySchemaAsync` or a run of `version-2.sql`, that
-  stops between its insert and its delete leaves the rows 1 and 2 the same way, until the next
-  call of 0.2 or later. Until then a process of 0.1, which reads the row 1, starts on version 2
-  and claims and writes items, because version 2 only adds a table, but the items it gives up are
-  never reported, as "0.1 beside version 2" says. The tables are created in the connection's
-  database, its default schema, where the store looks for them.
+  - `ApplySchemaAsync` applies the steps that the database lacks. An application with a migration
+    tool of its own applies each once with that tool instead.
+  - MySQL commits every `CREATE TABLE` at once, also inside a transaction. So a script or a call of
+    `ApplySchemaAsync` that fails halfway leaves the tables it created behind.
+  - Each script creates each table only where it is missing and writes its version last, after its
+    last table. So a version proves the tables of its step. The script applied again completes
+    what a run that failed halfway left, by `ApplySchemaAsync` where the version is missing or
+    earlier or by the migration tool.
+  - The version write of version 2 inserts the row 2 where it is missing and deletes the row 1.
+  - A run of the script of version 1 that began before another call reached version 2 may insert
+    its row 1 after that write. The store reads the highest version, so that row changes nothing
+    for it, and the next `ApplySchemaAsync` deletes it.
+  - A step 2, of `ApplySchemaAsync` or a run of `version-2.sql`, that stops between its insert and
+    its delete leaves the rows 1 and 2 the same way, until the next call of 0.2 or later.
+  - Until then a process of 0.1, which reads the row 1, starts on version 2 and claims and writes
+    items, because version 2 only adds a table. But the items it gives up are never reported, as
+    "0.1 beside version 2" says.
+  - The tables are created in the connection's database, its default schema, where the store looks
+    for them.
 - **Isolation.** The store's own transactions run at READ COMMITTED, which it sets on each. The
-  caller's transaction of an enqueue may run at any isolation. MySqlConnector sets the level of
-  each transaction it begins for the session, REPEATABLE READ where none is named, so only a
-  statement outside such a transaction, on a pooled connection that the store used, runs at READ
-  COMMITTED instead of the server's default, unless the pool resets its connections, as
-  `ConnectionReset`, on by default, makes it do.
+  caller's transaction of an enqueue may run at any isolation.
+  - MySqlConnector sets the level of each transaction it begins for the session, REPEATABLE READ
+    where none is named.
+  - So only a statement outside such a transaction, on a pooled connection that the store used,
+    runs at READ COMMITTED instead of the server's default. That holds unless the pool resets its
+    connections, as `ConnectionReset`, on by default, makes it do.
 - **Rights.** The store's own operations pass ids from one statement to the next through a
   temporary table of the session. So the database user needs, besides its rights on the tables, the
   right CREATE TEMPORARY TABLES. Without it they fail with error 1044. A batch enqueue passes its
   requests and their results through such a table on the caller's connection. So the user through
   which an application enqueues a batch needs that right too. A single enqueue does not need it.
-- **The claim's now.** Each statement of a command has its own `UTC_TIMESTAMP(6)`, so the claim's
-  lock statement writes its now into each candidate it records in the temporary table, and the
-  command's last `SELECT` reads that now from there for the next due time and the due report: each
-  item is either due at the lock statement's now, and so claimable by it, or counted by the last `SELECT`.
-  The command uses no user variable, which MySqlConnector refuses unless the connection string sets
-  `AllowUserVariables`. A claim that locked nothing takes its last statement's own now, and a look
-  follows it, because it took fewer than its count.
+- **The claim's now.** Each statement of a command has its own `UTC_TIMESTAMP(6)`.
+  - So the claim's lock statement writes its now into each candidate it records in the temporary
+    table. The command's last `SELECT` reads that now from there for the next due time and the due
+    report.
+  - Each item is thus either due at the lock statement's now, and so claimable by it, or counted by
+    the last `SELECT`.
+  - The command uses no user variable, which MySqlConnector refuses unless the connection string
+    sets `AllowUserVariables`.
+  - A claim that locked nothing takes its last statement's own now, and a look follows it, because
+    it took fewer than its count.
 - **The active keys.** Two tables stand for the item table's `active_key`. A row of
   `moltaro_work_active_key` exists exactly while an item holds its key, and its primary key on
   `queue` and `item_key` is the one mechanism of one item per key. A row of
   `moltaro_work_key_item`, with the same primary key, names the item that holds the key. The
   script says why each is a table of its own.
-- **The enqueue.** An enqueue is one round trip in the caller's transaction. No claim, heartbeat or
-  delete waits for the caller's transaction, nor a fenced write of another item; a fenced write of
-  the item that the caller wrote into waits for it, by design, and so does a second enqueue of its
-  key, which, once that transaction committed, enqueues into the same item. A write of a holder
-  whose lease was reclaimed, of a key that a caller enqueued again, waits for that caller's
-  transaction before it is refused. Enqueues of other keys wait for it in two cases. At REPEATABLE
-  READ and SERIALIZABLE, InnoDB may copy the record locks of an enqueue that meets its key's rows,
-  or deleted rows of its key not purged yet, as gap locks when a page of the key tables splits:
-  enqueues of new keys, of any queue, that sort next to the locked row then wait for the caller's
-  transaction, and concurrent transactions that each make many such enqueues may deadlock (1213),
-  which the caller retries as "Errors" of [the provider contract](#the-provider-contract) says. When
-  two enqueues race for one new key and the first rolls back, the second keeps a gap lock until its
-  transaction ends, at READ COMMITTED as at REPEATABLE READ, and enqueues, and requeues, of keys
-  that sort into that gap wait for it, the first keys of the next queue among them. An enqueue
-  without a key is the insert of the item alone.
+- **The enqueue.** An enqueue is one round trip in the caller's transaction.
+  - No claim, heartbeat or delete waits for the caller's transaction, nor a fenced write of another
+    item.
+  - A fenced write of the item that the caller wrote into waits for it, by design. So does a second
+    enqueue of its key, which, once that transaction committed, enqueues into the same item.
+  - A write of a holder whose lease was reclaimed, of a key that a caller enqueued again, waits for
+    that caller's transaction before it is refused.
+
+  Enqueues of other keys wait for it in two cases:
+  1. At REPEATABLE READ and SERIALIZABLE, InnoDB may copy the record locks of an enqueue as gap
+     locks when a page of the key tables splits. That is an enqueue that meets its key's rows, or
+     deleted rows of its key not purged yet. Enqueues of new keys, of any queue, that sort next to
+     the locked row then wait for the caller's transaction. Concurrent transactions that each make
+     many such enqueues may deadlock (1213), which the caller retries as "Errors" of
+     [the provider contract](#the-provider-contract) says.
+  2. When two enqueues race for one new key and the first rolls back, the second keeps a gap lock
+     until its transaction ends, at READ COMMITTED as at REPEATABLE READ. Enqueues, and requeues,
+     of keys that sort into that gap wait for it, the first keys of the next queue among them.
+
+  An enqueue without a key is the insert of the item alone.
 - **`LAST_INSERT_ID()`.** An enqueue, single or a batch, leaves the session's `LAST_INSERT_ID()`
-  at a value of the store's. So an application that needs the id of its own insert reads it before
-  the enqueue. A failed multi-row insert can change it too, though it inserted nothing, so an
-  application reads it right after its own insert succeeded. The enqueue carries the item it meets
-  through it, as ten times its id plus its state. That overflows above the id
-  922,337,203,685,477,580, reached only by an `AUTO_INCREMENT` set that high by hand. Every enqueue
-  that meets its key then fails with 1690, while new keys and items without a key are still added.
+  at a value of the store's.
+  - So an application that needs the id of its own insert reads it before the enqueue.
+  - A failed multi-row insert can change it too, though it inserted nothing. So an application
+    reads it right after its own insert succeeded.
+  - The enqueue carries the item it meets through it, as ten times its id plus its state. That
+    overflows above the id 922,337,203,685,477,580, reached only by an `AUTO_INCREMENT` set that
+    high by hand. Every enqueue that meets its key then fails with 1690, while new keys and items
+    without a key are still added.
 - **The batch enqueue.** One command in the caller's transaction. Its steps:
   1. The requests travel as one JSON parameter, an array per request, which `JSON_TABLE` reads.
      Their texts are escaped as a reason of the outcomes of a batch is.
@@ -814,20 +965,25 @@ instead of failing with a unique violation.
   alone. Creating it commits nothing.
 - **Errors of an enqueue.** At any isolation an enqueue may fail as a deadlock (1213), or after
   waiting out `innodb_lock_wait_timeout` (1205) for a row that another transaction holds. Both
-  errors reach the caller as a `MySqlException`. After a deadlock MySQL has rolled the transaction
-  back; after a lock wait timeout it has undone that statement alone, unless
-  `innodb_rollback_on_timeout` is on. So on MySQL a transaction can still commit after a statement
-  failed, and one that commits after its enqueue failed, instead of rolling back as "Errors" of
-  [the provider contract](#the-provider-contract) asks, may leave an item that no write can end and
-  a second active item of its key.
+  errors reach the caller as a `MySqlException`.
+  - After a deadlock MySQL has rolled the transaction back.
+  - After a lock wait timeout it has undone that statement alone, unless
+    `innodb_rollback_on_timeout` is on.
+
+  So on MySQL a transaction can still commit after a statement failed. "Errors" of
+  [the provider contract](#the-provider-contract) asks the caller to roll back after a failed
+  enqueue. A transaction that commits instead may leave an item that no write can end and a second
+  active item of its key.
 - **Cancellation.** MySqlConnector reports the cancellation of a command it sent as an
-  `OperationCanceledException`, but sometimes as a `MySqlException`: of error 1317 (query
-  interrupted), of error 1105 when the cancellation interrupted an update of several tables, or of
-  error -1 when the cancellation itself timed out. That is the caller's cancellation, not a
-  database error.
+  `OperationCanceledException`, but sometimes as a `MySqlException`:
+  - of error 1317 (query interrupted);
+  - of error 1105 when the cancellation interrupted an update of several tables;
+  - of error -1 when the cancellation itself timed out.
+
+  That is the caller's cancellation, not a database error.
 - **A claim in a deadlock.** When a claim that inserted the row of a scope rolls back while two
-  other claims of the queue wait for that row, InnoDB keeps their locks on it as gap locks, and one
-  of the two fails as a deadlock victim (1213), as a `MySqlException`: its worker reports it
+  other claims of the queue wait for that row, InnoDB keeps their locks on it as gap locks. One of
+  the two then fails as a deadlock victim (1213), as a `MySqlException`. Its worker reports it
   through `Failed` and claims again after its `FailureDelay`.
 - **The outcomes of a batch.** One command.
   - The outcomes travel as one JSON parameter, an array per outcome, which `JSON_TABLE` reads.
@@ -851,36 +1007,44 @@ instead of failing with a unique violation.
     deletes of the key's rows and of the scope rows come after every lock.
   - A caller's enqueue of the batch's keys out of key order may end it as a deadlock (1213).
 - **The handler's transaction.** `BeginTransactionAsync` opens a connection of the store's own and
-  begins at READ COMMITTED, which MySqlConnector sets for the session. MySqlConnector does not see a
-  transaction end by a statement of the session, by a statement that commits implicitly or by a
-  deadlock, and would run a later command in autocommit, where each statement of a fenced write
-  commits alone. So a fenced write in a given transaction starts with
-  `SAVEPOINT moltaro_work_in_transaction; RELEASE SAVEPOINT moltaro_work_in_transaction;`, two
-  statements more in its one command: in autocommit the savepoint ends with its statement, the
-  release fails with error 1305, and MySQL stops the command before its first lock. That relies on
-  the session's `autocommit = 1`, MySQL's default, which MySqlConnector does not set: on a server
-  that sets `autocommit = 0` globally, a statement after the transaction ended begins a new one, and
-  the check passes. After the handler's own `COMMIT`, a deadlock (1213) that it caught or a
-  statement that commits implicitly, its later statements run in autocommit and commit at once. The
-  write passes the items it locks through the session's temporary table `moltaro_work_step`, as the
-  store's own operations do, here on the handler's connection, so the handler leaves a table of that
-  name alone; creating a temporary table commits nothing. An enqueue in the handler's transaction
-  locks as "The enqueue" says, until the commit: an enqueue of a new key that raced another keeps
-  its gap lock until then. A deadlock (1213) rolls the whole transaction back, while a lock wait
-  timeout (1205) undoes its statement alone, so a handler that swallowed one commits the rest of its
-  writes with the outcome. The outcome's write may end as a deadlock (1213): in the handler's
-  transaction a failure of the attempt, counted and written in a transaction of the store's own.
+  begins at READ COMMITTED, which MySqlConnector sets for the session.
+  - MySqlConnector does not see a transaction end by a statement of the session, by a statement
+    that commits implicitly or by a deadlock. It would run a later command in autocommit, where
+    each statement of a fenced write commits alone.
+  - So a fenced write in a given transaction starts with
+    `SAVEPOINT moltaro_work_in_transaction; RELEASE SAVEPOINT moltaro_work_in_transaction;`, two
+    statements more in its one command. In autocommit the savepoint ends with its statement, the
+    release fails with error 1305, and MySQL stops the command before its first lock.
+  - That relies on the session's `autocommit = 1`, MySQL's default, which MySqlConnector does not
+    set. On a server that sets `autocommit = 0` globally, a statement after the transaction ended
+    begins a new one, and the check passes.
+  - After the handler's own `COMMIT`, a deadlock (1213) that it caught or a statement that commits
+    implicitly, its later statements run in autocommit and commit at once.
+  - The write passes the items it locks through the session's temporary table
+    `moltaro_work_step`, as the store's own operations do, here on the handler's connection. So
+    the handler leaves a table of that name alone. Creating a temporary table commits nothing.
+  - An enqueue in the handler's transaction locks as "The enqueue" says, until the commit. An
+    enqueue of a new key that raced another keeps its gap lock until then.
+  - A deadlock (1213) rolls the whole transaction back, while a lock wait timeout (1205) undoes its
+    statement alone. So a handler that swallowed one commits the rest of its writes with the
+    outcome.
+  - The outcome's write may end as a deadlock (1213). In the handler's transaction that is a
+    failure of the attempt, counted and written in a transaction of the store's own.
 
 MySQL has no partial index. The waiting, held, ended and scoped indexes begin with `queue` and then
 `state`, which the partial indexes of the other databases filter on or, for the ended one, have as
-their second column as well. Without a partial index the ended index holds every row, so it is
-updated on every change of an item's state, the price of a retention that reads a range of its own
-per state. The scoped index, `queue`, `state`, `scope`, `due_at` and `id`, holds every row as well,
-so every enqueue and every change of an item's state updates it, the price of a scoped claim that
-checks with one seek that no earlier due item of an item's scope waits. Because the four indexes
-hold every row, the counts of the waiting and the dead items that `GetNextDueAsync` returns read
-the range of their state in whichever of them the optimizer picks, the dead items up to 10,001.
-`datetime(6)` keeps microseconds and holds UTC, because it has no time zone. The collations
-`ascii_bin` and `utf8mb4_0900_bin` compare bytes and code points, so U+E000–U+FFFF sort before a
-character outside the Basic Multilingual Plane, where SQL Server and `StringComparer.Ordinal` put
-them after it, and `utf8mb4_0900_bin` does not pad.
+their second column as well.
+- Without a partial index the ended index holds every row. So it is updated on every change of an
+  item's state, the price of a retention that reads a range of its own per state.
+- The scoped index, `queue`, `state`, `scope`, `due_at` and `id`, holds every row as well. So every
+  enqueue and every change of an item's state updates it, the price of a scoped claim that checks
+  with one seek that no earlier due item of an item's scope waits.
+- Because the four indexes hold every row, the counts of the waiting and the dead items that
+  `GetNextDueAsync` returns read the range of their state in whichever of them the optimizer
+  picks. The dead items are counted up to 10,001.
+
+`datetime(6)` keeps microseconds and holds UTC, because it has no time zone.
+
+The collations `ascii_bin` and `utf8mb4_0900_bin` compare bytes and code points. So U+E000–U+FFFF
+sort before a character outside the Basic Multilingual Plane, where SQL Server and
+`StringComparer.Ordinal` put them after it. `utf8mb4_0900_bin` does not pad.

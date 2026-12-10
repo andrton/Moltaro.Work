@@ -65,6 +65,8 @@ internal static class HandlingInBatches
         {
             WorkTransaction work = client.Join(transaction);
 
+            // One change per item, enqueued one by one; sample 17 shows the batch enqueue, which writes many items in
+            // one command.
             foreach (LineChange change in changes)
             {
                 await work.EnqueueAsync(Queues.OrderLineChanges, payload: change.ToPayload(), cancellationToken: cancellationToken);

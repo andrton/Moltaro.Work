@@ -119,13 +119,18 @@ internal static class Queues
 }
 ```
 
-Write the handler of its items. It may run more than once for an item, so it is idempotent.
-Besides `Completed` it can return `WorkHandlerResult.Retry(reason)`,
-`WorkHandlerResult.GiveUp(reason)` or `WorkHandlerResult.Defer(delay)`, and its optional
-`HandleDeadAsync` is called for each item that becomes dead, with the exceptions that
-[the guide](docs/guide.md#reporting-a-dead-item) names. The container creates it for every item, so it takes
-the application's services in its constructor; this one takes the application's lifetime and
-stops the application, because the sample ends there:
+Write the handler of its items:
+
+- It may run more than once for an item, so it is idempotent.
+- Besides `Completed`, it can return `WorkHandlerResult.Retry(reason)`,
+  `WorkHandlerResult.GiveUp(reason)` or `WorkHandlerResult.Defer(delay)`.
+- Its optional `HandleDeadAsync` is called for each item that becomes dead, with the exceptions
+  that [the guide](docs/guide.md#reporting-a-dead-item) names.
+- The container creates it for every item, so it takes the application's services in its
+  constructor.
+
+This one takes the application's lifetime and stops the application, because the sample ends
+there:
 
 ```csharp
 internal sealed class PriceListHandler(IHostApplicationLifetime lifetime) : IWorkHandler
@@ -316,10 +321,16 @@ Times depend on the machine. The program in `src/Moltaro.Work.Measurements` meas
 | Items per second that one worker drains, without a scope | 219 | 116 | 83 |
 | Items per second that one worker drains, in 1,000 scopes | 232 | 102 | 80 |
 
-Measured on 6 December 2026, and the question over dead items on 8 December, on an Intel Core i9-13900H with 20 logical processors, Windows
-10.0.26300 and .NET 10.0.15, with PostgreSQL 15.20, SQL Server 2019 CU32-GDR (15.0.4510.2) and
-MySQL 8.4.13 in Docker on the same machine, through Npgsql 10.0.0, Microsoft.Data.SqlClient
-6.1.1 and MySqlConnector 2.6.1.
+Measured:
+
+- on 6 December 2026, and the question over dead items on 8 December;
+- on an Intel Core i9-13900H with 20 logical processors;
+- on Windows 10.0.26300 and .NET 10.0.15;
+- with PostgreSQL 15.20, SQL Server 2019 CU32-GDR (15.0.4510.2) and MySQL 8.4.13, in Docker on
+  the same machine;
+- through Npgsql 10.0.0, Microsoft.Data.SqlClient 6.1.1 and MySqlConnector 2.6.1.
+
+What each row measures:
 
 - **From a due time:** an item falls due while a worker is idle; the median and the largest
   of 20. The target is one second.
@@ -331,14 +342,20 @@ MySQL 8.4.13 in Docker on the same machine, through Npgsql 10.0.0, Microsoft.Dat
 - **The question for the next due time:** the statement an idle worker sends once per idle
   bound, over 100,000 waiting items; the mean of 10. Its cost grows with the waiting items, and
   with the dead items up to 10,001, which a worker counts at every look, as the next item says.
-- **The question over dead items:** the same statement at a queue that keeps 20,000 dead items and
-  nothing waiting, given up through the store, in turn with as many at an empty queue; the median of
-  100 each. It counts the dead items up to 10,001, which means more than 10,000, so more of them
-  cost no more. A backlog of waiting items fills a busy worker's lanes, so that it looks about once
-  per idle bound; dead items fill none, so a worker that keeps up with its queue pays this count at
-  every look: after each attempt or report that frees a lane when its last claim found nothing more,
-  after each claim that took fewer items than it asked for or take that took fewer reports than its
-  free lanes, and after every batch of a delete pass, besides the look at each idle bound.
+- **The question over dead items:** the same statement at a queue that keeps 20,000 dead items,
+  given up through the store, and nothing waiting. It ran in turn with as many at an empty queue,
+  and the figures are the median of 100 each.
+
+  It counts the dead items up to 10,001, which means more than 10,000, so more of them cost no
+  more.
+
+  A backlog of waiting items fills a busy worker's lanes, so that it looks about once per idle
+  bound. Dead items fill none, so a worker that keeps up with its queue pays this count at every
+  look, besides the look at each idle bound:
+  - after each attempt or report that frees a lane when its last claim found nothing more;
+  - after each claim that took fewer items than it asked for;
+  - after each take that took fewer reports than its free lanes;
+  - after every batch of a delete pass.
 - **Enqueues per second:** 20 transactions at once, each enqueuing 5,000 new keys, without a
   scope and in 1,000 scopes. On SQL Server concurrent enqueues wait for each other in tempdb,
   as [storage](docs/storage.md#sql-server) says.
@@ -348,9 +365,9 @@ MySQL 8.4.13 in Docker on the same machine, through Npgsql 10.0.0, Microsoft.Dat
   other scopes, it reads each of them, as
   [storage](docs/storage.md#the-provider-contract) says.
 - **Drains:** one worker of 20 lanes, whose handler completes at once, takes 20,000 items from
-  a backlog of 100,000. Items per second is 20,000 divided by the seconds the drain took:
-  91.2 and 86.1 on PostgreSQL, 172.9 and 196.8 on SQL Server, 240.1 and 250.5 on MySQL. A
-  drain by more than one worker is not measured.
+  a backlog of 100,000. Items per second is 20,000 divided by the seconds the drain took. The
+  drains took 91.2 s and 86.1 s on PostgreSQL, 172.9 s and 196.8 s on SQL Server, and 240.1 s
+  and 250.5 s on MySQL. A drain by more than one worker is not measured.
 
 To measure on another machine, run `dotnet run --project Moltaro.Work.Measurements -c Release`
 from `src`, with the variables of [Building](#building).
@@ -377,12 +394,15 @@ worker's. Counted on the client, per item; the round trips follow from the count
   handler's update and the completion. The worker claims for each lane that an attempt frees,
   so each item here has a claim of its own.
 - **Round trips** follow from the counts by each driver's rule. A command is one round trip,
-  however many statements it holds, and so is a commit. Npgsql sends a BEGIN with the next
-  command, so PostgreSQL with the option off costs 3 + 3 = 6. Microsoft.Data.SqlClient and
-  MySqlConnector send a begin as a request of its own, so SQL Server costs 3 + 3 + 3 = 9.
-  MySqlConnector also resets each connection it takes from the pool with a request of its own
-  before it hands it out, so MySQL costs 3 + 3 + 3 + 3 = 12; Npgsql and SqlClient send that
-  reset with the connection's next request. The hundredths are the worker's few other operations.
+  however many statements it holds, and so is a commit. With the option off:
+  - Npgsql sends a BEGIN with the next command, so PostgreSQL costs 3 + 3 = 6.
+  - Microsoft.Data.SqlClient sends a begin as a request of its own, so SQL Server costs
+    3 + 3 + 3 = 9.
+  - MySqlConnector sends a begin as a request of its own too. It also resets each connection it
+    takes from the pool with a request of its own before it hands it out, so MySQL costs
+    3 + 3 + 3 + 3 = 12. Npgsql and SqlClient send that reset with the connection's next request.
+
+  The hundredths are the worker's few other operations.
 - **Items per second** is 5,000 divided by the seconds the drain took, in the run of 6 December
   2026 named above. With the option on, PostgreSQL drains 305 items per second against 247 and
   MySQL 99 against 74. On SQL Server the rate stays about the same in this run, 118 against

@@ -78,19 +78,44 @@
 <main>
   <h1>How the library is built</h1>
 
-  <p class="lead">An explanation for a developer who uses the library, not a specification. The rules are <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#2-what-it-is">concept §2, "What it is"</a>, <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#4-providers">§4, "Providers"</a> and <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#5-hosting">§5, "Hosting"</a>, and principle 12 of <a href="https://github.com/andrton/Moltaro.Work/blob/main/AGENTS.md#architectural-principles"><code>AGENTS.md</code></a>. The same text without its figure is in <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/explanations/architecture.md">architecture.md</a>. How the library works at run time is the subject of the other explanations: <a href="claim-lease-fence.html">How an item is claimed, leased and fenced</a>, <a href="waking.html">How a worker wakes without polling</a>, <a href="handler-transaction.html">How a handler's writes commit with its item</a>, <a href="batches.html">How a worker runs a batch</a> and <a href="shapes.html">The three shapes</a>.</p>
+  <p class="lead">An explanation for a developer who uses the library, not a specification. The same text without its figure is in <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/explanations/architecture.md">architecture.md</a>.</p>
 
-  <p class="tests">A test of each test project checks the dependencies of its library.</p>
+  <p>Where to find the rest:</p>
+
+  <ul>
+    <li><b>The rules:</b> <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#2-what-it-is">concept §2, "What it is"</a>, <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#4-providers">§4, "Providers"</a> and <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#5-hosting">§5, "Hosting"</a>, and principle 12 of <a href="https://github.com/andrton/Moltaro.Work/blob/main/AGENTS.md#architectural-principles"><code>AGENTS.md</code></a>.</li>
+    <li>
+      <b>How the library works at run time:</b> the other explanations.
+      <ul>
+        <li><a href="claim-lease-fence.html">How an item is claimed, leased and fenced</a></li>
+        <li><a href="waking.html">How a worker wakes without polling</a></li>
+        <li><a href="handler-transaction.html">How a handler's writes commit with its item</a></li>
+        <li><a href="batches.html">How a worker runs a batch</a></li>
+        <li><a href="shapes.html">The three shapes</a></li>
+      </ul>
+    </li>
+  </ul>
 
   <h2>The idea</h2>
 
   <blockquote>A database-neutral core holds the rules. A provider package per database holds its SQL and its schema. A thin hosting package registers queues and workers in a .NET generic host. Dependencies point one way: towards the core, and from it only to .NET and Moltaro.Signals.</blockquote>
 
+  <p>A test in each test project checks that its library references only the assemblies it may depend on.</p>
+
   <p>There is nothing else to run: the items live in the application's own database, and the workers run in the application's own processes.</p>
 
   <h2>At a glance</h2>
 
-  <p>The figure shows the five packages as boxes, with an arrow from a package to each package it depends on. The core in the middle depends on .NET and on Moltaro.Signals. Each provider depends on the core and on the driver of its database; the SQL Server provider also depends on System.Security.Cryptography.Pkcs, which the figure leaves out and the table below names. The hosting package depends on the core and on the hosting abstractions of .NET. The application, at the top, depends on the core, on one provider and, in a generic host, on the hosting package; nothing of the library depends on it.</p>
+  <p>The figure shows the five packages as boxes. An arrow points from a package to each package it depends on:</p>
+
+  <ul>
+    <li><b>The core,</b> in the middle, depends on .NET and on Moltaro.Signals.</li>
+    <li><b>Each provider</b> depends on the core and on the driver of its database. The SQL Server provider also depends on System.Security.Cryptography.Pkcs, which the figure leaves out and the table below names.</li>
+    <li><b>The hosting package</b> depends on the core and on the hosting abstractions of .NET.</li>
+    <li><b>The application,</b> at the top, depends on the core, on one provider and, in a generic host, on the hosting package.</li>
+  </ul>
+
+  <p>Nothing of the library depends on the application.</p>
 
   <figure>
     <svg viewBox="0 0 900 480" role="img" aria-label="The application depends on the core, Moltaro.Work, on one provider and, in a generic host, on Moltaro.Work.Hosting. Moltaro.Work.Hosting depends on the core and on the hosting abstractions of .NET; Moltaro.Work.PostgreSql on the core and Npgsql; Moltaro.Work.SqlServer on the core and Microsoft.Data.SqlClient; Moltaro.Work.MySql on the core and MySqlConnector. Inside the core, the public contract and the worker use the pure decisions of the folder Policy. The core depends on .NET and on Moltaro.Signals. Nothing of the library depends on the application.">
@@ -177,21 +202,76 @@
   <h2>Inside the core</h2>
 
   <ul>
-    <li><b>The public contract.</b> The queue declaration, <code>WorkQueue</code>; the client, <code>WorkClient</code>, and the transaction it joins, <code>WorkTransaction</code>, for enqueues, one or a batch, and the wake; the handlers, <code>IWorkHandler</code> for one item per call and <code>IWorkBatchHandler</code> for a batch of items, and their result; the options and the results; and the provider contract, <code>IWorkStore</code>.</li>
-    <li><b>The worker.</b> <code>WorkWorker</code> claims, runs handlers on its lanes, keeps their leases, writes their outcomes, takes the reports of dead items and runs them on its lanes too, deletes expired items and waits for its queue's signal. In a queue whose <code>HandleInTransaction</code> is on, it begins a transaction for each attempt, hands it to the handler, and writes the outcome in it before it commits it. Over a batch handler, one claim takes items for all its free lanes, each lane runs one call with a batch of them, and the outcomes of a batch are one command of the store, each fenced on its own, as <a href="batches.html">How a worker runs a batch</a> shows. It sends every statement through <code>IWorkStore</code> and knows no SQL.</li>
-    <li><b>The decisions,</b> in the folder <code>Policy</code>: what becomes of an attempt, also of each item of a batch, when a lease ends and how long the worker waits. They take the time as input, depend on nothing else of the library, and are tested without a database. The worker asks them; they never ask the worker.</li>
+    <li>
+      <b>The public contract:</b>
+      <ul>
+        <li>the queue declaration, <code>WorkQueue</code>;</li>
+        <li>the client, <code>WorkClient</code>, and the transaction it joins, <code>WorkTransaction</code>, for enqueues, one or a batch, and the wake;</li>
+        <li>the handlers, <code>IWorkHandler</code> for one item per call and <code>IWorkBatchHandler</code> for a batch of items, and their result;</li>
+        <li>the options and the results;</li>
+        <li>the provider contract, <code>IWorkStore</code>.</li>
+      </ul>
+    </li>
+    <li>
+      <p><b>The worker.</b> <code>WorkWorker</code>:</p>
+      <ul>
+        <li>claims, runs handlers on its lanes, keeps their leases and writes their outcomes;</li>
+        <li>takes the reports of dead items and runs them on its lanes too;</li>
+        <li>deletes expired items;</li>
+        <li>waits for its queue's signal.</li>
+      </ul>
+      <p>In a queue whose <code>HandleInTransaction</code> is on, it begins a transaction for each attempt and hands it to the handler. It writes the outcome in that transaction before it commits it.</p>
+      <p>Over a batch handler, one claim takes items for all its free lanes, and each lane runs one call with a batch of them. The outcomes of a batch are one command of the store, each fenced on its own, as <a href="batches.html">How a worker runs a batch</a> shows.</p>
+      <p>The worker sends every statement through <code>IWorkStore</code> and knows no SQL.</p>
+    </li>
+    <li>
+      <p><b>The decisions,</b> in the folder <code>Policy</code>:</p>
+      <ul>
+        <li>what becomes of an attempt, also of each item of a batch;</li>
+        <li>when a lease ends;</li>
+        <li>how long the worker waits.</li>
+      </ul>
+      <p>They take the time as input, depend on nothing else of the library, and are tested without a database. The worker asks them, and they never ask the worker.</p>
+    </li>
   </ul>
 
   <h2>The boundary between the core and a provider</h2>
 
-  <p><code>IWorkStore</code> is the provider contract: enqueue, one item or a batch in one command (<code>EnqueueManyAsync</code>), claim, heartbeat, the begin of a handler's transaction, the fenced writes, in that transaction or in one of the store's own, the outcomes of a batch in one command, requeue, the look, the delete of expired items, the take and the completion of the reports of dead items, and applying and checking the schema. Its tables are the items, the rows of the held scopes, the pending reports of dead items, which the give-up of an item that becomes dead writes, and the schema's version. <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md#the-provider-contract">Storage</a> says what each operation does to an item and to a report. A provider implements it once for its database, with that database's best SQL, and the same conformance suite runs against each provider on its real database. What one provider cannot keep is not a behavior of the library.</p>
+  <p><code>IWorkStore</code> is the provider contract. What the core asks of a provider:</p>
+
+  <ul>
+    <li>enqueue, one item or a batch in one command (<code>EnqueueManyAsync</code>);</li>
+    <li>claim;</li>
+    <li>heartbeat;</li>
+    <li>the begin of a handler's transaction;</li>
+    <li>the fenced writes, in that transaction or in one of the store's own;</li>
+    <li>the outcomes of a batch in one command;</li>
+    <li>requeue;</li>
+    <li>the look;</li>
+    <li>the delete of expired items;</li>
+    <li>the take and the completion of the reports of dead items;</li>
+    <li>applying and checking the schema.</li>
+  </ul>
+
+  <p>Its tables are:</p>
+
+  <ul>
+    <li>the items;</li>
+    <li>the rows of the held scopes;</li>
+    <li>the pending reports of dead items, which the give-up of an item that becomes dead writes;</li>
+    <li>the schema's version.</li>
+  </ul>
+
+  <p><a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md#the-provider-contract">Storage</a> says what each operation does to an item and to a report.</p>
+
+  <p>A provider implements <code>IWorkStore</code> once for its database, with that database's best SQL. The same conformance suite runs against each provider on its real database. What one provider cannot keep is not a behavior of the library.</p>
 
   <h2>What an application can rely on</h2>
 
   <ul>
-    <li><b>One core, three databases.</b> An application changes database by changing the provider package and its store; its queues, handlers and workers stay as they are, except the SQL that a handler writes itself, which changes with the database.</li>
+    <li><b>One core, three databases.</b> An application changes database by changing the provider package and its store. Its queues, handlers and workers stay as they are, except the SQL that a handler writes itself, which changes with the database.</li>
     <li><b>No dependency on the application.</b> No package of the library references an application, a framework of its own, an ORM or a broker.</li>
-    <li><b>A thin host.</b> Without <code>Moltaro.Work.Hosting</code>, an application creates its client and its workers itself, as sample 03 shows; the hosting package only registers them.</li>
+    <li><b>A thin host.</b> Without <code>Moltaro.Work.Hosting</code>, an application creates its client and its workers itself, as sample 03 shows. The hosting package only registers them.</li>
   </ul>
 </main>
 

@@ -44,9 +44,12 @@
   button:hover { border-color: var(--fg); }
   button:disabled { opacity: .45; cursor: default; }
   .count { color: var(--muted); font-size: .9rem; margin-left: auto; }
-  .caption { padding: 14px; border-top: 1px solid var(--line); min-height: 132px; }
+  .caption { padding: 4px 14px 12px; border-top: 1px solid var(--line); min-height: 112px; }
   details { margin: 12px 0 0; }
   summary { cursor: pointer; color: var(--muted); }
+  details.held { margin: 6px 0 12px; font-size: .9rem; }
+  details.held ul { margin: 4px 0; }
+  details.held li { margin: 2px 0; }
 
   /* the drawings */
   svg text { fill: var(--fg); font: 13px system-ui, -apple-system, "Segoe UI", sans-serif; }
@@ -92,9 +95,16 @@
 <main>
   <h1>The three shapes</h1>
 
-  <p class="lead">An explanation for a developer who uses the library, not a specification. The rules are <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#shapes">concept §3, "Shapes"</a>, and what an enqueue and a completion do to an item of each shape is <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md#the-provider-contract">the provider contract</a>. The same text without the animation is in <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/explanations/shapes.md">shapes.md</a>.</p>
+  <p class="lead">An explanation for a developer who uses the library, not a specification. The same text without the animation is in <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/explanations/shapes.md">shapes.md</a>.</p>
 
-  <p class="tests">The three diagrams below move through the steps of their shapes, and every step is held by a case of the conformance suite, which each provider passes on its real database.</p>
+  <p>Where to find the rest:</p>
+
+  <ul>
+    <li><b>The rules:</b> <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#shapes">concept §3, "Shapes"</a>.</li>
+    <li><b>What an enqueue and a completion do to an item of each shape:</b> <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md#the-provider-contract">the provider contract</a>.</li>
+  </ul>
+
+  <p class="tests">The three diagrams below move through the steps of their shapes. Every step is held by a case of the conformance suite, which each provider passes on its real database. The names of the cases are in folded blocks, after the steps they hold.</p>
 
   <h2>The idea</h2>
 
@@ -248,29 +258,121 @@
     <h3>Coalescing: one item per key</h3>
 
     <ol id="steps-1">
-      <li><b>Three enqueues are one item.</b> Three enqueues of the key <code>invoice-42</code> while its item waits leave that one item. Held by <code>EnqueueConformance.After_a_committed_enqueue_the_same_key_coalesces_into_its_item</code>.</li>
-      <li><b>The item runs.</b> A worker claims the item, and its handler reads the invoice's current state. Held by <code>WorkerConformance.A_commit_and_its_wake_start_the_handler_without_moving_a_clock</code>.</li>
-      <li><b>Enqueues during the run add one mark.</b> Two enqueues while the handler runs mark the item to run once more. Held by <code>ClaimsConformance.An_enqueue_while_the_item_is_held_makes_it_run_once_more_after_its_completion</code>.</li>
-      <li><b>Exactly one more run.</b> The completion makes the item wait again, and one more run follows, on the latest state. Held by the same case and by <code>WorkerConformance.A_completion_that_applies_a_mark_starts_the_item_again_without_a_signal</code>.</li>
-      <li><b>Then the item is deleted.</b> The enqueues during a run cost one more run, not one per enqueue. Held by <code>ClaimsConformance.An_enqueue_while_the_item_is_held_makes_it_run_once_more_after_its_completion</code>.</li>
+      <li>
+        <p class="cap"><b>Three enqueues are one item.</b> Three enqueues of the key <code>invoice-42</code> while its item waits leave that one item.</p>
+        <details class="held"><summary>Tests</summary>
+          <ul>
+            <li><code>EnqueueConformance</code><ul><li><code>After_a_committed_enqueue_the_same_key_coalesces_into_its_item</code></li></ul></li>
+          </ul>
+        </details>
+      </li>
+      <li>
+        <p class="cap"><b>The item runs.</b> A worker claims the item, and its handler reads the invoice's current state.</p>
+        <details class="held"><summary>Tests</summary>
+          <ul>
+            <li><code>WorkerConformance</code><ul><li><code>A_commit_and_its_wake_start_the_handler_without_moving_a_clock</code></li></ul></li>
+          </ul>
+        </details>
+      </li>
+      <li>
+        <p class="cap"><b>Enqueues during the run add one mark.</b> Two enqueues while the handler runs mark the item to run once more.</p>
+        <details class="held"><summary>Tests</summary>
+          <ul>
+            <li><code>ClaimsConformance</code><ul><li><code>An_enqueue_while_the_item_is_held_makes_it_run_once_more_after_its_completion</code></li></ul></li>
+          </ul>
+        </details>
+      </li>
+      <li>
+        <p class="cap"><b>Exactly one more run.</b> The completion makes the item wait again, and one more run follows, on the latest state.</p>
+        <details class="held"><summary>Tests</summary>
+          <ul>
+            <li><code>ClaimsConformance</code><ul><li><code>An_enqueue_while_the_item_is_held_makes_it_run_once_more_after_its_completion</code></li></ul></li>
+            <li><code>WorkerConformance</code><ul><li><code>A_completion_that_applies_a_mark_starts_the_item_again_without_a_signal</code></li></ul></li>
+          </ul>
+        </details>
+      </li>
+      <li>
+        <p class="cap"><b>Then the item is deleted.</b> The enqueues during a run cost one more run, not one per enqueue.</p>
+        <details class="held"><summary>Tests</summary>
+          <ul>
+            <li><code>ClaimsConformance</code><ul><li><code>An_enqueue_while_the_item_is_held_makes_it_run_once_more_after_its_completion</code></li></ul></li>
+          </ul>
+        </details>
+      </li>
     </ol>
 
     <h3>Log: one item per enqueue</h3>
 
     <ol id="steps-2">
-      <li><b>An enqueue is an item.</b> The enqueue of the mail for order 17 adds an item, which waits. Held by <code>ShapesConformance.Two_enqueues_without_a_key_are_two_items</code>.</li>
-      <li><b>Every enqueue is an item of its own.</b> The enqueues of the webhook for order 18 and of the mail for order 19 add two more items. Held by the same case.</li>
-      <li><b>Each item runs.</b> A worker claims each item, and its handler gets the item's payload. Held by <code>ShapesConformance.A_log_items_payload_reaches_its_handler</code>.</li>
-      <li><b>Each item is deleted after its run.</b> A log keeps no history. Held by <code>ShapesConformance.A_log_item_is_deleted_after_success</code>.</li>
+      <li>
+        <p class="cap"><b>An enqueue is an item.</b> The enqueue of the mail for order 17 adds an item, which waits.</p>
+        <details class="held"><summary>Tests</summary>
+          <ul>
+            <li><code>ShapesConformance</code><ul><li><code>Two_enqueues_without_a_key_are_two_items</code></li></ul></li>
+          </ul>
+        </details>
+      </li>
+      <li>
+        <p class="cap"><b>Every enqueue is an item of its own.</b> The enqueues of the webhook for order 18 and of the mail for order 19 add two more items.</p>
+        <details class="held"><summary>Tests</summary>
+          <ul>
+            <li><code>ShapesConformance</code><ul><li><code>Two_enqueues_without_a_key_are_two_items</code></li></ul></li>
+          </ul>
+        </details>
+      </li>
+      <li>
+        <p class="cap"><b>Each item runs.</b> A worker claims each item, and its handler gets the item's payload.</p>
+        <details class="held"><summary>Tests</summary>
+          <ul>
+            <li><code>ShapesConformance</code><ul><li><code>A_log_items_payload_reaches_its_handler</code></li></ul></li>
+          </ul>
+        </details>
+      </li>
+      <li>
+        <p class="cap"><b>Each item is deleted after its run.</b> A log keeps no history.</p>
+        <details class="held"><summary>Tests</summary>
+          <ul>
+            <li><code>ShapesConformance</code><ul><li><code>A_log_item_is_deleted_after_success</code></li></ul></li>
+          </ul>
+        </details>
+      </li>
     </ol>
 
     <h3>Run: kept with its outcome</h3>
 
     <ol id="steps-3">
-      <li><b>An enqueue adds a run.</b> An enqueue with the key <code>nightly-import</code> adds an item, which waits. Held by <code>EnqueueConformance.An_enqueue_of_a_log_or_run_key_that_an_active_item_has_reports_KeyActive_and_writes_nothing</code>.</li>
-      <li><b>The run runs.</b> A claim takes the item as its first attempt, and the item keeps the time of its claim. Held by <code>ShapesConformance.A_run_is_kept_finished_with_its_attempts_its_times_and_its_last_reason</code>.</li>
-      <li><b>The same key adds nothing.</b> A second enqueue with the key while the item is active adds nothing and reports <code>KeyActive</code>. Held by <code>EnqueueConformance.An_enqueue_of_a_log_or_run_key_that_an_active_item_has_reports_KeyActive_and_writes_nothing</code>.</li>
-      <li><b>The run is kept.</b> After success the item is kept with its outcome, completed, enqueued 10:00, finished 10:03, for the queue's finished retention. Held by <code>ShapesConformance.A_run_is_kept_finished_with_its_attempts_its_times_and_its_last_reason</code>.</li>
+      <li>
+        <p class="cap"><b>An enqueue adds a run.</b> An enqueue with the key <code>nightly-import</code> adds an item, which waits.</p>
+        <details class="held"><summary>Tests</summary>
+          <ul>
+            <li><code>EnqueueConformance</code><ul><li><code>An_enqueue_of_a_log_or_run_key_that_an_active_item_has_reports_KeyActive_and_writes_nothing</code></li></ul></li>
+          </ul>
+        </details>
+      </li>
+      <li>
+        <p class="cap"><b>The run runs.</b> A claim takes the item as its first attempt, and the item keeps the time of its claim.</p>
+        <details class="held"><summary>Tests</summary>
+          <ul>
+            <li><code>ShapesConformance</code><ul><li><code>A_run_is_kept_finished_with_its_attempts_its_times_and_its_last_reason</code></li></ul></li>
+          </ul>
+        </details>
+      </li>
+      <li>
+        <p class="cap"><b>The same key adds nothing.</b> A second enqueue with the key while the item is active adds nothing and reports <code>KeyActive</code>.</p>
+        <details class="held"><summary>Tests</summary>
+          <ul>
+            <li><code>EnqueueConformance</code><ul><li><code>An_enqueue_of_a_log_or_run_key_that_an_active_item_has_reports_KeyActive_and_writes_nothing</code></li></ul></li>
+          </ul>
+        </details>
+      </li>
+      <li>
+        <p class="cap"><b>The run is kept.</b> After success the item is kept with its outcome, completed, enqueued 10:00, finished 10:03, for the queue's finished retention.</p>
+        <details class="held"><summary>Tests</summary>
+          <ul>
+            <li><code>ShapesConformance</code><ul><li><code>A_run_is_kept_finished_with_its_attempts_its_times_and_its_last_reason</code></li></ul></li>
+          </ul>
+        </details>
+      </li>
     </ol>
 
   </details>
@@ -317,7 +419,7 @@
   <ul>
     <li><b>A coalescing item runs on the latest state.</b> Any number of enqueues while it waits are one item, and any number during a run are one more run; none is lost.</li>
     <li><b>A log item is handled once per enqueue,</b> at least once, and deleted after success.</li>
-    <li><b>A run is kept</b> with its status, attempts, times and last reason for the queue's finished retention, and an application reads that history from the table, as <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md#reading-the-tables">Reading the tables</a> shows.</li>
+    <li><b>A run is kept</b> with its status, attempts, times and last reason for the queue's finished retention. An application reads that history from the table, as <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md#reading-the-tables">Reading the tables</a> shows.</li>
     <li><b>A key of a log item or a run is free again</b> once its item finished or died. An item that must be handled at most once, ever, needs the application's own unique row, written in the same transaction.</li>
   </ul>
 </main>
@@ -342,15 +444,16 @@
   }
 
   // Steps through the figure: it plays on its own, one step every eight seconds, and stops at the last; the buttons
-  // step back and forth, and Play starts again. The caption of a step is its item of "All steps as text".
+  // step back and forth, and Play starts again. The caption of a step is the short text of its item of "All steps as
+  // text", with the item's folded tests.
   function player(count, show) {
     var $ = function (id) { return document.getElementById(id); };
-    var captions = document.querySelectorAll("details ol li");
+    var captions = document.querySelectorAll("ol[id^='steps'] > li");
     var at = 0, timer = null, STEP_MS = 8000;
 
     function render(forward) {
       show(at, forward);
-      $("caption").innerHTML = captions[at].innerHTML;
+      $("caption").innerHTML = captions[at].querySelector(".cap").outerHTML + captions[at].querySelector(".held").outerHTML;
       $("count").textContent = "Step " + (at + 1) + " of " + count;
       $("prev").disabled = at === 0;
       $("next").disabled = at === count - 1;

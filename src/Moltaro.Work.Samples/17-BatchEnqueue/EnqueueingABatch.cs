@@ -9,7 +9,9 @@ namespace Moltaro.Work.Samples.BatchEnqueue;
 // Many items in one command, in the frame of 02: one change of order 17, in the application's transaction, needs the
 // coalescing item of the order's summary and the log items of two notices, two queues of different shapes. One batch
 // enqueue writes the three items in one command, with one result per request, in their order; after the commit each
-// queue is woken once.
+// queue is woken once. The sample runs no worker, and no other sample handles these two queues, so their items stay in
+// the sample database: the summary's one waiting item, and two more notices for each run, which nothing runs or
+// deletes.
 internal static class EnqueueingABatch
 {
     public static async Task RunAsync(string connectionString, CancellationToken cancellationToken)
