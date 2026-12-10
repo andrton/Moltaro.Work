@@ -4,7 +4,7 @@ using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.TestSupport.Conformance;
 
-// The batch enqueue (R1–R3 of Epic 4 and the remarks of IWorkStore.EnqueueManyAsync): one command of the caller's
+// The batch enqueue (D18 and the remarks of IWorkStore.EnqueueManyAsync): one command of the caller's
 // transaction writes up to 1,000 requests of any queues and shapes, a revive among them; its effects and results are
 // those of the single enqueues of its requests in request order, whatever the requests share and whatever their keys,
 // scopes and payloads hold, and each result names the item of its request; a rollback leaves nothing; and the command

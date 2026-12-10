@@ -74,8 +74,8 @@ An entry is a table:
 | **Departure** | `WorkTransaction.EnqueueAsync` of a list, in `src/Moltaro.Work/WorkTransaction.cs`, refuses more than 1,000 requests, the constant `MaxRequests`, which no column fixes |
 | **Why** | One command's size, and the locks that one statement takes in the caller's transaction, a bound the claim shares |
 | **Kept small by** | A caller splits a longer list into several calls in the same transaction |
-| **Approved** | By the owner, 8 December 2026, with the plan of Epic 4 |
-| **Since** | Epic 4, S3 |
+| **Approved** | By the owner, 8 December 2026, with the contract of the batch enqueue |
+| **Since** | Release 0.5.0 |
 | **Until** | Permanent |
 
 ## Approved, not in force yet

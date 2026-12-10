@@ -3,7 +3,7 @@ using System.Globalization;
 
 namespace Moltaro.Work.TestSupport.Conformance;
 
-// The outcomes of a batch (R6 of Epic 4 and the remarks of IWorkStore.WriteOutcomesAsync): one command writes the
+// The outcomes of a batch (D18 and the remarks of IWorkStore.WriteOutcomesAsync): one command writes the
 // outcomes of a batch of any size and any mix of kinds; each outcome leaves the rows that its single write leaves, the
 // item's, its report's and its scope's, also for a coalescing item marked to run again, and its reason reaches the item
 // whole, whatever its characters, also in the largest batch, of 1,000 outcomes with reasons of 4,000 characters; each
