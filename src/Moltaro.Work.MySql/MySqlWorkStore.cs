@@ -1732,8 +1732,11 @@ public sealed class MySqlWorkStore : IWorkStore
                 return new WorkEnqueueResult(WorkEnqueueStatusEnum.Added, value);
             }
 
-            // The item that the key's row named: ten times its id plus the state it had before the enqueue.
-            return new WorkEnqueueResult(FoundStatus(coalescing, (int)(value % 10)), value / 10);
+            // The item that the key's row named: ten times its id plus the state it had before the enqueue. A dead
+            // coalescing item was revived, and so added.
+            bool revived = coalescing && value % 10 == 4;
+
+            return new WorkEnqueueResult(EnqueueStatus(shape, revived), value / 10);
         }
         catch (MySqlException exception) when (cancellationToken.IsCancellationRequested)
         {
@@ -1763,20 +1766,7 @@ public sealed class MySqlWorkStore : IWorkStore
             {
                 // FOR ORDINALITY counts from 1.
                 int position = (int)reader.GetInt64(0) - 1;
-                WorkEnqueueStatusEnum status;
-
-                if (reader.GetInt64(2) == 1)
-                {
-                    status = WorkEnqueueStatusEnum.Added;
-                }
-                else if (requests[position].Queue.Shape == WorkShapeEnum.Coalescing)
-                {
-                    status = WorkEnqueueStatusEnum.Coalesced;
-                }
-                else
-                {
-                    status = WorkEnqueueStatusEnum.KeyActive;
-                }
+                WorkEnqueueStatusEnum status = EnqueueStatus(requests[position].Queue.Shape, reader.GetInt64(2) == 1);
 
                 results[position] = new WorkEnqueueResult(status, reader.GetInt64(1));
             }
@@ -1789,16 +1779,16 @@ public sealed class MySqlWorkStore : IWorkStore
         }
     }
 
-    // The status of an enqueue into the item of its key, by the state the item had: a dead coalescing item was revived,
-    // and so added.
-    private static WorkEnqueueStatusEnum FoundStatus(bool coalescing, int state)
+    // The status of an enqueue, single or a request of a batch: added where it added or revived the item, and otherwise
+    // coalesced or dropped beside the active item of its key, by the shape of its queue.
+    private static WorkEnqueueStatusEnum EnqueueStatus(WorkShapeEnum shape, bool added)
     {
-        if (!coalescing)
+        if (added)
         {
-            return WorkEnqueueStatusEnum.KeyActive;
+            return WorkEnqueueStatusEnum.Added;
         }
 
-        return state == 4 ? WorkEnqueueStatusEnum.Added : WorkEnqueueStatusEnum.Coalesced;
+        return shape == WorkShapeEnum.Coalescing ? WorkEnqueueStatusEnum.Coalesced : WorkEnqueueStatusEnum.KeyActive;
     }
 
     // A fenced write that ends a hold, in one command of a transaction of the store's own: true when it changed the item
