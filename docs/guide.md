@@ -19,12 +19,11 @@ where they are missing or older, or by the application with the provider's scrip
 migration tool. The application owns the driver's data source that the store is created over, and
 disposes it.
 
-A worker of a queue whose `HandleInTransaction` is on, as
-[The handler's transaction](#the-handlers-transaction) says, holds a connection of that data
-source for each attempt that runs, besides the one its loop uses, so the driver's pool holds at
-least `Lanes` + 1 connections for each such worker of the process, besides the application's
-own. With fewer, a heartbeat that waits for a connection past the leases' end loses the worker's
-items.
+Under `HandleInTransaction`, the driver's pool holds at least `Lanes` + 1 connections for each
+worker of such a queue in the process, besides the application's own. Such a worker holds a
+connection of that data source for each attempt that runs, as
+[The handler's transaction](#the-handlers-transaction) says, besides the one its loop uses. With
+fewer, a heartbeat that waits for a connection past the leases' end loses the worker's items.
 
 The packages need .NET 10 and the Microsoft.Extensions abstractions 10.0 or later, and fit
 beside EF Core 10 and its providers. In a generic host, Moltaro.Signals.Hosting 0.1.0 needs
@@ -229,9 +228,11 @@ which workers claim them, need not follow the request order.
   - At most 1,000 requests. A caller splits a longer list into calls of the same transaction.
     Each call locks its keys in key order only among its own requests. So two transactions that
     split shared keys over several calls can deadlock, unless each sorts its whole list before it
-    splits it. The sort is stable: by queue name and then by key, each with
-    `StringComparer.Ordinal`, as [Lock order](#lock-order) orders keys. Requests of one key then
-    keep their request order, which decides their effects. The caller retries a deadlock.
+    splits it. The sort is stable: by queue name and then by key, in key order as
+    [Lock order](#lock-order) defines it. That is `StringComparer.Ordinal`, except that on
+    PostgreSQL and MySQL a key with a character outside the Basic Multilingual Plane sorts by code
+    point. Requests of one key then keep their request order, which decides their effects. The
+    caller retries a deadlock.
   - An empty list sends nothing and returns an empty list.
   - On MySQL the server's `max_allowed_packet` bounds the size of one call, and the database user
     of the caller's connection needs CREATE TEMPORARY TABLES, as the [checklist](#mysql) says.
@@ -263,6 +264,9 @@ its options, as sample 04 does:
 ```csharp
 builder.Services.AddWorkWorker<PriceListHandler>(Queues.PriceLists, options => options.Lanes = 2);
 ```
+
+A container takes one worker per queue: `AddWorkWorker` and `AddWorkBatchWorker` refuse a second
+worker of the same queue name, of either kind, with an `ArgumentException`.
 
 Without a generic host, the application creates a `WorkWorker` over its `WorkClient` and runs
 it, as sample 03 does.
@@ -298,20 +302,22 @@ the rules below hold for each of its items.
   complete the same item, but it does not make the handler's effects exactly-once. In a queue
   whose `HandleInTransaction` is on, its writes in the attempt's transaction commit only together
   with the outcome of its attempt, as [The handler's transaction](#the-handlers-transaction) says.
-- **It returns the outcome of its attempt:** `WorkHandlerResult.Completed`;
-  `WorkHandlerResult.Retry`, with a reason or without one, which counts the attempt as a failure
-  does: the item is due again after the queue's backoff, or dead at the attempt limit;
-  `WorkHandlerResult.GiveUp` with a reason, when the item cannot succeed, so that it is dead at
-  once; or `WorkHandlerResult.Defer` with a delay, when the item cannot run yet, as
-  [Deferring an item](#deferring-an-item) says. The worker writes the outcome; the handler writes
-  nothing of the item.
+- **It returns the outcome of its attempt.** The worker writes the outcome, and the handler writes
+  nothing of the item. The outcome is one of these:
+  - `WorkHandlerResult.Completed`.
+  - `WorkHandlerResult.Retry`, with a reason or without one. It counts the attempt as a failure
+    does: the item is due again after the queue's backoff, or dead at the attempt limit.
+  - `WorkHandlerResult.GiveUp` with a reason, when the item cannot succeed, so that it is dead at
+    once.
+  - `WorkHandlerResult.Defer` with a delay, when the item cannot run yet, as
+    [Deferring an item](#deferring-an-item) says.
 - **An exception it throws is a failure,** and so is a `null` result: the item is retried after
   the backoff and is dead at the attempt limit. The reason kept with a failed attempt is the
   exception's `ToString()`, cut to at most 4000 characters.
 - **Its token is cancelled** when the worker's stop begins, at the attempt timeout, and when the
-  lease of the attempt is lost; a batch handler's token when the lease of any item of its batch is
-  lost. After a stop began, an attempt that ends with anything but `Completed` or `Defer` is
-  released: the item is waiting again at once, with the attempts it had before.
+  lease of the attempt is lost. A batch handler's token is cancelled when the lease of any item of
+  its batch is lost. After a stop began, an attempt that ends with anything but `Completed` or
+  `Defer` is released: the item is waiting again at once, with the attempts it had before.
 - **It may be called from several threads at once,** one call per lane: an item, or a batch for a
   batch handler. In a generic host each item, or each batch, gets a service scope and a handler of
   its own.
@@ -340,18 +346,24 @@ its attempts counted from zero, as sample 05 does once the cause is fixed.
 ### Reporting a dead item
 
 `HandleDeadAsync` of the handler is called for every item of its queue that becomes dead, with the
-item and the reason it was given up with: given up by the handler, failed at the attempt limit, or
-dead without the handler, at a claim beyond the attempt limit after the lease of its last attempt
-was lost, as when its worker crashed. The item is as its last claim took it, so in that last case
-its `Attempt` is the attempt limit plus one, and the handler did not run for it. It is where an
-application records that work failed for good, or raises an alert: a query of the dead items finds
-them only while dead retention keeps them, and has to be repeated and to remember what it found,
-while the report tells the application when the item dies.
+item and the reason it was given up with. An item becomes dead in one of three ways:
+- given up by the handler;
+- failed at the attempt limit;
+- dead without the handler, at a claim beyond the attempt limit after the lease of its last attempt
+  was lost, as when its worker crashed.
 
-The member has a default, which does nothing, so that the report completes. A worker whose handler
-lacks the member, such as a process of the previous build during a rollout, completes each report
-it takes with nothing told, and so does one whose method does not implement the member, because it
-is misnamed, not public or takes other parameters, which the compiler does not report.
+The item is as its last claim took it. So in that last case its `Attempt` is the attempt limit plus
+one, and the handler did not run for it.
+
+It is where an application records that work failed for good, or raises an alert. A query of the
+dead items finds them only while dead retention keeps them, and has to be repeated and to remember
+what it found. The report tells the application when the item dies.
+
+The member has a default, which does nothing, so that the report completes. So a worker completes
+each report it takes with nothing told when its handler:
+- lacks the member, such as a process of the previous build during a rollout;
+- or has a method that does not implement the member, because it is misnamed, not public or takes
+  other parameters. The compiler does not report that.
 
 Sample 13 keeps a run record of each export in the application's table, written in the
 transaction that enqueues the export, running until the handler completes the export. Its
@@ -369,51 +381,63 @@ public async Task HandleDeadAsync(WorkItem item, string reason, CancellationToke
 }
 ```
 
-`HandleAsync` cannot do that for every dead item: when the worker of the last attempt crashes, or
+`HandleAsync` cannot do that for every dead item. When the worker of the last attempt crashes, or
 its lease is lost, the item is dead at the next claim, without its handler, and only its report
 tells the application. So no record stays running, as long as its report succeeds before dead
 retention.
 
 Write it idempotent and short, well within `LeaseDuration`, 30 seconds by default, which no
-heartbeat renews, and pass its token on; a call cut off at its token is a failure and comes again.
+heartbeat renews. Pass its token on: a call cut off at its token is a failure and comes again.
 
-- **At least once:** the give-up that makes the item dead writes its pending report in the same
-  statement, and the report stays pending until a call completes successfully. A call that throws
-  or returns a `null` task is a failure: the worker raises `Failed` with the item, the hosting
-  package writes `FailedReport`, and any worker of the queue takes the report again after its
-  lease, also after a crash. So it is written to be idempotent, like `HandleAsync`.
+- **At least once.** The give-up that makes the item dead writes its pending report in the same
+  statement, and the report stays pending until a call completes successfully.
+  - A call that throws or returns a `null` task is a failure. The worker raises `Failed` with the
+    item, and the hosting package writes `FailedReport`.
+  - Any worker of the queue takes the report again after its lease, also after a crash.
+
+  So it is written to be idempotent, like `HandleAsync`.
   [Reading the tables](storage.md#reading-the-tables) shows the reports still pending.
 - **Its token** is cancelled when the worker's stop begins, and at the end of the report's lease,
-  `LeaseDuration` after its take: a call that stops at its token and needs longer than the lease
-  never completes, and is taken again; one that ignores its token may run beside the next taker's
-  call for the same item. A call that succeeds after its lease, or after the stop began, is still
-  completed, and the completion is refused, writing nothing, when another taker has completed the
-  report already or a later death of the item replaced it. A report cancelled at the stop stays
-  pending.
-- **It runs on a lane,** beside attempts, and holds no scope, on the thread pool; in a generic host
-  each report gets a service scope and a handler of its own. Reports and items share the lanes: when
-  both are due, once the worker knows of the report, they take turns on each lane, so neither waits
-  for more than one call of the other per lane. A lane that an attempt frees takes due reports
-  first, at most as many as there are free lanes; one that a report frees gives an item the first
-  chance. The worker knows of the report of its own give-up, of one its look found and of one that
-  a claim of its own found due; the [limitations](#limitations) say when a report waits for a lane,
-  and how reports whose calls run to the end of their lease slow the queue.
-- **When none comes:** a coalescing item that its give-up revived, because an enqueue came while it
-  was held, is not dead and gets no report; nor does an item that was requeued or revived before
-  its report, or deleted by retention. A report may still come after a requeue that came meanwhile.
+  `LeaseDuration` after its take.
+  - A call that stops at its token and needs longer than the lease never completes, and is taken
+    again.
+  - One that ignores its token may run beside the next taker's call for the same item.
+  - A call that succeeds after its lease, or after the stop began, is still completed. The
+    completion is refused, writing nothing, when another taker has completed the report already or
+    a later death of the item replaced it.
+  - A report cancelled at the stop stays pending.
+- **It runs on a lane,** beside attempts, and holds no scope, on the thread pool. In a generic host
+  each report gets a service scope and a handler of its own.
+  - Reports and items share the lanes. When both are due, once the worker knows of the report, they
+    take turns on each lane, so neither waits for more than one call of the other per lane.
+  - A lane that an attempt frees takes due reports first, at most as many as there are free lanes.
+    One that a report frees gives an item the first chance.
+  - The worker knows of the report of its own give-up, of one its look found and of one that a
+    claim of its own found due.
+
+  The [limitations](#limitations) say when a report waits for a lane, and how reports whose calls
+  run to the end of their lease slow the queue.
+- **When none comes.** No report comes for:
+  - a coalescing item that its give-up revived, because an enqueue came while it was held: it is
+    not dead;
+  - an item that was requeued or revived before its report, or deleted by retention.
+
+  A report may still come after a requeue that came meanwhile.
 
 ### Deferring an item
 
 Retry is for an attempt that failed: it counts, backs off, and ends dead at the limit, so that a
 cause that never clears is seen. Defer is for an item that the handler knows must wait for a
-condition it can check, such as other work that has to end first: waiting counts nothing and
+condition it can check, such as other work that has to end first. Waiting counts nothing and
 never ends on its own.
 
-`WorkHandlerResult.Defer` is no failure: the item is waiting again, due the delay after the
+`WorkHandlerResult.Defer` is no failure: the item is waiting again. It is due the delay after the
 database's now when the worker writes the defer, after the handler returned, so a long handler
 defers from its end. The attempt is given back, so the claim after it has the same attempt
-number. Sample 12 defers a build of an application while an
-apply of the same application runs, as the application's own table says:
+number.
+
+Sample 12 defers a build of an application while an apply of the same application runs, as the
+application's own table says:
 
 ```csharp
 if (applyRuns)
@@ -428,18 +452,21 @@ A defer waits for a condition that the library does not see, such as work of ano
 another system. The check is the handler's own and keeps nothing from starting after it. Two
 items of one queue that must never run at once share a scope instead.
 
-- **No reason, no backoff, no limit:** a defer stores no reason, and the item keeps the one it
-  had; the queue's backoff does not apply; and it is written as a defer also at the attempt
-  limit and after the worker's stop began, so deferring never makes an item dead.
+- **No reason, no backoff, no limit.** A defer stores no reason, and the item keeps the one it
+  had. The queue's backoff does not apply. A defer is written as a defer also at the attempt limit
+  and after the worker's stop began, so deferring never makes an item dead.
 - **The hold ends:** the lease ends and so does the hold of the item's scope, so another item of
   the scope may run while the deferred one waits. A holder whose lease was reclaimed cannot
   defer: its attempt ends as `Refused`.
-- **A coalescing item** waits after a defer with the attempts it had before the claim. When the
-  attempt that deferred was attempt 1, an enqueue of its key makes the due time the earlier of
-  the two, so an enqueue due at once ends the defer: the handler may then run before its delay,
-  and checks its condition again. When it was a later attempt, the enqueue keeps the due time, as
-  for a retry. A mark to run again, from an enqueue while the item was held, stays through the
-  defer: the item still waits for its delay, and runs once more after the run that completes it.
+- **A coalescing item** waits after a defer with the attempts it had before the claim. An enqueue
+  of its key then depends on the attempt that deferred:
+  - When it was attempt 1, the enqueue makes the due time the earlier of the two. So an enqueue
+    due at once ends the defer: the handler may then run before its delay, and checks its
+    condition again.
+  - When it was a later attempt, the enqueue keeps the due time, as for a retry.
+
+  A mark to run again, from an enqueue while the item was held, stays through the defer. The item
+  still waits for its delay, and runs once more after the run that completes it.
 - **A log or run item** keeps its key active while it waits after a defer.
 - **Each deferral costs** a claim, a run of the handler, one write and the look that follows
   it, so a short delay is the application polling its own condition.
@@ -450,34 +477,37 @@ items of one queue that must never run at once share a scope instead.
 ### The handler's transaction
 
 In a queue whose `HandleInTransaction` is on, the worker begins a transaction for each attempt on
-the store's database, at READ COMMITTED, and the handler gets it as `item.Transaction`. The handler
-writes in it through its `Connection` and `DbTransaction`; after the handler returned, the worker
-writes the attempt's outcome in it, as its last statement, and commits it. **Its writes in that
-transaction commit only together with the outcome of its attempt:** a completion, a retry, a
-give-up, a defer and the release after a stop each commit them, and a holder whose lease was
-reclaimed has its write refused by the fence, so the worker rolls its writes in that transaction
-back and the attempt ends as `Refused`. Both hold while the handler keeps its rule, below. The
-handler may still run more than once for an item, so it stays idempotent, and its effects outside
-the transaction may happen more than once.
+the store's database, at READ COMMITTED. The handler gets it as `item.Transaction`, and writes in
+it through its `Connection` and `DbTransaction`. After the handler returned, the worker writes the
+attempt's outcome in it, as its last statement, and commits it.
 
-**When to use it:** for short, frequent items whose work is writes to the store's database, for
-which a transaction of the handler's own beside the one in which the worker writes the outcome
+**Its writes in that transaction commit only together with the outcome of its attempt:**
+- A completion, a retry, a give-up, a defer and the release after a stop each commit them.
+- A holder whose lease was reclaimed has its write refused by the fence. So the worker rolls its
+  writes in that transaction back, and the attempt ends as `Refused`.
+
+Both hold while the handler keeps its rule, below. The handler may still run more than once for an
+item, so it stays idempotent, and its effects outside the transaction may happen more than once.
+
+**When to use it:** for short, frequent items whose work is writes to the store's database. For
+them, a transaction of the handler's own, beside the one in which the worker writes the outcome,
 costs more than the work. Finishing an item then costs one statement in the handler's
 transaction, and no second connection or transaction.
-[README's figures](../README.md#the-handlers-transaction) give the connections, begins,
-commits, statements and round trips per item with the option off and on, on each database, and
+
+[README's figures](../README.md#the-handlers-transaction) give the connections, begins, commits,
+statements and round trips per item with the option off and on, on each database.
 [How a handler's writes commit with its item](explanations/handler-transaction.md) shows the
 transaction step by step.
 
 **When not to use it:**
 
-- for long items: the transaction is open as long as the handler runs, holds the locks of its
-  writes, and holds back PostgreSQL's vacuum, MySQL's purge and SQL Server's version store; on
-  PostgreSQL a server whose `idle_in_transaction_session_timeout` is shorter than the longest pause
-  between the handler's statements ends the session, and the attempt fails;
-- for effects outside the database, such as a mail or a call of another service, which no
-  transaction holds back;
-- for writes to another database than the store's.
+- For long items. The transaction is open as long as the handler runs, and holds the locks of its
+  writes. It holds back PostgreSQL's vacuum, MySQL's purge and SQL Server's version store. On
+  PostgreSQL, a server whose `idle_in_transaction_session_timeout` is shorter than the longest
+  pause between the handler's statements ends the session, and the attempt fails.
+- For effects outside the database, such as a mail or a call of another service, which no
+  transaction holds back.
+- For writes to another database than the store's.
 
 A coalescing queue recomputes a customer's total, a row of the application's table
 `customer_total`, from the customer's orders, on PostgreSQL:
@@ -548,42 +578,54 @@ await totals.Database.UseTransactionAsync(transaction.DbTransaction, cancellatio
 A `DbContext` that the container creates joins the same way, after
 `Database.SetDbConnection(item.Transaction.Connection, contextOwnsConnection: false)`. Then
 `Database.CurrentTransaction` is the joined transaction, and `SaveChanges` writes in it instead of
-beginning a transaction of its own. It joins without a retrying execution strategy, such as
-`EnableRetryOnFailure`, which throws on a transaction that it did not begin: the worker retries
-the attempt. A context whose options enable a retrying strategy, as sample 09's do, cannot join,
-so the handler builds options of its own over the transaction's connection, as sample 14 does.
+beginning a transaction of its own.
 
-**The handler's rule.** The handler never ends its transaction: no commit, no rollback, no
-dispose, and on MySQL no statement that commits implicitly, such as DDL or `LOCK TABLES`. On SQL
-Server it begins no nested transaction either: a nested `BEGIN TRANSACTION` makes the outcome's
-write fail, as a counted failure. After a database error of its own statements, such as a
-deadlock, the handler throws; it does not go on writing, because once the transaction has ended,
-a later write commits on its own, outside the fence, as [Limitations](#limitations) says. On
-PostgreSQL and SQL Server it may instead recover through a savepoint of its own from an error
-that left the transaction open, while a deadlock on MySQL, and on SQL Server a deadlock, an error
-that aborts the batch and rolls the transaction back, such as a conversion error, or any error
-under `SET XACT_ABORT ON`, has already rolled the whole transaction back, so that no savepoint
-recovers from it. It does not change the transaction's isolation, use it after `HandleAsync` has
-returned, or call `WakeAsync`: the worker wakes the queues enqueued into after its commit.
+It joins without a retrying execution strategy, such as `EnableRetryOnFailure`, which throws on a
+transaction that it did not begin: the worker retries the attempt. A context whose options enable
+a retrying strategy, as sample 09's do, cannot join. So the handler builds options of its own over
+the transaction's connection, as sample 14 does.
+
+**The handler's rule.**
+
+1. The handler never ends its transaction: no commit, no rollback, no dispose, and on MySQL no
+   statement that commits implicitly, such as DDL or `LOCK TABLES`.
+2. On SQL Server it begins no nested transaction either. A nested `BEGIN TRANSACTION` makes the
+   outcome's write fail, as a counted failure.
+3. After a database error of its own statements, such as a deadlock, the handler throws. It does
+   not go on writing, because once the transaction has ended, a later write commits on its own,
+   outside the fence, as [Limitations](#limitations) says.
+   - On PostgreSQL and SQL Server it may instead recover through a savepoint of its own from an
+     error that left the transaction open.
+   - No savepoint recovers from an error that has already rolled the whole transaction back:
+     - on MySQL, a deadlock;
+     - on SQL Server, a deadlock, an error that aborts the batch and rolls the transaction back,
+       such as a conversion error, or any error under `SET XACT_ABORT ON`.
+4. It does not change the transaction's isolation, or use it after `HandleAsync` has returned.
+5. It does not call `WakeAsync`: the worker wakes the queues enqueued into after its commit.
 
 It enqueues through `item.Transaction.EnqueueAsync`, last, after its other writes. An enqueue
 through a `WorkTransaction` that it joins itself over the same transaction, as sample 09 joins a
-`DbContext`'s, commits with the outcome, but the worker does not wake its queues, so its items
+`DbContext`'s, commits with the outcome. But the worker does not wake its queues, so its items
 start at the latest at the idle bound.
 
 A `Retry`, a `GiveUp` and a `Defer` commit the handler's writes with the outcome, as a
 `Completed` does. A handler whose writes must not stay throws instead of returning `Retry`: a
 retry commits them, a throw rolls them back, and both count the attempt.
 
-**Failures.** Whatever fails before the commit rolls the transaction back, and the worker writes
+**Failures.** Whatever fails before the commit rolls the transaction back. The worker then writes
 the attempt as a failure in a transaction of the store's own: counted, retried after the backoff,
-or dead at the attempt limit. That is the begin of the transaction, a throw or a `null` result of
-the handler, an enqueue in the transaction that failed, also one that the handler caught, and the
-outcome's write, also when the session left the transaction because the handler or the server
-ended it. So an outcome's write that throws is a counted failure, where without the option it
-leaves the item to its lease. Writes that the handler committed itself, against its rule, stay
-committed. A commit that fails leaves the item to its lease: the worker does not know whether the
-commit happened, so it raises `Failed`, pauses for its `FailureDelay` and wakes no queue.
+or dead at the attempt limit. Such a failure is:
+- the begin of the transaction;
+- a throw or a `null` result of the handler;
+- an enqueue in the transaction that failed, also one that the handler caught;
+- the outcome's write, also when the session left the transaction because the handler or the
+  server ended it.
+
+So an outcome's write that throws is a counted failure, where without the option it leaves the
+item to its lease. Writes that the handler committed itself, against its rule, stay committed.
+
+A commit that fails leaves the item to its lease. The worker does not know whether the commit
+happened, so it raises `Failed`, pauses for its `FailureDelay` and wakes no queue.
 
 **What else to know:**
 
@@ -596,15 +638,16 @@ commit happened, so it raises `Failed`, pauses for its `FailureDelay` and wakes 
 - The hold of the item's scope ends with the outcome's write, at the commit, or after a rollback
   with the failure's write.
 - `HandleDeadAsync` gets no transaction, also in such a queue.
-- An enqueue in the transaction locks rows of the library until the commit. One of the item's own
-  key makes the heartbeat skip the item, as an application's enqueue does. One of a key whose item
-  another lane or worker holds keeps that holder's lease from being renewed, so its end cancels
-  that handler, and makes its outcome's write wait for this commit. Two handlers that enqueue into
-  each other's keys deadlock, which fails one attempt. On MySQL an enqueue of a new key that raced
-  another keeps its gap lock until the commit.
+- An enqueue in the transaction locks rows of the library until the commit:
+  - One of the item's own key makes the heartbeat skip the item, as an application's enqueue does.
+  - One of a key whose item another lane or worker holds keeps that holder's lease from being
+    renewed, so its end cancels that handler. It also makes that holder's outcome's write wait for
+    this commit.
+  - Two handlers that enqueue into each other's keys deadlock, which fails one attempt.
+  - On MySQL an enqueue of a new key that raced another keeps its gap lock until the commit.
 - In the handler's transaction the application's rows are locked before the library's. An
   application transaction that enqueues the item's key and then writes rows that the handler
-  writes can deadlock with it, which fails the handler's attempt, so the application writes its
+  writes can deadlock with it, which fails the handler's attempt. So the application writes its
   rows before its enqueue.
 
 [Storage](storage.md#a-fenced-write-in-a-given-transaction) says how each provider writes the
@@ -818,6 +861,13 @@ with the batch's outcome command. The database then ends one of the two:
   caller retries;
 - or the outcome command, which writes nothing and leaves the batch to its leases, as above.
 
+The outcome command writes the whole batch. So a caller's transaction that holds any of its items,
+such as by an enqueue of its key, makes the command wait for that transaction. The batch's lane
+stays busy meanwhile. The heartbeat skips each item that the command or the caller has locked, so
+its lease is not renewed, but no other claim takes a locked item either. The fence still decides
+each outcome, and a command that the database ends, such as at MySQL's `innodb_lock_wait_timeout`,
+fails as above. So keep such transactions short, or choose a smaller `BatchSize`.
+
 ## Deployment
 
 The workers are woken through [Moltaro.Signals](https://github.com/andrton/Moltaro.Signals).
@@ -855,20 +905,30 @@ at their idle bound, so a missing wake shows as a rising count. See [Metrics](#m
 ### Waking a queue without an enqueue
 
 `WorkClient.WakeAsync(queue)` sets a queue's signal, as the wake after a commit does, without
-an enqueue: one waiting worker of the queue, in any process that reaches the same signal host,
-claims what is claimable. It sends no statement to the database. It never waits for its signal
-client to connect; on a connected client it waits for the host's answer, at most the client's
-`DeadPeerTimeout`. A second call, or one for a queue without work, costs at most one claim and
-one look of one worker. Two cases need it.
+an enqueue. One waiting worker of the queue, in any process that reaches the same signal host,
+claims what is claimable.
 
-**Work that another process committed.** A process that cannot wake the workers, such as a
-command-line tool that ends before its signal client could connect, or an isolated child
-process without a signal connection, enqueues and commits, and its wake reaches no worker. The
-application that runs the tool, or the parent of the child process, wakes each queue the
-process may have written to once it has ended, so that its items do not wait for the idle bound.
-A tool started by hand, by no application, leaves its work to the workers' idle bound unless
-something wakes the queue. Sample 15 wakes the queue after a tool's run; an application that
-starts the tool as a process waits for its end first:
+- It sends no statement to the database.
+- It never waits for its signal client to connect. On a connected client it waits for the host's
+  answer, at most the client's `DeadPeerTimeout`.
+- A second call, or one for a queue without work, costs at most one claim and one look of one
+  worker.
+
+Two cases need it.
+
+**Work that another process committed.**
+
+- *When:* a process that cannot wake the workers enqueues and commits, and its wake reaches no
+  worker. Such a process is a command-line tool that ends before its signal client could connect,
+  or an isolated child process without a signal connection.
+- *What to call:* the application that runs the tool, or the parent of the child process, wakes
+  each queue the process may have written to once it has ended. So its items do not wait for the
+  idle bound.
+- *Without it:* a tool started by hand, by no application, leaves its work to the workers' idle
+  bound unless something wakes the queue.
+
+Sample 15 wakes the queue after a tool's run. An application that starts the tool as a process
+waits for its end first:
 
 ```csharp
 using Process tool = Process.Start("rebuild-index")!;
@@ -877,14 +937,19 @@ await tool.WaitForExitAsync(token);
 SignalSetResult woken = await client.WakeAsync(Queues.AdminJobs, token);
 ```
 
-**A signal lost while the signal client was disconnected.** A wake that a process makes while
-its signal client is not connected reaches no host, then or later. At every connection of its
-client, the first included, `StateChanged` with `Connected`, the process wakes each queue it
-enqueues into; at the first connection this is harmless, and it covers the wakes made before
-it. A worker's full pass after its own reconnect does not cover these wakes: it may come before
-this process reconnected, and it does not come at all when only this process lost its
-connection. A hosted application attaches the handler to the `SignalClient` that it resolves
-after `Build()` and before `Run()`, so that the handler sees the first connection:
+**A signal lost while the signal client was disconnected.**
+
+- *When:* a wake that a process makes while its signal client is not connected reaches no host,
+  then or later.
+- *What to call:* at every connection of its client, the first included, `StateChanged` with
+  `Connected`, the process wakes each queue it enqueues into. At the first connection this is
+  harmless, and it covers the wakes made before it.
+- *Why the workers do not cover it:* a worker's full pass after its own reconnect does not cover
+  these wakes. It may come before this process reconnected, and it does not come at all when only
+  this process lost its connection.
+
+A hosted application attaches the handler to the `SignalClient` that it resolves after `Build()`
+and before `Run()`, so that the handler sees the first connection:
 
 ```csharp
 signalClient.StateChanged += (_, changed) =>
@@ -919,84 +984,99 @@ The result is the `SignalSetResult` of Moltaro.Signals' set:
   its connection was lost before the host's answer, when the set may have taken effect. Calling
   again once the client is connected is harmless; otherwise the idle bound covers it.
 
+## Upgrading
+
+Every version from 0.2 on uses schema version 2, so what a section below says of a version holds
+for every later one. The changelog's section of each version lists the changes of its public
+contract.
+
 ### Upgrading from 0.3
 
-0.4 changes no schema: it needs schema version 2, as 0.2 and 0.3 do, so the upgrade is a package
-update, of every Moltaro.Work package of a process together. A provider of 0.3 beside the core of
-0.4, which an update of `Moltaro.Work.Hosting` alone brings in, fails at each look of its workers
-with a `MissingMethodException`, because the `WorkNextDue` that it constructs has changed.
-Processes of 0.3 and 0.4 work side by side on version 2, because a look of 0.4 only reads
-more, and a rollback to 0.3 needs nothing of the database. Only the workers of 0.4 report the
-gauge `moltaro.work.dead_items`. A class that implements `IWorkStore` and constructs `WorkNextDue`
-sets its new `DeadItems`, which the compiler requires of a positional construction and of an
-object initializer alike. Built against 0.3 and not rebuilt, it fails with a
-`MissingMethodException` where it constructs or deconstructs `WorkNextDue` positionally, and
-reports no dead items where it builds it with an object initializer, as the
-[changelog's section of 0.4.0](../CHANGELOG.md#040) says.
+0.4 changes no schema, so the upgrade is a package update:
+
+- **Every package of a process together.** Update every Moltaro.Work package of a process
+  together. An update of `Moltaro.Work.Hosting` alone brings in a provider of 0.3 beside the core
+  of 0.4. Such a provider fails at each look of its workers with a `MissingMethodException`,
+  because the `WorkNextDue` that it constructs has changed.
+- **Side by side, and back.** Processes of 0.3 and 0.4 work side by side on version 2, because a
+  look of 0.4 only reads more. A rollback to 0.3 needs nothing of the database.
+- **The gauge of dead items.** Only the workers of 0.4 report the gauge `moltaro.work.dead_items`.
+- **A class that implements `IWorkStore`** and constructs `WorkNextDue` sets its new `DeadItems`,
+  which the compiler requires of a positional construction and of an object initializer alike.
+  Built against 0.3 and not rebuilt, it does what the
+  [changelog's section of 0.4.0](../CHANGELOG.md#040) says:
+  - fails with a `MissingMethodException` where it constructs or deconstructs `WorkNextDue`
+    positionally;
+  - reports no dead items where it builds it with an object initializer.
 
 ### Upgrading from 0.2
 
-0.4 needs the same schema version 2, so what this section says of 0.3 holds for 0.4.
+0.3 changes no schema, so the upgrade is a package update:
 
-0.3 changes no schema: it needs schema version 2, as 0.2 does, so the upgrade is a package
-update. Processes of 0.2 and 0.3 work side by side on version 2, because a claim of 0.3 only
-reads more, and a rollback to 0.2 needs nothing of the database. A queue turns
-`HandleInTransaction` on once every process of the queue runs 0.3, because every process
-declares a queue with the same options. The changes of the public contract, among them those
-that a class implementing `IWorkStore` meets, are listed in the
-[changelog's section of 0.3.0](../CHANGELOG.md#030), and those of 0.4 in its
-[section of 0.4.0](../CHANGELOG.md#040).
+- **Side by side, and back.** Processes of 0.2 and 0.3 work side by side on version 2, because a
+  claim of 0.3 only reads more. A rollback to 0.2 needs nothing of the database.
+- **`HandleInTransaction`.** A queue turns it on once every process of the queue runs 0.3,
+  because every process declares a queue with the same options.
+- **The public contract.** Its changes, among them those that a class implementing `IWorkStore`
+  meets, are listed in the [changelog's section of 0.3.0](../CHANGELOG.md#030).
 
 ### Upgrading from 0.1
 
-0.3 and 0.4 need the same schema version 2, so what this section says of 0.2 holds for them.
+0.2 needs schema version 2, which adds one table, `moltaro_work_report`, to the tables of 0.1. Its
+workers refuse version 1 at their start, so the database comes first, then the workers:
 
-0.2 needs schema version 2, which adds one table, `moltaro_work_report`, to the tables of 0.1;
-its workers refuse version 1 at their start. So the database comes first, then the workers:
-
-1. Bring the database to version 2: `ApplySchemaAsync` of the store of 0.2 does it, or a
-   migration tool applies the script of version 2, which `GetSchemaScript(2)` returns. It may
-   run while the processes of 0.1 work: creating the table takes no lock on the item table, and
-   a process of 0.1 that already runs goes on claiming and writing items on version 2. Where
-   another role applies the script, grant the application's role the same rights on
-   `moltaro_work_report` as on `moltaro_work_item`; the worker's check does not test them, and
-   without them its looks and give-ups fail.
-2. Deploy the processes of 0.2. A worker that starts on version 1 ends its run with an
-   `InvalidOperationException` that names both versions and says how to bring the database up.
-   A process that only enqueues may be deployed before or after the upgrade: an enqueue of
-   either version works on a schema of either version.
+1. **Bring the database to version 2.** `ApplySchemaAsync` of the store of 0.2 does it, or a
+   migration tool applies the script of version 2, which `GetSchemaScript(2)` returns.
+   - It may run while the processes of 0.1 work. Creating the table takes no lock on the item
+     table, and a process of 0.1 that already runs goes on claiming and writing items on version 2.
+   - Where another role applies the script, grant the application's role the same rights on
+     `moltaro_work_report` as on `moltaro_work_item`. The worker's check does not test them, and
+     without them its looks and give-ups fail.
+2. **Deploy the processes of 0.2.** A worker that starts on version 1 ends its run with an
+   `InvalidOperationException` that names both versions and says how to bring the database up. A
+   process that only enqueues may be deployed before or after the upgrade: an enqueue of either
+   version works on a schema of either version.
 
 An application that calls `ApplySchemaAsync` at its start, as sample 04 does, makes both steps
-in one deployment: its first process of 0.2 brings the database up before its workers run, and
+in one deployment. Its first process of 0.2 brings the database up before its workers run, and
 several processes may call it at once.
 
-A process of 0.1 that applies the schema or runs workers, started after the upgrade by a restart
-during a rollout or by a rollback, does not keep running. Its `ApplySchemaAsync` at its start
-refuses version 2, so the application does not start; without that call, its workers' check
-refuses version 2, and a worker whose run fails stops a generic host, by .NET's default. A
-process of 0.1 that only enqueues keeps running and works. So a rollback goes to a build of 0.2
-or later; nothing brings a schema down. On MySQL, a call of 0.1 that ran beside the upgrade, or
-a step 2 that stopped between its insert of the row 2 and its delete of the row 1, may leave a
-row of version 1 beside the row 2 until the next `ApplySchemaAsync` of 0.2; a process of 0.1
-that reads it starts, and claims and writes items, because version 2 only adds a table.
+A process of 0.1 that is started after the upgrade, by a restart during a rollout or by a rollback:
+- **If it applies the schema or runs workers, it does not keep running.** Its `ApplySchemaAsync`
+  at its start refuses version 2, so the application does not start. Without that call, its
+  workers' check refuses version 2, and a worker whose run fails stops a generic host, by .NET's
+  default.
+- **If it only enqueues, it keeps running and works.**
 
-An item that a worker of 0.1 gives up on version 2, one that already ran during the upgrade or,
-on MySQL, one that started beside such a row of version 1, gets no report and is never reported
-to `HandleDeadAsync`; retention still deletes it. Nor is an item that was dead before the upgrade,
-because the table of the reports starts empty. An application that needs to tell of those reads
-the dead items whose `finished_at`, the time they died, falls before the end of the rollout, with
-its own query, as [Reading the tables](storage.md#reading-the-tables) shows.
+So a rollback goes to a build of 0.2 or later: nothing brings a schema down.
 
-`SchemaScript` of 0.1 is gone: `GetSchemaScript(1)` returns its text, and `GetSchemaScript(2)`
-the step of version 2, so a migration that used `SchemaScript` changes with the package update.
-A migration tool applies each script once, in the order of the versions: the scripts of
-versions 1 and 2 to a new database, the script of version 2 to a database of 0.1.
+On MySQL, a row of version 1 may stay beside the row 2 until the next `ApplySchemaAsync` of 0.2.
+It may be left by:
+- a call of 0.1 that ran beside the upgrade;
+- a step 2 that stopped between its insert of the row 2 and its delete of the row 1.
+
+A process of 0.1 that reads it starts, and claims and writes items, because version 2 only adds a
+table.
+
+Some dead items are never reported to `HandleDeadAsync`:
+- an item that a worker of 0.1 gives up on version 2, one that already ran during the upgrade or,
+  on MySQL, one that started beside such a row of version 1. It gets no report, and retention still
+  deletes it;
+- an item that was dead before the upgrade, because the table of the reports starts empty.
+
+An application that needs to tell of those reads the dead items whose `finished_at`, the time they
+died, falls before the end of the rollout. It does so with its own query, as
+[Reading the tables](storage.md#reading-the-tables) shows.
+
+`SchemaScript` of 0.1 is gone. `GetSchemaScript(1)` returns its text, and `GetSchemaScript(2)` the
+step of version 2, so a migration that used `SchemaScript` changes with the package update. A
+migration tool applies each script once, in the order of the versions. It applies the scripts of
+versions 1 and 2 to a new database, and the script of version 2 to a database of 0.1.
 [The schema](storage.md#the-schema-version-2) says what each step does.
 
-The changes of the public contract, among them a new outcome `Deferred` that `AttemptEnded`
-reports and a `Failed` that is also raised for a report, are listed in the
-[changelog's section of 0.2.0](../CHANGELOG.md#020), and those of 0.3 and 0.4 in its sections of
-[0.3.0](../CHANGELOG.md#030) and [0.4.0](../CHANGELOG.md#040).
+The [changelog's section of 0.2.0](../CHANGELOG.md#020) lists the changes of the public contract.
+Among them are a new outcome `Deferred` that `AttemptEnded` reports, and a `Failed` that is also
+raised for a report.
 
 ## Log lines
 
@@ -1009,7 +1089,7 @@ which `AddWorkBatchWorker` registers, writes them for each item of a batch, and 
 
 | Event | Level | When | Values |
 | --- | --- | --- | --- |
-| 1 `RetriedAttempt` | Warning | An attempt failed, and its item is retried: the handler threw, returned no result, or ran longer than its attempt timeout; or, under `HandleInTransaction`, the transaction could not begin, an enqueue in it failed or the outcome's write in it failed | `Queue`, `ItemId`, `Attempt`, and the exception |
+| 1 `RetriedAttempt` | Warning | An attempt failed, and its item is retried. The handler threw, returned no result or ran longer than its attempt timeout, or a batch handler returned a list that does not fit. Or, under `HandleInTransaction`, the transaction could not begin, an enqueue in it failed or the outcome's write in it failed | `Queue`, `ItemId`, `Attempt`, and the exception |
 | 2 `DeadItem` | Error | An item is dead; also a coalescing item that its give-up revived, which is waiting again and gets no report | `Queue`, `ItemId`, `Attempt`, `Reason`, and the exception when it is set |
 | 3 `RefusedWrite` | Warning | The fence refused a write of the worker, because the lease of the attempt was lost and the item has a new holder | `Queue`, `ItemId`, `Attempt`, and the exception when it is set |
 | 4 `FailedWorker` | Error | A statement of the worker failed, or under `HandleInTransaction` the commit of an attempt's transaction: it raised `Failed` without an item | `Queue`, and the exception |
@@ -1071,15 +1151,16 @@ What to know when reading them:
 - An item that a signal and the idle bound bring at the same moment counts as an idle claim.
 - `oldest_due_age` includes an item behind a held scope. It rises while a long item holds
   its scope, which is serialization, not a backlog.
-- `dead` counts the items as they die: an increase over a time range misses an item that died
-  before the range began, and a process that restarts counts from zero again. `dead_items`
-  counts the dead items that the queue keeps, however long ago they died, those already reported
-  to `HandleDeadAsync` included. It falls only when a requeue, or an enqueue that revives a
-  coalescing one, makes an item wait again, or when retention deletes it after the queue's
-  `DeadRetention`, 30 days by default. A coalescing item that its give-up revived counts in
-  `dead` only, because it is waiting again. `dead_items` is exact up to 10,000; 10,001 means more
-  than 10,000, because a look counts no further, so that the dead items that a broken handler
-  piles up within the retention cost each look no more than 10,001 do.
+- `dead` counts the items as they die. An increase over a time range misses an item that died
+  before the range began, and a process that restarts counts from zero again. A coalescing item
+  that its give-up revived counts in `dead` only, because it is waiting again.
+- `dead_items` counts the dead items that the queue keeps, however long ago they died, those
+  already reported to `HandleDeadAsync` included.
+  - It falls only when a requeue, or an enqueue that revives a coalescing one, makes an item wait
+    again, or when retention deletes it after the queue's `DeadRetention`, 30 days by default.
+  - It is exact up to 10,000, and 10,001 means more than 10,000, because a look counts no further.
+    A look stops there so that the dead items that a broken handler piles up within the retention
+    cost each look no more than 10,001 do.
 - The gauges come with the question a worker already asks the database, of when its queue
   next has an item to claim, a report to take or an item to delete, so they cost no statement
   more. The count of the dead items adds to the time of every such question, as
@@ -1107,67 +1188,77 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **No read API:** an application reads the tables with its own SQL, read only.
   [Reading the tables](storage.md#reading-the-tables).
 - **A lost wake costs up to an idle bound:** without a reachable signal host, or without
-  `WorkTransaction.WakeAsync` after a commit, items start at the workers' idle bound,
-  unless a process that reaches the host wakes their queues with `WorkClient.WakeAsync`; a lost
-  hand-on of a busy worker costs the same. A due time that only a worker that crashed knew, such
-  as that of its own retry, waits for another worker's idle bound.
+  `WorkTransaction.WakeAsync` after a commit, items start at the workers' idle bound. That holds
+  unless a process that reaches the host wakes their queues with `WorkClient.WakeAsync`.
+  - A lost hand-on of a busy worker costs the same.
+  - A due time that only a worker that crashed knew, such as that of its own retry, waits for
+    another worker's idle bound.
+
   [Waking a queue without an enqueue](#waking-a-queue-without-an-enqueue),
   [How a worker wakes](explanations/waking.md).
 - **`WorkClient.WakeAsync` wakes one queue:** there is no wake of every queue at once, and its
   result does not say whether work waits.
   [Waking a queue without an enqueue](#waking-a-queue-without-an-enqueue).
 - **No limit to deferring:** an item whose handler keeps deferring waits forever, is never dead
-  and writes no log line; the counter `moltaro.work.deferrals` shows it, and a handler that
-  needs a bound keeps one in its own data and gives the item up.
+  and writes no log line. The counter `moltaro.work.deferrals` shows it. A handler that needs a
+  bound keeps one in its own data and gives the item up.
   [Deferring an item](#deferring-an-item).
-- **No downgrade:** a database brought to schema version 2 stays there. A process of 0.1 that
-  applies the schema or runs workers, started on it, does not keep running, refused by its
-  `ApplySchemaAsync` or its workers' check, so a rollback goes to a build of 0.2 or later; one
-  that already runs goes on, and on MySQL a call of 0.1 beside the upgrade, or an upgrade stopped
-  halfway, may let 0.1 start until the next `ApplySchemaAsync` of 0.2 or later.
+- **No downgrade:** a database brought to schema version 2 stays there, so a rollback goes to a
+  build of 0.2 or later.
+  - A process of 0.1 that applies the schema or runs workers, started on it, does not keep
+    running: its `ApplySchemaAsync` or its workers' check refuses version 2. One that already runs
+    goes on.
+  - On MySQL, a call of 0.1 beside the upgrade, or an upgrade stopped halfway, may let 0.1 start
+    until the next `ApplySchemaAsync` of 0.2 or later.
+
   [Upgrading from 0.1](#upgrading-from-01).
 - **A report is at least once, and does not always come:** `HandleDeadAsync` runs again for a dead
-  item after a call that failed, a completion that failed or a crash, and beside the next taker's
-  call when a call ignores its token past the report's lease. It may come after a requeue that came
-  meanwhile; it does not come for a coalescing item that its give-up revived, nor once the item was
-  requeued or revived before its report, or deleted by retention.
+  item after a call that failed, a completion that failed or a crash. It also runs beside the next
+  taker's call when a call ignores its token past the report's lease. It may come after a requeue
+  that came meanwhile. It does not come for a coalescing item that its give-up revived, nor once
+  the item was requeued or revived before its report, or deleted by retention.
   [Reporting a dead item](#reporting-a-dead-item).
 - **A report can come late:** it waits for a free lane of a worker of its queue, taking turns with
-  due items, and for a worker at all, and a report that fails is taken again once per lease,
-  without a backoff or a limit. A report is not handed on: one that only a busy worker knows of,
-  such as one due when that worker started or one that another worker left, waits for a lane of
-  that worker, or for another worker's look at its idle bound.
+  due items, and for a worker at all. A report that fails is taken again once per lease, without a
+  backoff or a limit. A report is not handed on: one that only a busy worker knows of waits for a
+  lane of that worker, or for another worker's look at its idle bound. Such a report is one due
+  when that worker started, or one that another worker left.
   [Reporting a dead item](#reporting-a-dead-item).
 - **A hanging report slows its queue:** a report whose call runs to the end of its lease holds a
-  lane for a lease at each turn, so while as many such reports as the worker has lanes keep failing,
-  the worker runs about one item, or one batch, per lease per lane.
+  lane for a lease at each turn. So while as many such reports as the worker has lanes keep
+  failing, the worker runs about one item, or one batch, per lease per lane.
   [Reporting a dead item](#reporting-a-dead-item).
 - **Items reported to nothing:** an item that a worker of 0.1 gives up on schema version 2, during
-  a rollout, gets no report at all; one whose report a worker takes whose handler lacks
+  a rollout, gets no report at all. An item whose report a worker takes whose handler lacks
   `HandleDeadAsync`, or has a method that does not implement it, is reported to the default, which
   does nothing. [Reporting a dead item](#reporting-a-dead-item).
 - **A backlog of stale reports drains slowly:** requeues and revivals that come while reports keep
-  failing leave stale reports behind, which the takes delete at about the free lanes per idle bound
-  in a queue whose workers wait, and with a take on each lane that an attempt frees in one whose
-  claims keep the lanes full, and the live reports behind them wait.
+  failing leave stale reports behind, and the live reports behind them wait. The takes delete them:
+  - at about the free lanes per idle bound, in a queue whose workers wait;
+  - with a take on each lane that an attempt frees, in one whose claims keep the lanes full.
+
   [What waiting costs](storage.md#what-waiting-costs).
 - **Limits that the schema fixes:** a queue name is at most 100 characters, a key and a scope
   at most 200, and a key or a scope does not end with a space, because SQL Server ignores
   trailing spaces when it compares. [The schema](storage.md#the-schema-version-2).
 - **The question for the next due time grows with the queue:** it counts the queue's waiting items,
-  and its dead items up to 10,001, so its cost grows with them. A backlog of waiting items fills a
-  worker's lanes, so a worker whose claims fill them asks about once per idle bound. Dead items fill
-  no lane, so a worker that keeps up with its queue counts them at every look: after each attempt or
-  report that frees a lane when its last claim found nothing more, after each claim that took fewer
-  items than it asked for or take that took fewer reports than its free lanes, and after every batch
-  of a delete pass, besides the look at each idle bound. At a queue that keeps 20,000 dead items and
-  nothing waiting a look took 4.2 ms on PostgreSQL, 6.7 ms on SQL Server and 4.5 ms on MySQL,
-  against 1.6, 3.5 and 3.1 ms at an empty queue, on the machine of
-  [Performance](../README.md#performance).
+  and its dead items up to 10,001, so its cost grows with them.
+  - A backlog of waiting items fills a worker's lanes, so a worker whose claims fill them asks
+    about once per idle bound.
+  - Dead items fill no lane, so a worker that keeps up with its queue counts them at every look,
+    besides the look at each idle bound:
+    - after each attempt or report that frees a lane when its last claim found nothing more;
+    - after each claim that took fewer items than it asked for, or take that took fewer reports
+      than its free lanes;
+    - after every batch of a delete pass.
+  - At a queue that keeps 20,000 dead items and nothing waiting, a look took 4.2 ms on PostgreSQL,
+    6.7 ms on SQL Server and 4.5 ms on MySQL. At an empty queue it took 1.6, 3.5 and 3.1 ms, on
+    the machine of [Performance](../README.md#performance).
+
   [The provider contract](storage.md#the-provider-contract).
 - **A scoped claim reads past a crowded scope:** where many items of one scope fall due before
-  those of other scopes, a claim reads each of them, and its next due time reads each later item
-  of a held scope that falls due before the first item of a free scope.
+  those of other scopes, a claim reads each of them. Its next due time reads each later item of a
+  held scope that falls due before the first item of a free scope.
   [The provider contract](storage.md#the-provider-contract).
 - **A throw fails a whole batch:** the library cannot tell which item of a batch a throw belongs
   to. So an exception of a batch handler, or a list of results that does not fit, fails every item
@@ -1190,7 +1281,7 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   leases. [Lock order](#lock-order).
 - **A caller's lock holds a whole batch:** a caller's transaction that holds one item of a batch
   delays the outcome of the whole batch, and keeps its lane busy until it ends.
-  [Batch handlers](#batch-handlers).
+  [Lock order](#lock-order).
 - **A batch enqueue takes at most 1,000 requests,** a limit of the library, not an option. A caller
   sorts a longer list first, stably, by queue name and key, and then splits it into calls of the
   same transaction. [A batch enqueue](#a-batch-enqueue).
@@ -1213,6 +1304,8 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **MySQL: a batch enqueue needs CREATE TEMPORARY TABLES** for the database user of the caller's
   connection, which a single enqueue does not. It leaves its temporary table in the session.
   [MySQL](storage.md#mysql).
+- **MySQL: `max_allowed_packet` bounds one command,** a batch enqueue and the outcome command of a
+  batch handler among them. A larger command fails. [The checklist of MySQL](#mysql).
 - **MySQL: gap locks:** in two cases, enqueues of other keys wait for the transaction of an
   enqueue. At REPEATABLE READ or SERIALIZABLE, these gap locks can also end concurrent
   transactions that each make many enqueues, single or in a batch, in a deadlock (1213), which the
@@ -1225,7 +1318,7 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **The handler's transaction is always READ COMMITTED:** there is no choice of isolation, and
   the handler does not change it. [The handler's transaction](#the-handlers-transaction).
 - **A commit of the handler's transaction that fails costs a lease and a pause:** the worker
-  leaves the item to its lease and pauses for its `FailureDelay`; if the commit happened, the
+  leaves the item to its lease and pauses for its `FailureDelay`. If the commit happened, the
   queues that the handler enqueued into are not woken, and their items wait up to an idle bound.
   [The handler's transaction](#the-handlers-transaction).
 - **Lock order with the handler's transaction:** an application transaction that enqueues an
@@ -1237,33 +1330,38 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **`HandleDeadAsync` has no transaction,** also in a queue whose `HandleInTransaction` is on.
   [Reporting a dead item](#reporting-a-dead-item).
 - **A database error that a handler swallows:** on SQL Server many errors, such as a constraint
-  violation or a lock timeout, and on MySQL a lock wait timeout, undo only their statement, so a
-  handler that swallows one commits the rest of its writes in its transaction with the outcome,
-  which the library cannot see. On PostgreSQL the error aborts the transaction, and the outcome's
-  write fails, unless the handler recovered through a savepoint of its own, as EF Core's
-  `SaveChanges` does in a transaction that is already open.
+  violation or a lock timeout, undo only their statement. So does a lock wait timeout on MySQL. A
+  handler that swallows one commits the rest of its writes in its transaction with the
+  outcome, which the library cannot see. On PostgreSQL the error aborts the transaction, and the
+  outcome's write fails, unless the handler recovered through a savepoint of its own. EF Core's
+  `SaveChanges` does so in a transaction that is already open.
   [The handler's transaction](#the-handlers-transaction).
 - **Writes after the handler's transaction ended commit on their own:** against the handler's
-  rule, once the transaction has ended under the handler, its later writes on the attempt's
-  connection run in autocommit and commit at once, without the outcome and outside the fence,
-  also for a holder whose lease was reclaimed. The transaction ends so on SQL Server and MySQL by
-  the handler's own `COMMIT`; on SQL Server also by a caught error that rolls the whole
-  transaction back: a deadlock (1205), an error that aborts the batch and rolls the transaction
-  back, such as a conversion error, or any error under `SET XACT_ABORT ON`; on MySQL by a
-  deadlock (1213) that it caught or a statement that commits implicitly; on PostgreSQL by the
-  handler's own commit, followed by a command that names no transaction. On SQL Server, writes
-  after a `BEGIN TRANSACTION` of the handler's own never commit, as the next limitation says. The
-  outcome's write still fails, so the attempt is counted or refused, and no item is lost.
+  rule, the transaction may end under the handler. Its later writes on the attempt's connection
+  then run in autocommit and commit at once, without the outcome and outside the fence, also for a
+  holder whose lease was reclaimed. The transaction ends so:
+  - on SQL Server and MySQL, by the handler's own `COMMIT`;
+  - on SQL Server also by a caught error that rolls the whole transaction back. That is a deadlock
+    (1205), an error that aborts the batch and rolls the transaction back, such as a conversion
+    error, or any error under `SET XACT_ABORT ON`;
+  - on MySQL by a deadlock (1213) that it caught or a statement that commits implicitly;
+  - on PostgreSQL by the handler's own commit, followed by a command that names no transaction.
+
+  On SQL Server, writes after a `BEGIN TRANSACTION` of the handler's own never commit, as the next
+  limitation says. The outcome's write still fails, so the attempt is counted or refused, and no
+  item is lost.
   [A fenced write in a given transaction](storage.md#a-fenced-write-in-a-given-transaction).
-- **A handler that commits and begins again:** against its rule, on PostgreSQL through Npgsql's
-  API or in SQL, and on MySQL in SQL, no check sees it: the outcome is written in the new
-  transaction, and the handler's writes before that commit committed without the fence. On SQL
-  Server, and on MySQL through the API, the outcome's write fails and the attempt is counted, or
-  refused after a reclaim, its writes before that commit committed all the same. On SQL Server,
-  its writes after its `BEGIN TRANSACTION` never commit: their transaction is rolled back only
-  when the connection pool hands the connection out again or closes it, and until then those
-  writes keep their locks, so an idempotent retry that writes the same rows may wait for them up
-  to its attempt timeout.
+- **A handler that commits and begins again,** against its rule:
+  - On PostgreSQL, through Npgsql's API or in SQL, and on MySQL in SQL, no check sees it. The
+    outcome is written in the new transaction, and the handler's writes before that commit
+    committed without the fence.
+  - On SQL Server, and on MySQL through the API, the outcome's write fails and the attempt is
+    counted, or refused after a reclaim. Its writes before that commit committed all the same.
+  - On SQL Server, its writes after its `BEGIN TRANSACTION` never commit. Their transaction is
+    rolled back only when the connection pool hands the connection out again or closes it. Until
+    then those writes keep their locks, so an idempotent retry that writes the same rows may wait
+    for them up to its attempt timeout.
+
   [A fenced write in a given transaction](storage.md#a-fenced-write-in-a-given-transaction).
 - **No integration with a data access layer** such as Entity Framework Core: the application
   joins the transaction of its `DbContext` itself, as

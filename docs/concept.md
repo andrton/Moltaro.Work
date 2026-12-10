@@ -69,7 +69,7 @@ dashboard.
 | Lease | The time a claimed item belongs to one worker |
 | Fence | A token issued with each claim; every later write of that holder must present it |
 | Attempt | One claim of an item |
-| Batch | The items of one call of a batch handler; the bounded batches in which retention deletes are another use of the word |
+| Batch | The items of one call of a batch handler. The bounded batches in which retention deletes are another use of the word, and the requests of one batch enqueue are a third |
 | Handler's transaction | Under the queue's option `HandleInTransaction`, the transaction that the worker begins for an attempt: the handler writes and enqueues in it, and the worker writes the attempt's outcome in it, as its last statement, and commits it or rolls it back |
 | Dead item | An item given up after its last attempt, kept with its reason |
 | Report | The call of the queue's handler for a dead item, with the item and its reason: pending from the give-up that made the item dead until a call succeeds |
@@ -102,7 +102,7 @@ dashboard.
    transaction, and exists only if that transaction commits.
 2. **New work wakes a worker.** After the application commits the enqueuing transaction, it
    wakes the workers of the queues it enqueued into in one call, which sets each queue's
-   signal through Moltaro.Signals, or the integration of its data access layer does. An
+   signal through Moltaro.Signals, or an integration that the application writes does. An
    application may also wake a queue without an enqueue, for work that another process
    committed. The library never commits or rolls back a transaction that the application
    began.
@@ -151,21 +151,22 @@ Exactly-once execution, ordering across scopes and priorities are not provided.
 A provider implements the store operations of the core for one database:
 - enqueue, including the coalescing upsert;
 - enqueue a batch of requests of any queues and shapes in one command, `EnqueueManyAsync`, with
-  the effects of their single enqueues in request order, and lock its keys in key order, so that
-  two such commands, or one and a write of the outcomes of a batch, never wait for each other in
-  a cycle, though on MySQL at REPEATABLE READ or SERIALIZABLE the gap locks of its enqueues can
-  still end one of them as a deadlock victim, which the caller retries;
+  the effects of their single enqueues in request order;
+  - lock its keys in key order, so that two such commands, or one and a write of the outcomes of
+    a batch, never wait for each other in a cycle;
+  - on MySQL at REPEATABLE READ or SERIALIZABLE, the gap locks of its enqueues can still end one
+    of them as a deadlock victim, which the caller retries;
 - claim many items in one claim, and say in the same round trip, from the claim's now, when the
   queue's next waiting item falls due and whether a report is due;
 - heartbeat;
-- complete, retry, give up and release with a delay, all fenced; a give-up that makes an
-  item dead writes its pending report;
-- write the outcomes of a batch, any mix of them, in one command, each fenced on its own, and
-  lock its items in key order, so that two such commands, or one and an enqueue of the batch's
-  keys in key order, never wait for each other in a cycle;
+- complete, retry, give up and release with a delay, all fenced;
+  - a give-up that makes an item dead writes its pending report;
+- write the outcomes of a batch, any mix of them, in one command, each fenced on its own;
+  - lock its items in key order, so that two such commands, or one and an enqueue of the batch's
+    keys in key order, never wait for each other in a cycle;
 - begin a transaction for a handler, under the queue's option `HandleInTransaction`, and run
-  the fenced writes in it, or in a transaction of its own; a write in a transaction that the
-  session has left fails;
+  the fenced writes in it, or in a transaction of its own;
+  - a write in a transaction that the session has left fails;
 - requeue;
 - take the due reports of dead items, and complete a report;
 - the earliest due time;
@@ -175,7 +176,7 @@ A provider implements the store operations of the core for one database:
 
 It ships the schema of the core's tables as a script per version, the first creating the tables
 and each later one bringing the version before it up, and applies the scripts that a database
-lacks; an application with a migration tool of its own applies the scripts with that tool
+lacks. An application with a migration tool of its own applies the scripts with that tool
 instead.
 
 Every provider passes one conformance suite against a real database in CI, including its
@@ -224,7 +225,22 @@ the host stops.
 | D15 | Packages on nuget.org, published by GitHub Actions from a version tag through Trusted Publishing; releases are regular versions | Free, no token to restore, no stored secret |
 | D16 | KISS: the scope is durable background work; requests outside it are declined or noted as planned | The value is a small library a team can read and trust |
 | D17 | Every dead item is reported to its queue's handler, at least once, from a pending report that the give-up writes in the database; a worker takes due reports as it claims items, without a backoff, a limit or a read API of its own | An application learns of every dead item, also one given up without running its handler or while no worker ran, and keeps its own records of failed work without reading the library's tables |
-| D18 | A worker may hand up to `BatchSize` claimed items, a batch, to one call of a batch handler; it never waits to fill a batch, and never runs one under `HandleInTransaction`. Each item keeps its own lease, fence and result, and the outcomes of a batch are written in one command, each fenced on its own. A throw, or a result list that does not fit the items, fails every item of the batch, each with the backoff of its attempt: items that fail together share a backoff where their attempts match and may die together, as they may when their worker dies, so a handler isolates a bad item by returning a result for each. A batch enqueue writes many requests, of any queues and shapes, in one command, with the effects of the single enqueues in request order, though not their ids or claim order | One claim share, one call and one outcome command per item cost more than the work of many small items. The library cannot tell which item a throw belongs to, so it fails them all, and the attempt limit ends a batch that keeps failing. Likewise, one command per enqueued item costs more than its write when one change of an application needs many items, such as one for each consumer of the change |
+| D18 | A worker may hand up to `BatchSize` claimed items, a batch, to one call of a batch handler; it never waits to fill a batch, and never runs one under `HandleInTransaction`. The rest of the decision is below the table | One claim share, one call and one outcome command per item cost more than the work of many small items |
+
+**The rest of D18:**
+
+- Each item keeps its own lease, fence and result, and the outcomes of a batch are written in one
+  command, each fenced on its own.
+- A throw, or a result list that does not fit the items, fails every item of the batch, each with
+  the backoff of its attempt: items that fail together share a backoff where their attempts match
+  and may die together, as they may when their worker dies, so a handler isolates a bad item by
+  returning a result for each.
+  - Why: the library cannot tell which item a throw belongs to, so it fails them all, and the
+    attempt limit ends a batch that keeps failing.
+- A batch enqueue writes many requests, of any queues and shapes, in one command, with the effects
+  of the single enqueues in request order, though not their ids or claim order.
+  - Why: likewise, one command per enqueued item costs more than its write when one change of an
+    application needs many items, such as one for each consumer of the change.
 
 ## 7. Non-goals and possible later work
 
@@ -268,23 +284,209 @@ with a delay, as sample 10 of `Moltaro.Work.Samples` shows.
 
 **How each rule of section 3 is held.** "Policy" is the decision component, tested in
 `Moltaro.Work.Tests/Policy`; "conformance" is the suite of `Moltaro.Work.TestSupport/Conformance`,
-which each provider's test project runs on its real database.
+which each provider's test project runs on its real database. The tests of each rule are listed
+under the table.
 
 | Rule | Held by |
 | --- | --- |
-| 1. Enqueue is transactional | Conformance, `EnqueueConformance`: after a rolled-back enqueue the same key is added again, after a committed one it coalesces; `BatchEnqueueConformance`: a batch in a rolled-back transaction leaves nothing, and a committed batch has the rows and the results of its single enqueues in request order; `ClaimsConformance`: a committed item is claimable |
-| 2. New work wakes a worker | Conformance, `WorkerConformance`: a commit and its wake start the handler without moving a clock, and an item whose wake reached nobody starts after another client's wake of its queue without an enqueue; `EnqueueConformance`: the wake signals each queue enqueued into once; `BatchEnqueueTests`: so does the wake after a batch enqueue |
-| 3. Waiting is bounded without polling | Policy, `WaitDeadlineTests` and `WaitStateTests`: the wait is the shorter of the next due time and the idle bound; conformance, `WorkerConformance`: no statement while idle, none for a locked due item, two workers share a burst, and a due time that a claim which fills the lanes leaves is handed on at that time once, also by a worker that a hand-on woke and by one that stops; `RetriesConformance` and `DeferConformance`: so is a retry's or a defer's due time after an item that fills the lane; `ClaimsConformance` and `ScopesConformance`: a claim says the next due time |
+| 1. Enqueue is transactional | Conformance, `EnqueueConformance`, `BatchEnqueueConformance` and `ClaimsConformance`: a rolled-back enqueue or batch leaves nothing, and a committed one leaves its items, which are claimable |
+| 2. New work wakes a worker | Conformance, `WorkerConformance`: a commit and its wake start the handler, and so does a wake of its queue without an enqueue. `EnqueueConformance` and `BatchEnqueueTests`: the wake signals each queue enqueued into once |
+| 3. Waiting is bounded without polling | Policy, `WaitDeadlineTests` and `WaitStateTests`: the wait is the shorter of the next due time and the idle bound. Conformance, `WorkerConformance`, `RetriesConformance`, `DeferConformance`, `ClaimsConformance` and `ScopesConformance`: no statement while idle, a claim says the next due time, and a busy worker hands that time on once |
 | 4. A claim is exclusive | Conformance, `ClaimsConformance`: many claimers at once never return one item twice |
-| 5. Every write of a holder is fenced | Conformance, `ClaimsConformance` and `RetriesConformance`: every write with a reclaimed fence is refused; `HandlerTransactionConformance`: so is every result written in the handler's transaction, also after the session left it; `BatchOutcomesConformance`: an outcome of a batch whose claim was reclaimed is refused and the others are written, each kind as its single write, and two outcome commands, or one and a caller's enqueue of its keys in key order, both commit |
-| 6. A lease is kept alive while the handler runs | Conformance, `ClaimsConformance`: a heartbeat moves the lease, and an ended lease makes the item claimable and counts the attempt; `WorkerConformance`: heartbeats keep the item of a long handler until its attempt timeout; `BatchWorkerConformance`: one heartbeat renews the leases of a batch, and a lease of a batch that ended or was refused cancels its call; policy, `LeasePolicyTests`: the lease's end |
-| 7. Failure is retried, then given up | Policy, `AttemptPolicyTests`: the delay of each attempt, giving up after the limit, a defer at any attempt, and which claims of a batch a stop or a refusal releases; `BatchWorkerTests`: a failed batch fails every item with the backoff of its own attempt; conformance, `RetriesConformance`: retry, dead with its reason, requeue; `DeferConformance`: a defer gives its attempt back and never makes an item dead |
+| 5. Every write of a holder is fenced | Conformance, `ClaimsConformance`, `RetriesConformance`, `HandlerTransactionConformance` and `BatchOutcomesConformance`: every write with a reclaimed fence is refused, also in the handler's transaction and in the outcomes of a batch |
+| 6. A lease is kept alive while the handler runs | Conformance, `ClaimsConformance`, `WorkerConformance` and `BatchWorkerConformance`: heartbeats keep the leases of an item or a batch until the attempt timeout, and an ended lease counts the attempt. Policy, `LeasePolicyTests`: the lease's end |
+| 7. Failure is retried, then given up | Policy, `AttemptPolicyTests`: the delay of each attempt, the give-up after the limit and a defer at any attempt. `BatchWorkerTests`: a failed batch fails every item. Conformance, `RetriesConformance` and `DeferConformance`: retry, dead item, requeue, and a defer that never makes an item dead |
 | 8. Retry state lives in the item | Conformance, `RetriesConformance`: a new store and a new worker continue the attempts |
-| 9. At least once | Conformance, `ClaimsConformance`: of two holders of one item, only the current one completes it; `HandlerTransactionConformance`: the handler's writes in its transaction commit with each outcome of its attempt, and are rolled back with a refused one, a failure and a throw; policy, `AttemptPolicyTests`: the outcome is written in the handler's transaction only after a result |
-| 10. Scope serializes | Conformance, `ScopesConformance`: no claim while an item of the scope is held, also under concurrent claimers; `BatchWorkerConformance`: a claim of free lanes times the batch size still takes one item per scope |
-| 11. Nothing grows forever | Conformance, `RetentionConformance`: bounded batches, never an item that is not finished or dead; policy, `WaitDeadlineTests`: the wait includes the next expiry |
+| 9. At least once | Conformance, `ClaimsConformance`: only the current holder completes an item. `HandlerTransactionConformance`: the handler's writes in its transaction commit with its outcome, or are rolled back. Policy, `AttemptPolicyTests`: the outcome is written in the handler's transaction only after a result |
+| 10. Scope serializes | Conformance, `ScopesConformance` and `BatchWorkerConformance`: no claim while an item of the scope is held, also under concurrent claimers and in a batch |
+| 11. Nothing grows forever | Conformance, `RetentionConformance`: bounded batches, never an item that is not finished or dead. Policy, `WaitDeadlineTests`: the wait includes the next expiry |
 | 12. The database's clock decides | The review of the SQL: every comparison of a due time or a lease end uses the database's time function, and no provider sends a time of the worker |
-| 13. A dead item is reported | Conformance, `DeadReportsConformance`: each way an item dies is reported with its reason, again after a failed call or a crash, never twice within a lease, never for a revived item, and a stale report is dropped; a claim says whether a report is due, and such a report takes its turn on the next lane that an attempt frees; policy, `WaitDeadlineTests` and `WaitStateTests`: the wait includes the next report |
+| 13. A dead item is reported | Conformance, `DeadReportsConformance`: each way an item dies is reported with its reason, at least once, and a due report takes its turn on a lane. Policy, `WaitDeadlineTests` and `WaitStateTests`: the wait includes the next report |
+
+<details><summary>Tests of rule 1, enqueue is transactional</summary>
+
+- `EnqueueConformance`
+  - `After_a_rolled_back_enqueue_the_same_key_is_added_again`
+  - `After_a_committed_enqueue_the_same_key_coalesces_into_its_item`
+- `BatchEnqueueConformance`
+  - `A_batch_in_a_rolled_back_transaction_leaves_nothing`
+  - `Requests_of_every_shape_and_every_value_have_the_effects_of_their_single_enqueues`
+  - `Requests_of_one_key_in_one_call_have_the_effects_of_their_single_enqueues_in_request_order`
+- `ClaimsConformance`
+  - `A_committed_item_is_claimable`
+
+</details>
+
+<details><summary>Tests of rule 2, new work wakes a worker</summary>
+
+- `WorkerConformance`
+  - `A_commit_and_its_wake_start_the_handler_without_moving_a_clock`
+  - `An_item_whose_wake_reached_nobody_starts_after_another_clients_wake_of_its_queue_without_moving_a_clock`
+- `EnqueueConformance`
+  - `The_wake_after_the_commit_signals_the_member_of_each_queue_enqueued_into_once_per_queue`
+- `BatchEnqueueTests`
+  - `A_wake_after_a_batch_sets_the_signal_of_each_of_its_queues_once`
+
+</details>
+
+<details><summary>Tests of rule 3, waiting is bounded without polling</summary>
+
+- `WaitDeadlineTests`
+  - `With_a_free_lane_and_nothing_claimable_the_worker_waits_its_idle_bound`
+  - `With_a_free_lane_the_worker_waits_until_a_claimable_time_that_is_its_idle_bound_away`
+  - `With_a_free_lane_a_claimable_time_beyond_the_idle_bound_waits_the_idle_bound`
+- `WaitStateTests`
+  - `A_look_sets_the_claimable_time_and_the_idle_bound_from_its_own_now`
+  - `Without_a_free_lane_the_worker_hands_on_once_at_the_next_due_time_its_claim_found`
+- `WorkerConformance`
+  - `An_idle_worker_sends_no_statement_before_its_idle_bound_and_one_then`
+  - `A_due_item_locked_by_an_open_transaction_costs_no_statement_until_that_transaction_ends`
+  - `Two_workers_of_one_lane_each_share_a_commit_of_three_items_without_waiting_for_an_idle_bound`
+  - `A_later_due_time_that_a_claim_filling_the_lanes_leaves_is_handed_on_at_that_time_once`
+  - `A_worker_that_a_hand_on_woke_and_whose_claim_fills_its_lanes_hands_on_the_next_due_time`
+  - `A_worker_that_stops_before_a_due_time_that_only_it_knows_hands_that_time_on_and_one_that_knows_none_sets_nothing`
+- `RetriesConformance`
+  - `A_retried_item_due_after_an_item_that_fills_the_one_lane_wakes_another_member_at_its_due_time_once`
+- `DeferConformance`
+  - `A_deferred_item_due_after_an_item_that_fills_the_one_lane_wakes_another_member_at_its_due_time_once`
+- `ClaimsConformance`
+  - `A_claim_says_how_long_until_the_earliest_waiting_item_that_was_not_due_falls_due`
+- `ScopesConformance`
+  - `A_scoped_claim_counts_no_item_of_a_held_scope_or_of_a_scope_it_took`
+
+</details>
+
+<details><summary>Tests of rule 4, a claim is exclusive</summary>
+
+- `ClaimsConformance`
+  - `Many_claimers_at_once_never_return_one_item_twice`
+
+</details>
+
+<details><summary>Tests of rule 5, every write of a holder is fenced</summary>
+
+- `ClaimsConformance`
+  - `The_heartbeat_and_the_completion_of_a_holder_whose_item_was_claimed_again_are_refused`
+- `RetriesConformance`
+  - `A_retry_a_give_up_a_release_or_a_defer_with_a_reclaimed_fence_is_refused_and_writes_nothing`
+- `HandlerTransactionConformance`
+  - `A_result_of_a_holder_whose_lease_was_reclaimed_is_refused_and_rolled_back_with_the_handlers_write`
+  - `A_session_that_the_server_ended_before_the_outcome_fails_the_outcomes_write_and_the_attempt_is_counted`
+  - `A_transaction_that_the_handler_committed_before_the_outcome_fails_the_outcomes_write_and_the_attempt_is_counted`
+- `BatchOutcomesConformance`
+  - `A_claim_whose_fence_no_longer_holds_is_refused_and_the_other_outcomes_of_its_batch_are_written`
+  - `The_batch_of_an_old_holder_after_a_takeover_is_refused_and_changes_nothing`
+  - `Each_outcome_alone_leaves_the_rows_of_its_single_write`
+  - `Two_batches_over_one_reclaimed_pair_in_opposite_orders_both_commit`
+  - `A_batch_claimed_out_of_key_order_and_a_caller_that_enqueues_its_keys_in_key_order_both_commit`
+
+</details>
+
+<details><summary>Tests of rule 6, a lease is kept alive while the handler runs</summary>
+
+- `ClaimsConformance`
+  - `A_heartbeat_moves_the_lease`
+  - `An_item_whose_lease_ended_is_claimed_again_as_its_next_attempt_with_a_new_fence`
+- `WorkerConformance`
+  - `A_handler_that_outlives_the_lease_keeps_its_item_through_its_heartbeats`
+  - `At_its_attempt_timeout_an_attempt_has_its_token_cancelled_and_its_lease_renewed_no_more`
+- `BatchWorkerConformance`
+  - `The_leases_of_a_batch_of_50_are_renewed_by_one_heartbeat_command_per_interval`
+  - `A_claim_whose_own_lease_ended_cancels_the_call_and_the_failure_counts_the_attempt_of_every_item`
+  - `A_claim_of_a_batch_that_another_store_took_cancels_the_call_and_the_other_claims_are_released_but_a_completion`
+- `LeasePolicyTests`
+  - `A_lease_ends_its_duration_after_its_renewal_was_sent`
+
+</details>
+
+<details><summary>Tests of rule 7, failure is retried, then given up</summary>
+
+- `AttemptPolicyTests`
+  - `The_retry_of_the_first_attempt_waits_the_first_delay`
+  - `The_delay_doubles_after_each_further_attempt`
+  - `The_delay_stops_at_the_longest_delay`
+  - `A_retry_at_the_limit_is_given_up`
+  - `A_defer_is_deferred_at_the_first_attempt_at_the_limit_and_once_the_stop_began`
+  - `At_the_stop_every_claim_is_releasing`
+  - `After_a_refusal_before_the_timeout_a_claim_whose_lease_holds_is_releasing`
+  - `After_a_refusal_before_the_timeout_a_claim_whose_own_lease_ended_is_not_releasing`
+- `BatchWorkerTests`
+  - `A_batch_that_fails_fails_every_item_with_the_backoff_of_its_own_attempt_and_gives_one_at_its_limit_up`
+- `RetriesConformance`
+  - `A_retried_item_is_due_again_after_its_delay_as_its_next_attempt`
+  - `A_handler_that_gives_up_makes_its_item_dead_at_once_with_its_reason`
+  - `A_failure_at_the_attempt_limit_is_reported_as_Dead_with_the_exception_and_its_text`
+  - `A_given_up_item_is_dead_until_a_requeue_makes_it_waiting_with_its_attempts_from_zero`
+- `DeferConformance`
+  - `The_claim_after_a_defer_has_the_number_of_the_attempt_that_deferred`
+  - `An_item_deferred_at_the_attempt_limit_and_more_times_than_the_limit_stays_waiting_and_never_dead`
+
+</details>
+
+<details><summary>Tests of rule 8, retry state lives in the item</summary>
+
+- `RetriesConformance`
+  - `A_new_store_continues_the_attempts_and_the_delay_of_an_item`
+  - `A_new_worker_continues_the_attempts_of_an_item_and_gives_it_up_at_its_limit`
+
+</details>
+
+<details><summary>Tests of rule 9, at least once</summary>
+
+- `ClaimsConformance`
+  - `Of_two_holders_of_one_item_only_the_current_one_completes_it`
+- `HandlerTransactionConformance`
+  - `A_completion_commits_with_the_handlers_write_and_another_connection_sees_neither_before`
+  - `A_retry_commits_with_the_handlers_write_and_the_item_waits_its_backoff_with_the_reason`
+  - `A_give_up_commits_with_the_handlers_write_and_the_item_is_dead_with_the_reason_and_its_report`
+  - `A_defer_commits_with_the_handlers_write_and_the_item_waits_its_delay_with_the_attempt_given_back`
+  - `A_result_of_a_holder_whose_lease_was_reclaimed_is_refused_and_rolled_back_with_the_handlers_write`
+  - `A_handler_that_throws_or_returns_null_after_its_write_has_it_rolled_back_and_its_failure_counted`
+- `AttemptPolicyTests`
+  - `The_outcome_is_written_in_the_handlers_transaction_only_with_the_option_a_result_and_no_failed_enqueue`
+
+</details>
+
+<details><summary>Tests of rule 10, scope serializes</summary>
+
+- `ScopesConformance`
+  - `No_item_is_claimed_while_another_item_of_its_scope_is_held`
+  - `Concurrent_claimers_never_hold_two_items_of_one_scope_at_once`
+- `BatchWorkerConformance`
+  - `A_claim_of_a_scoped_queue_takes_one_item_per_scope_into_its_batch`
+
+</details>
+
+<details><summary>Tests of rule 11, nothing grows forever</summary>
+
+- `RetentionConformance`
+  - `A_delete_removes_expired_items_in_batches_of_at_most_its_count`
+  - `A_delete_never_removes_an_item_that_waits_or_is_held`
+- `WaitDeadlineTests`
+  - `With_a_free_lane_an_expiry_before_the_claimable_time_is_the_deadline`
+
+</details>
+
+<details><summary>Tests of rule 13, a dead item is reported</summary>
+
+- `DeadReportsConformance`
+  - `A_give_up_by_the_handler_and_a_failure_at_the_attempt_limit_are_reported_with_their_reasons`
+  - `An_item_dead_at_a_claim_beyond_the_attempt_limit_is_reported_once_as_last_claimed_with_the_reason_of_that_claim`
+  - `A_report_that_throws_is_taken_again_after_its_lease_until_a_call_succeeds_and_each_failure_raises_Failed_with_its_item`
+  - `A_dead_item_whose_report_no_worker_completed_is_reported_by_the_next_worker`
+  - `Many_takers_at_once_never_return_one_report_twice_within_its_lease`
+  - `A_coalescing_item_revived_at_its_give_up_gets_no_report`
+  - `A_requeued_items_report_is_dropped_by_the_next_take_and_its_next_death_is_reported_with_the_fence_of_its_claim`
+  - `A_report_whose_dead_item_retention_deleted_is_dropped_by_the_next_take`
+  - `A_claim_says_whether_a_report_of_its_queue_was_due`
+  - `A_report_due_when_the_worker_starts_takes_its_turn_after_the_first_item_while_claims_keep_the_one_lane_full`
+  - `A_report_that_another_store_leaves_while_claims_keep_the_one_lane_full_takes_its_turn_after_the_next_item`
+- `WaitDeadlineTests`
+  - `With_a_free_lane_a_report_time_before_the_claimable_time_and_the_expiry_is_the_deadline`
+- `WaitStateTests`
+  - `A_look_sets_the_report_time_from_its_own_now`
+
+</details>
 
 **Performance targets.** A target that is exact is asserted by a test; a time is measured by a
 measurement program, never by a gating test:

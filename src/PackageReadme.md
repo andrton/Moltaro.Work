@@ -1,10 +1,16 @@
 # Moltaro.Work
 
 Durable background work for .NET, kept in the application's own PostgreSQL, SQL Server or
-MySQL database: an item is enqueued in the transaction of the business write that creates it,
-and workers in the application's processes run its handler. The library owns the machinery
-that every feature would otherwise build again: claims under a lease with a fence, retries
-with a backoff, dead items, retention, and waking without a polling loop.
+MySQL database. An item is enqueued in the transaction of the business write that creates it,
+and workers in the application's processes run its handler.
+
+The library owns the machinery that every feature would otherwise build again:
+
+- claims under a lease with a fence;
+- retries with a backoff;
+- dead items;
+- retention;
+- waking without a polling loop.
 
 Versions stay 0.x until a first production adopter runs on the library, so the API may still
 change. It runs on .NET 10.
@@ -35,24 +41,26 @@ first.
 - **MySQL** 8.4 or later, not MariaDB, with InnoDB tables and, where binary logging is on,
   row-based logging.
 
-A worker checks its database before its first claim and refuses one whose schema version or
-settings do not fit. A database of 0.1 is brought to schema version 2 before the workers of 0.2
-or later start, by `ApplySchemaAsync` or by the script of version 2, as the guide's
-[Upgrading from 0.1](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#upgrading-from-01)
-says. The guide's
+A worker checks its database before its first claim, and refuses one whose schema version or
+settings do not fit. The guide's
 [checklists](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#before-you-start)
-say what else each database needs.
+say what else each database needs. A database of 0.1 is brought to schema version 2, by
+`ApplySchemaAsync` or by the script of version 2, before the workers of 0.2 or later start: see
+[Upgrading from 0.1](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#upgrading-from-01).
 
 ## Use
 
 A queue is declared once, and a handler runs its items. This queue holds one item per price
-list, however often its prices change, and its handler reads the list's current prices. A
-handler may run more than once for an item, so it is idempotent. Besides `Completed` it can
+list, however often its prices change, and its handler reads the list's current prices.
+
+A handler may run more than once for an item, so it is idempotent. Besides `Completed`, it can
 return `WorkHandlerResult.Retry(reason)`, `WorkHandlerResult.GiveUp(reason)` or
-`WorkHandlerResult.Defer(delay)`, and its optional `HandleDeadAsync` is called for each item that
+`WorkHandlerResult.Defer(delay)`. Its optional `HandleDeadAsync` is called for each item that
 becomes dead, with the exceptions that the guide's
 [Reporting a dead item](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#reporting-a-dead-item)
-names. This one, from a sample, stops the application once its item ran:
+names.
+
+This one, from a sample, stops the application once its item ran:
 
 ```csharp
 internal static class Queues
@@ -76,7 +84,7 @@ internal sealed class PriceListHandler(IHostApplicationLifetime lifetime) : IWor
 ```
 
 Under the queue's option `HandleInTransaction` the handler writes in a transaction that the
-worker begins for its attempt, and its writes in that transaction commit only together with the
+worker begins for its attempt. Its writes in that transaction commit only together with the
 outcome of its attempt, as the guide's
 [The handler's transaction](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#the-handlers-transaction)
 says.
@@ -165,11 +173,12 @@ of this version.
   contract and what the schema of each database means.
 - [Samples](https://github.com/andrton/Moltaro.Work/tree/main/src/Moltaro.Work.Samples): each
   folder one sample, read in order.
-- Explanations, as pages, the first four animated:
+- Explanations, as pages, the first five animated:
   [the three shapes](https://andrton.github.io/Moltaro.Work/explanations/shapes.html),
   [how an item is claimed, leased and fenced](https://andrton.github.io/Moltaro.Work/explanations/claim-lease-fence.html),
   [how a worker wakes without polling](https://andrton.github.io/Moltaro.Work/explanations/waking.html),
-  [how a handler's writes commit with its item](https://andrton.github.io/Moltaro.Work/explanations/handler-transaction.html)
+  [how a handler's writes commit with its item](https://andrton.github.io/Moltaro.Work/explanations/handler-transaction.html),
+  [how a worker runs a batch](https://andrton.github.io/Moltaro.Work/explanations/batches.html)
   and [how the library is built](https://andrton.github.io/Moltaro.Work/explanations/architecture.html).
 
 ## License
