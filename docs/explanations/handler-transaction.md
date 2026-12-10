@@ -63,13 +63,12 @@ Step 1 is without the option, and steps 2 to 4 are with it.
    total is committed, and the item is still held.
 
    Its lease ends, and B claims it with fence 2. B's handler writes 120 once more, and B's
-   completion deletes the item.
+   completion deletes the item. This is the case of a worker that dies holding an item.
 
    <details><summary>Tests</summary>
 
    - `ClaimsConformance`
-     - `An_item_whose_lease_ended_is_claimed_again_as_its_next_attempt_with_a_new_fence`, the case
-       of a worker that dies holding an item
+     - `An_item_whose_lease_ended_is_claimed_again_as_its_next_attempt_with_a_new_fence`
 
    </details>
 

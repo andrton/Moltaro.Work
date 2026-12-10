@@ -14,13 +14,14 @@ Where to find the rest:
   - [How a worker runs a batch](batches.md)
   - [The three shapes](shapes.md)
 
-A test of each test project checks the dependencies of its library.
-
 ## The idea
 
 > A database-neutral core holds the rules. A provider package per database holds its SQL and
 > its schema. A thin hosting package registers queues and workers in a .NET generic host.
 > Dependencies point one way: towards the core, and from it only to .NET and Moltaro.Signals.
+
+A test in each test project checks that its library references only the assemblies it may depend
+on.
 
 There is nothing else to run: the items live in the application's own database, and the
 workers run in the application's own processes.

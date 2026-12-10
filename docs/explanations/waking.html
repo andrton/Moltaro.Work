@@ -82,7 +82,7 @@
     <li><b>Every case in which a worker sends a statement while nothing is due:</b> <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md#what-waiting-costs">What waiting costs</a>.</li>
   </ul>
 
-  <p class="tests">Every step below is held by a test of the worker's pure wait state, which runs without a database. Most are also held by a case of the conformance suite, which runs on each database. The names of the tests are in folded blocks, after the steps they hold.</p>
+  <p class="tests">Every step below but step 6, whose hand-on the worker decides itself, is held by a test of the worker's pure wait state, which runs without a database. Most are also held by a case of the conformance suite, which runs on each database. The names of the tests are in folded blocks, after the steps they hold.</p>
 
   <h2>The idea</h2>
 
@@ -127,7 +127,7 @@
         <li>the times that look or a claim found;</li>
         <li>a few marks that the steps below name.</li>
       </ul>
-      <p>Each step of the worker's loop changes it by one transition of the internal type <code>WaitState</code>. That type takes the time as input and is tested without a database.</p>
+      <p>Each step of the worker's loop changes it by one transition of the internal type <code>WaitState</code>. That type takes the time as input and is tested without a database. The steps name each transition in parentheses, such as <code>Looked</code>.</p>
     </li>
     <li>
       <b>Deadline.</b> What ends a wait when no signal comes first. <code>GetDeadline</code> chooses it, with its kind:
@@ -268,7 +268,7 @@
       </li>
       <li>
         <p class="cap"><b>A commit and its wake.</b> At 10:01:20 an application commits <code>invoice-1</code>, due at once, and wakes the workers. The signal ends worker 1's wait, and its claim takes the item onto its lane.</p>
-        <p>The claim's answer says that the next waiting item, <code>invoice-2</code>, falls due in 20 seconds. That becomes the claimable time in place of the one known (<code>Claimed</code>), so 10:01:40 stays known.</p>
+        <p>The claim's answer says that the next waiting item, <code>invoice-2</code>, falls due in 20 seconds. That time, 10:01:40, replaces the one known (<code>Claimed</code>), which was the same.</p>
         <p>With no lane free, the deadline becomes a hand-on at 10:01:40 (<i>HandOn</i>), which a timer waits for.</p>
         <details class="held"><summary>Tests</summary>
           <ul>
@@ -290,8 +290,7 @@
         </details>
       </li>
       <li>
-        <p class="cap"><b>A claim that fills the lanes hands on.</b> At 10:02:00 a transaction commits three items and wakes the workers once. Worker 1's claim takes one, fills its lane and reports more claimable. So worker 1 sets the queue's signal, and worker 2 takes the next.</p>
-        <p>Before that, <code>invoice-1</code> completed at 10:01:45, and the look after it found nothing more.</p>
+        <p class="cap"><b>A claim that fills the lanes hands on.</b> <code>invoice-1</code> completed at 10:01:45, and the look after it found nothing more. At 10:02:00 a transaction commits three items and wakes the workers once. Worker 1's claim takes one, fills its lane and reports more claimable. So worker 1 sets the queue's signal, and worker 2 takes the next.</p>
         <p>The third item goes to the first lane that frees. That lane claims at once, because its last claim found more.</p>
         <p>The hand-on is the worker's own: the claim finds no later due time, so <code>Claimed</code> leaves no claimable time.</p>
         <details class="held"><summary>Tests</summary>
@@ -313,8 +312,8 @@
         </details>
       </li>
       <li>
-        <p class="cap"><b>A retry or a defer brings its own due time.</b> At 10:06:10 the handler of <code>invoice-5</code> asks for a retry, and worker 1 writes it with the queue's backoff of 10 seconds. The retry's due time, 10:06:20, becomes the claimable time (<code>DueAgain</code>).</p>
-        <p>A retry's due time becomes the claimable time when it is earlier than the one known. It does so also when the freed lane claims at once, without a look. A handler's defer brings the due time of its delay the same way.</p>
+        <p class="cap"><b>A retry or a defer brings its own due time.</b> At 10:06:10 the handler of <code>invoice-5</code> asks for a retry, and worker 1 writes it with the queue's backoff of 10 seconds. The retry's due time, 10:06:20, becomes the claimable time, because it is earlier than the one known (<code>DueAgain</code>).</p>
+        <p>A retry's due time does so also when the freed lane claims at once, without a look. A handler's defer brings the due time of its delay the same way.</p>
         <p>Each claim also says how long until the queue's next waiting item falls due. So a worker whose claim fills its lanes knows that time without a look. While no lane is free, it hands that time on when it comes. It may be the due time of:</p>
         <ul>
           <li>a retry or a defer that the worker wrote;</li>

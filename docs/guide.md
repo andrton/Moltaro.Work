@@ -228,11 +228,11 @@ which workers claim them, need not follow the request order.
   - At most 1,000 requests. A caller splits a longer list into calls of the same transaction.
     Each call locks its keys in key order only among its own requests. So two transactions that
     split shared keys over several calls can deadlock, unless each sorts its whole list before it
-    splits it. The sort is stable: by queue name and then by key, in key order as
-    [Lock order](#lock-order) defines it. That is `StringComparer.Ordinal`, except that on
-    PostgreSQL and MySQL a key with a character outside the Basic Multilingual Plane sorts by code
-    point. Requests of one key then keep their request order, which decides their effects. The
-    caller retries a deadlock.
+    splits it. The caller retries a deadlock.
+  - A caller that splits a list sorts it first, stably: by queue name and then by key, in key
+    order as [Lock order](#lock-order) defines it. That is `StringComparer.Ordinal`, except that
+    on PostgreSQL and MySQL a key with a character outside the Basic Multilingual Plane sorts by
+    code point. Requests of one key then keep their request order, which decides their effects.
   - An empty list sends nothing and returns an empty list.
   - On MySQL the server's `max_allowed_packet` bounds the size of one call, and the database user
     of the caller's connection needs CREATE TEMPORARY TABLES, as the [checklist](#mysql) says.
@@ -283,11 +283,16 @@ it, as sample 03 does.
 | `RetentionBatchSize` | 1000 | 1 to 100000 | The most items one delete of expired items removes |
 
 The longest timer is that of `TimeProvider`, `TimeSpan.FromMilliseconds(uint.MaxValue - 1)`,
-about 49.7 days. The constructor of `WorkWorker` validates the options and copies them: a value
-outside its range gives `ArgumentOutOfRangeException`, and a `HeartbeatInterval` above half of
-`LeaseDuration` gives `ArgumentException`. So do `Lanes` × `BatchSize` above 1000, because one
-heartbeat renews the leases of every item a worker holds, and a `BatchSize` from 2 to 1000 for a
-worker on `IWorkHandler`. In a generic host such a value fails the start of the application.
+about 49.7 days.
+
+The constructor of `WorkWorker` validates the options and copies them. A value outside its range
+gives `ArgumentOutOfRangeException`. It refuses with `ArgumentException`:
+- a `HeartbeatInterval` above half of `LeaseDuration`;
+- `Lanes` × `BatchSize` above 1000, because one heartbeat renews the leases of every item a worker
+  holds;
+- a `BatchSize` from 2 to 1000 for a worker on `IWorkHandler`.
+
+In a generic host such a value fails the start of the application.
 
 ## Handlers
 
@@ -360,7 +365,7 @@ dead items finds them only while dead retention keeps them, and has to be repeat
 what it found. The report tells the application when the item dies.
 
 The member has a default, which does nothing, so that the report completes. So a worker completes
-each report it takes with nothing told when its handler:
+each report it takes, and tells the application nothing, when its handler:
 - lacks the member, such as a process of the previous build during a rollout;
 - or has a method that does not implement the member, because it is misnamed, not public or takes
   other parameters. The compiler does not report that.
@@ -864,9 +869,18 @@ with the batch's outcome command. The database then ends one of the two:
 The outcome command writes the whole batch. So a caller's transaction that holds any of its items,
 such as by an enqueue of its key, makes the command wait for that transaction. The batch's lane
 stays busy meanwhile. The heartbeat skips each item that the command or the caller has locked, so
-its lease is not renewed, but no other claim takes a locked item either. The fence still decides
-each outcome, and a command that the database ends, such as at MySQL's `innodb_lock_wait_timeout`,
-fails as above. So keep such transactions short, or choose a smaller `BatchSize`.
+its lease is not renewed, but no other claim takes a locked item either. Once the attempt timeout
+has passed, the heartbeat renews no lease of the batch at all, so another claim may take an item
+that is not locked. The fence still decides each outcome.
+
+The command waits until that transaction ends, or until it is ended first:
+- by the command timeout of the application's connection, 30 seconds by default in each driver.
+  No store sets it, so the connection string decides: `Command Timeout` for Npgsql and
+  Microsoft.Data.SqlClient, `Default Command Timeout` for MySqlConnector;
+- or by a lock timeout of the database, such as MySQL's `innodb_lock_wait_timeout`.
+
+It then fails as above, and the batch runs again once its leases end. So keep such transactions
+short, or choose a smaller `BatchSize`.
 
 ## Deployment
 
@@ -919,8 +933,8 @@ Two cases need it.
 **Work that another process committed.**
 
 - *When:* a process that cannot wake the workers enqueues and commits, and its wake reaches no
-  worker. Such a process is a command-line tool that ends before its signal client could connect,
-  or an isolated child process without a signal connection.
+  worker. Such a process is, for example, a command-line tool that ends before its signal client
+  could connect, or an isolated child process without a signal connection.
 - *What to call:* the application that runs the tool, or the parent of the child process, wakes
   each queue the process may have written to once it has ended. So its items do not wait for the
   idle bound.
@@ -976,19 +990,19 @@ The result is the `SignalSetResult` of Moltaro.Signals' set:
 
 - `Applied` with `Groups` 1 or more: the host applied the set, and a worker of the queue
   listens somewhere in the deployment. It counts every group with a member on the queue's key
-  and on its ancestors `moltaro.work` and `moltaro`, so a member of the application's own there
-  adds to the count, also while no worker listens;
-- `Applied` with `Groups` 0: no worker of the queue listens; a worker that starts later does a
-  full pass and finds the work;
+  and on its ancestors `moltaro.work` and `moltaro`. So a member of the application's own there
+  adds to the count, also while no worker listens.
+- `Applied` with `Groups` 0: no worker of the queue listens. A worker that starts later does a
+  full pass and finds the work.
 - `Unavailable`: the host did not confirm the set, because the client was not connected, or
   its connection was lost before the host's answer, when the set may have taken effect. Calling
-  again once the client is connected is harmless; otherwise the idle bound covers it.
+  again once the client is connected is harmless. Otherwise the idle bound covers it.
 
 ## Upgrading
 
 Every version from 0.2 on uses schema version 2, so what a section below says of a version holds
-for every later one. The changelog's section of each version lists the changes of its public
-contract.
+for every later one up to 0.4. A team that skips versions reads each section from its own version
+up. The changelog's section of each version lists the changes of its public contract.
 
 ### Upgrading from 0.3
 
@@ -1100,9 +1114,9 @@ and writes what it needs:
 
 - `AttemptEnded`, raised once for every attempt whose outcome the worker wrote, or whose write
   the fence refused, with the item, its outcome, its reason and its exception;
-- `Failed`, raised once for every statement of the worker that failed, with its exception, and
-  once for every report of a dead item that failed, with its exception and its item, when the
-  worker handles that failure before its stop began.
+- `Failed`, raised when the worker handles a failure before its stop began:
+  - once for every statement of the worker that failed, with its exception;
+  - once for every report of a dead item that failed, with its exception and its item.
 
 Both are raised on the worker's loop, so a subscriber does little, and a subscriber that throws
 ends the worker's run. Sample 03 writes a line from `Failed`:
@@ -1220,10 +1234,9 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   [Reporting a dead item](#reporting-a-dead-item).
 - **A report can come late:** it waits for a free lane of a worker of its queue, taking turns with
   due items, and for a worker at all. A report that fails is taken again once per lease, without a
-  backoff or a limit. A report is not handed on: one that only a busy worker knows of waits for a
-  lane of that worker, or for another worker's look at its idle bound. Such a report is one due
-  when that worker started, or one that another worker left.
-  [Reporting a dead item](#reporting-a-dead-item).
+  backoff or a limit, and a report is not handed on to another worker.
+  [Reporting a dead item](#reporting-a-dead-item),
+  [What waiting costs](storage.md#what-waiting-costs).
 - **A hanging report slows its queue:** a report whose call runs to the end of its lease holds a
   lane for a lease at each turn. So while as many such reports as the worker has lanes keep
   failing, the worker runs about one item, or one batch, per lease per lane.
@@ -1242,19 +1255,8 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   at most 200, and a key or a scope does not end with a space, because SQL Server ignores
   trailing spaces when it compares. [The schema](storage.md#the-schema-version-2).
 - **The question for the next due time grows with the queue:** it counts the queue's waiting items,
-  and its dead items up to 10,001, so its cost grows with them.
-  - A backlog of waiting items fills a worker's lanes, so a worker whose claims fill them asks
-    about once per idle bound.
-  - Dead items fill no lane, so a worker that keeps up with its queue counts them at every look,
-    besides the look at each idle bound:
-    - after each attempt or report that frees a lane when its last claim found nothing more;
-    - after each claim that took fewer items than it asked for, or take that took fewer reports
-      than its free lanes;
-    - after every batch of a delete pass.
-  - At a queue that keeps 20,000 dead items and nothing waiting, a look took 4.2 ms on PostgreSQL,
-    6.7 ms on SQL Server and 4.5 ms on MySQL. At an empty queue it took 1.6, 3.5 and 3.1 ms, on
-    the machine of [Performance](../README.md#performance).
-
+  and its dead items up to 10,001, so its cost grows with them. Dead items fill no lane, so a worker
+  that keeps up with its queue counts them at every look.
   [The provider contract](storage.md#the-provider-contract).
 - **A scoped claim reads past a crowded scope:** where many items of one scope fall due before
   those of other scopes, a claim reads each of them. Its next due time reads each later item of a
@@ -1280,8 +1282,8 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   caller retries. If it ends the outcome command, that writes nothing and leaves the batch to its
   leases. [Lock order](#lock-order).
 - **A caller's lock holds a whole batch:** a caller's transaction that holds one item of a batch
-  delays the outcome of the whole batch, and keeps its lane busy until it ends.
-  [Lock order](#lock-order).
+  delays the outcome of the whole batch, and keeps its lane busy until it ends. A timeout of the
+  command may end the wait first, and then the whole batch runs again. [Lock order](#lock-order).
 - **A batch enqueue takes at most 1,000 requests,** a limit of the library, not an option. A caller
   sorts a longer list first, stably, by queue name and key, and then splits it into calls of the
   same transaction. [A batch enqueue](#a-batch-enqueue).
@@ -1297,7 +1299,7 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **SQL Server: concurrent enqueues wait for each other in tempdb,** so they write fewer items
   per second than on PostgreSQL and MySQL. [SQL Server](storage.md#sql-server).
 - **MySQL can commit after a failed enqueue:** MySQL can commit a transaction after one of its
-  statements failed, and one that commits after its enqueue failed, instead of rolling back,
+  statements failed. A transaction that commits after its enqueue failed, instead of rolling back,
   may leave an item that no write can end. [MySQL](storage.md#mysql).
 - **MySQL: an enqueue changes `LAST_INSERT_ID()`,** a batch enqueue too. So an application reads
   the id of its own insert before the enqueue. [MySQL](storage.md#mysql).
@@ -1337,32 +1339,17 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   `SaveChanges` does so in a transaction that is already open.
   [The handler's transaction](#the-handlers-transaction).
 - **Writes after the handler's transaction ended commit on their own:** against the handler's
-  rule, the transaction may end under the handler. Its later writes on the attempt's connection
-  then run in autocommit and commit at once, without the outcome and outside the fence, also for a
-  holder whose lease was reclaimed. The transaction ends so:
-  - on SQL Server and MySQL, by the handler's own `COMMIT`;
-  - on SQL Server also by a caught error that rolls the whole transaction back. That is a deadlock
-    (1205), an error that aborts the batch and rolls the transaction back, such as a conversion
-    error, or any error under `SET XACT_ABORT ON`;
-  - on MySQL by a deadlock (1213) that it caught or a statement that commits implicitly;
-  - on PostgreSQL by the handler's own commit, followed by a command that names no transaction.
-
-  On SQL Server, writes after a `BEGIN TRANSACTION` of the handler's own never commit, as the next
-  limitation says. The outcome's write still fails, so the attempt is counted or refused, and no
-  item is lost.
+  rule, the transaction may end under the handler, such as by its own commit or by a deadlock that
+  it caught. Its later writes on the attempt's connection then run in autocommit and commit at once,
+  without the outcome and outside the fence, also for a holder whose lease was reclaimed. The
+  outcome's write still fails, so the attempt is counted or refused, and no item is lost.
   [A fenced write in a given transaction](storage.md#a-fenced-write-in-a-given-transaction).
-- **A handler that commits and begins again,** against its rule:
-  - On PostgreSQL, through Npgsql's API or in SQL, and on MySQL in SQL, no check sees it. The
-    outcome is written in the new transaction, and the handler's writes before that commit
-    committed without the fence.
-  - On SQL Server, and on MySQL through the API, the outcome's write fails and the attempt is
-    counted, or refused after a reclaim. Its writes before that commit committed all the same.
-  - On SQL Server, its writes after its `BEGIN TRANSACTION` never commit. Their transaction is
-    rolled back only when the connection pool hands the connection out again or closes it. Until
-    then those writes keep their locks, so an idempotent retry that writes the same rows may wait
-    for them up to its attempt timeout.
-
-  [A fenced write in a given transaction](storage.md#a-fenced-write-in-a-given-transaction).
+- **A handler that commits and begins again,** against its rule, has its writes before that commit
+  committed without the fence. On PostgreSQL, and on MySQL in SQL, no check sees it, and the
+  outcome is written in the new transaction. On SQL Server, and on MySQL through the API, the
+  outcome's write fails, and on SQL Server the writes after the new begin never commit.
+  [A fenced write in a given transaction](storage.md#a-fenced-write-in-a-given-transaction),
+  [SQL Server](storage.md#sql-server).
 - **No integration with a data access layer** such as Entity Framework Core: the application
   joins the transaction of its `DbContext` itself, as
   [sample 09](../src/Moltaro.Work.Samples/09-EfCore) shows. A handler under `HandleInTransaction`

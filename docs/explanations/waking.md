@@ -9,9 +9,10 @@ Where to find the rest:
 - **Every case in which a worker sends a statement while nothing is due:**
   [What waiting costs](../storage.md#what-waiting-costs).
 
-Every step below is held by a test of the worker's pure wait state, which runs without a
-database. Most are also held by a case of the conformance suite, which runs on each database. The
-names of the tests are in folded blocks, after the steps they hold.
+Every step below but step 6, whose hand-on the worker decides itself, is held by a test of the
+worker's pure wait state, which runs without a database. Most are also held by a case of the
+conformance suite, which runs on each database. The names of the tests are in folded blocks, after
+the steps they hold.
 
 ## The idea
 
@@ -53,7 +54,8 @@ that another process committed without a wake does not wait for the idle bound.
   - a few marks that the steps below name.
 
   Each step of the worker's loop changes it by one transition of the internal type `WaitState`.
-  That type takes the time as input and is tested without a database.
+  That type takes the time as input and is tested without a database. The steps name each
+  transition in parentheses, such as `Looked`.
 - **Deadline.** What ends a wait when no signal comes first. `GetDeadline` chooses it, with its
   kind:
   - *Claimable*, to claim;
@@ -124,7 +126,7 @@ second worker of the same queue. Times are by worker 1's clock.
    wakes the workers. The signal ends worker 1's wait, and its claim takes the item onto its lane.
 
    The claim's answer says that the next waiting item, `invoice-2`, falls due in 20 seconds. That
-   becomes the claimable time in place of the one known (`Claimed`), so 10:01:40 stays known.
+   time, 10:01:40, replaces the one known (`Claimed`), which was the same.
 
    With no lane free, the deadline becomes a hand-on at 10:01:40 (*HandOn*), which a timer waits
    for.
@@ -157,11 +159,10 @@ second worker of the same queue. Times are by worker 1's clock.
 
    </details>
 
-6. **A claim that fills the lanes hands on.** At 10:02:00 a transaction commits three items and
-   wakes the workers once. Worker 1's claim takes one, fills its lane and reports more claimable.
-   So worker 1 sets the queue's signal, and worker 2 takes the next.
-
-   Before that, `invoice-1` completed at 10:01:45, and the look after it found nothing more.
+6. **A claim that fills the lanes hands on.** `invoice-1` completed at 10:01:45, and the look
+   after it found nothing more. At 10:02:00 a transaction commits three items and wakes the
+   workers once. Worker 1's claim takes one, fills its lane and reports more claimable. So
+   worker 1 sets the queue's signal, and worker 2 takes the next.
 
    The third item goes to the first lane that frees. That lane claims at once, because its last
    claim found more.
@@ -199,11 +200,11 @@ second worker of the same queue. Times are by worker 1's clock.
 
 8. **A retry or a defer brings its own due time.** At 10:06:10 the handler of `invoice-5` asks
    for a retry, and worker 1 writes it with the queue's backoff of 10 seconds. The retry's due
-   time, 10:06:20, becomes the claimable time (`DueAgain`).
+   time, 10:06:20, becomes the claimable time, because it is earlier than the one known
+   (`DueAgain`).
 
-   A retry's due time becomes the claimable time when it is earlier than the one known. It does so
-   also when the freed lane claims at once, without a look. A handler's defer brings the due time
-   of its delay the same way.
+   A retry's due time does so also when the freed lane claims at once, without a look. A
+   handler's defer brings the due time of its delay the same way.
 
    Each claim also says how long until the queue's next waiting item falls due. So a worker whose
    claim fills its lanes knows that time without a look. While no lane is free, it hands that time

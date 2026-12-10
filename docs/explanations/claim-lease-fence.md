@@ -36,7 +36,7 @@ one item. The fence makes sure that only one of the two completes it.
 - **Lease.** How long the item belongs to its holder. The holder keeps it with heartbeats
   while its handler runs. When it ends, the item is claimable again.
 - **Fenced write.** A heartbeat, a completion, a retry, a give-up or a release. The worker also
-  writes a handler's defer with one of them. A fenced write applies only to an item that is held
+  writes a handler's defer with the release. A fenced write applies only to an item that is held
   with the fence that the write presents. Otherwise it writes nothing and reports the refusal.
 
   A give-up that makes the item dead also writes the item's pending report, in the same

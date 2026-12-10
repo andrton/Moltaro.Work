@@ -284,18 +284,19 @@ with a delay, as sample 10 of `Moltaro.Work.Samples` shows.
 
 **How each rule of section 3 is held.** "Policy" is the decision component, tested in
 `Moltaro.Work.Tests/Policy`; "conformance" is the suite of `Moltaro.Work.TestSupport/Conformance`,
-which each provider's test project runs on its real database. The tests of each rule are listed
-under the table.
+which each provider's test project runs on its real database. "Unit" is a test of
+`Moltaro.Work.Tests` outside `Policy`, which runs the worker or the client over a double of the
+store. The tests of each rule are listed under the table.
 
 | Rule | Held by |
 | --- | --- |
 | 1. Enqueue is transactional | Conformance, `EnqueueConformance`, `BatchEnqueueConformance` and `ClaimsConformance`: a rolled-back enqueue or batch leaves nothing, and a committed one leaves its items, which are claimable |
-| 2. New work wakes a worker | Conformance, `WorkerConformance`: a commit and its wake start the handler, and so does a wake of its queue without an enqueue. `EnqueueConformance` and `BatchEnqueueTests`: the wake signals each queue enqueued into once |
+| 2. New work wakes a worker | Conformance, `WorkerConformance`: a commit and its wake start the handler, and so does a wake of its queue without an enqueue. Conformance, `EnqueueConformance`, and unit, `BatchEnqueueTests`: the wake signals each queue enqueued into once |
 | 3. Waiting is bounded without polling | Policy, `WaitDeadlineTests` and `WaitStateTests`: the wait is the shorter of the next due time and the idle bound. Conformance, `WorkerConformance`, `RetriesConformance`, `DeferConformance`, `ClaimsConformance` and `ScopesConformance`: no statement while idle, a claim says the next due time, and a busy worker hands that time on once |
 | 4. A claim is exclusive | Conformance, `ClaimsConformance`: many claimers at once never return one item twice |
 | 5. Every write of a holder is fenced | Conformance, `ClaimsConformance`, `RetriesConformance`, `HandlerTransactionConformance` and `BatchOutcomesConformance`: every write with a reclaimed fence is refused, also in the handler's transaction and in the outcomes of a batch |
 | 6. A lease is kept alive while the handler runs | Conformance, `ClaimsConformance`, `WorkerConformance` and `BatchWorkerConformance`: heartbeats keep the leases of an item or a batch until the attempt timeout, and an ended lease counts the attempt. Policy, `LeasePolicyTests`: the lease's end |
-| 7. Failure is retried, then given up | Policy, `AttemptPolicyTests`: the delay of each attempt, the give-up after the limit and a defer at any attempt. `BatchWorkerTests`: a failed batch fails every item. Conformance, `RetriesConformance` and `DeferConformance`: retry, dead item, requeue, and a defer that never makes an item dead |
+| 7. Failure is retried, then given up | Policy, `AttemptPolicyTests`: the delay of each attempt, the give-up after the limit and a defer at any attempt. Unit, `BatchWorkerTests`: a failed batch fails every item. Conformance, `RetriesConformance` and `DeferConformance`: retry, dead item, requeue, and a defer that never makes an item dead |
 | 8. Retry state lives in the item | Conformance, `RetriesConformance`: a new store and a new worker continue the attempts |
 | 9. At least once | Conformance, `ClaimsConformance`: only the current holder completes an item. `HandlerTransactionConformance`: the handler's writes in its transaction commit with its outcome, or are rolled back. Policy, `AttemptPolicyTests`: the outcome is written in the handler's transaction only after a result |
 | 10. Scope serializes | Conformance, `ScopesConformance` and `BatchWorkerConformance`: no claim while an item of the scope is held, also under concurrent claimers and in a batch |

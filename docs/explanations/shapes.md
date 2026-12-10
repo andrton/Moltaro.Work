@@ -8,7 +8,7 @@ Where to find the rest:
 - **What an enqueue and a completion do to an item of each shape:**
   [the provider contract](../storage.md#the-provider-contract).
 
-The three diagrams below move through the steps of their shapes. Every step is held by a case of
+The three diagrams below show the steps of their shapes. Every step is held by a case of
 the conformance suite, which each provider passes on its real database. The names of the cases
 are in folded blocks, after the steps they hold.
 

@@ -53,12 +53,15 @@ say what else each database needs. A database of 0.1 is brought to schema versio
 A queue is declared once, and a handler runs its items. This queue holds one item per price
 list, however often its prices change, and its handler reads the list's current prices.
 
-A handler may run more than once for an item, so it is idempotent. Besides `Completed`, it can
-return `WorkHandlerResult.Retry(reason)`, `WorkHandlerResult.GiveUp(reason)` or
-`WorkHandlerResult.Defer(delay)`. Its optional `HandleDeadAsync` is called for each item that
-becomes dead, with the exceptions that the guide's
-[Reporting a dead item](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#reporting-a-dead-item)
-names.
+The handler of its items:
+
+- It may run more than once for an item, so it is idempotent.
+- Besides `Completed`, it can return `WorkHandlerResult.Retry(reason)`,
+  `WorkHandlerResult.GiveUp(reason)` or `WorkHandlerResult.Defer(delay)`.
+- Its optional `HandleDeadAsync` is called for each item that becomes dead, with the exceptions
+  that the guide's
+  [Reporting a dead item](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#reporting-a-dead-item)
+  names.
 
 This one, from a sample, stops the application once its item ran:
 
@@ -174,12 +177,12 @@ of this version.
 - [Samples](https://github.com/andrton/Moltaro.Work/tree/main/src/Moltaro.Work.Samples): each
   folder one sample, read in order.
 - Explanations, as pages, the first five animated:
-  [the three shapes](https://andrton.github.io/Moltaro.Work/explanations/shapes.html),
-  [how an item is claimed, leased and fenced](https://andrton.github.io/Moltaro.Work/explanations/claim-lease-fence.html),
-  [how a worker wakes without polling](https://andrton.github.io/Moltaro.Work/explanations/waking.html),
-  [how a handler's writes commit with its item](https://andrton.github.io/Moltaro.Work/explanations/handler-transaction.html),
-  [how a worker runs a batch](https://andrton.github.io/Moltaro.Work/explanations/batches.html)
-  and [how the library is built](https://andrton.github.io/Moltaro.Work/explanations/architecture.html).
+  - [The three shapes](https://andrton.github.io/Moltaro.Work/explanations/shapes.html)
+  - [How an item is claimed, leased and fenced](https://andrton.github.io/Moltaro.Work/explanations/claim-lease-fence.html)
+  - [How a worker wakes without polling](https://andrton.github.io/Moltaro.Work/explanations/waking.html)
+  - [How a handler's writes commit with its item](https://andrton.github.io/Moltaro.Work/explanations/handler-transaction.html)
+  - [How a worker runs a batch](https://andrton.github.io/Moltaro.Work/explanations/batches.html)
+  - [How the library is built](https://andrton.github.io/Moltaro.Work/explanations/architecture.html)
 
 ## License
 

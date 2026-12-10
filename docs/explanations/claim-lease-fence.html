@@ -106,7 +106,7 @@
     <li><b>Fence.</b> A number of the item that grows by one with every claim and is never reset. The claim hands it to the holder, and with the item's id it names that one claim.</li>
     <li><b>Lease.</b> How long the item belongs to its holder. The holder keeps it with heartbeats while its handler runs. When it ends, the item is claimable again.</li>
     <li>
-      <p><b>Fenced write.</b> A heartbeat, a completion, a retry, a give-up or a release. The worker also writes a handler's defer with one of them. A fenced write applies only to an item that is held with the fence that the write presents. Otherwise it writes nothing and reports the refusal.</p>
+      <p><b>Fenced write.</b> A heartbeat, a completion, a retry, a give-up or a release. The worker also writes a handler's defer with the release. A fenced write applies only to an item that is held with the fence that the write presents. Otherwise it writes nothing and reports the refusal.</p>
       <p>A give-up that makes the item dead also writes the item's pending report, in the same statement, with the fence of its claim. A worker of the queue takes the report and calls the handler's <code>HandleDeadAsync</code>, as <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#reporting-a-dead-item">Reporting a dead item</a> says. A refused give-up writes no report.</p>
     </li>
     <li><b>Scope row.</b> In a scoped queue, a claim also writes a row for the item's scope that names the held item. While that row exists, no other item of the scope is claimed.</li>

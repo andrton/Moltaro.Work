@@ -162,10 +162,10 @@
         <p class="cap"><b>Two transactions, without the option.</b> The handler commits the total in a transaction of its own. A's process dies before A completes the item, so B claims the item and the work runs again.</p>
         <p>A claims <code>customer-7</code> with fence 1. The handler opens a connection and a transaction of its own: BEGIN, the UPDATE of the total to 120, COMMIT.</p>
         <p>A would then complete the item in a transaction of the store's own: BEGIN, the fenced DELETE with fence 1, COMMIT. But A's process dies between the two commits, before that BEGIN. The total is committed, and the item is still held.</p>
-        <p>Its lease ends, and B claims it with fence 2. B's handler writes 120 once more, and B's completion deletes the item.</p>
+        <p>Its lease ends, and B claims it with fence 2. B's handler writes 120 once more, and B's completion deletes the item. This is the case of a worker that dies holding an item.</p>
         <details class="held"><summary>Tests</summary>
           <ul>
-            <li><code>ClaimsConformance</code><ul><li><code>An_item_whose_lease_ended_is_claimed_again_as_its_next_attempt_with_a_new_fence</code>, the case of a worker that dies holding an item</li></ul></li>
+            <li><code>ClaimsConformance</code><ul><li><code>An_item_whose_lease_ended_is_claimed_again_as_its_next_attempt_with_a_new_fence</code></li></ul></li>
           </ul>
         </details>
       </li>

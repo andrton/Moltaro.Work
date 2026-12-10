@@ -40,9 +40,8 @@ concurrently.
   among those `HeartbeatAsync` refused, or `false` at the outcome's position.
 - **Errors.** A failure of the database reaches the caller as the driver's `DbException`, through
   the task.
-  - A database error that ends the enqueue reaches the caller through the task, as the driver's
-    `DbException`. The transaction is then as its database leaves it: rolled back, aborted, or with
-    that statement alone undone.
+  - After a database error that ends the enqueue, the transaction is as its database leaves it:
+    rolled back, aborted, or with that statement alone undone.
   - The provider retries neither that statement nor the transaction. Inside its statement it may
     handle one error itself: the duplicate key that a concurrent enqueue of the same key causes once
     that enqueue committed. It takes that as an enqueue into that item.
@@ -139,7 +138,8 @@ usually a caller's enqueue of its key, so that it delays no other claim. It repo
 neither list.
 
 **The fenced writes.** A completion, a retry, a give-up and a release, unlike a heartbeat, wait for
-such a lock and decide by the item as that transaction left it. They keep or apply the mark of an
+a lock that another transaction holds on the item's row, and decide by the item as that transaction
+left it. They keep or apply the mark of an
 enqueue that commits, and are never refused with the current fence.
 
 **The delete of expired items.** Like a heartbeat, it skips an item that another transaction locks,
@@ -153,8 +153,8 @@ way. Each reports `KeyActive` once that transaction committed.
 
 **Scoped claims.** In a scoped queue a claim takes at most one item per scope, and none whose scope
 has a row. Before it counts, it leaves out the waiting items of a held scope, and all but the first
-of a free one. So they never fill its count, and only an item that a larger count would have taken
-is more claimable.
+of a free one. So they never fill its count, and the claim reports more only for an item that a
+larger count would have taken.
 - A held item whose lease ended is claimed again with the scope row that names it.
 - Items without a scope are not serialized.
 - A queue that is not scoped ignores the scopes of its items, which a process that declared it
@@ -529,11 +529,10 @@ Its columns have the types and collations of the same columns of `moltaro_work_i
 index on `queue` and `due_at` serves the take of a queue's due reports.
 
 `moltaro_work_schema` holds one row, the version of the schema, which is its primary key. Each
-version has a script, its step:
-- the script of version 1 creates the tables of version 1, as 0.1 released it;
-- the script of version 2 brings a schema of version 1 up to version 2. It adds
-  `moltaro_work_report` and changes the row from 1 to 2. Creating the table takes no lock on
-  `moltaro_work_item`, because no foreign key points to it.
+version has a script, its step. The script of version 1 creates the tables of version 1, as 0.1
+released it. The script of version 2 brings a schema of version 1 up to version 2: it adds
+`moltaro_work_report` and changes the row from 1 to 2. Creating the table takes no lock on
+`moltaro_work_item`, because no foreign key points to it.
 
 - **The steps.** `ApplySchemaAsync` applies, in order, every step that the database lacks: both
   where there is no schema, the step of version 2 at version 1, none at version 2. A migration tool
