@@ -716,7 +716,9 @@ public sealed class MySqlWorkStore : IWorkStore
     // connection, so the caller's database user needs the right CREATE TEMPORARY TABLES. lock_order numbers the requests
     // in the order in which the batch writes them; position is a request's place in the call, from 1; lead_position is
     // the position of the first request of its key, which writes for every request of its key, or its own without a key;
-    // delay is the delay that the lead writes; id and state record what the lead's enqueue added or found.
+    // delay is the delay that the lead writes; id and state record what the lead's enqueue added or found. The DELETE
+    // names every row by a range of lock_order because the caller's session may have sql_safe_updates on, which refuses
+    // an UPDATE or a DELETE whose WHERE uses no key (1175).
     private const string BatchRequestsTable =
         """
         CREATE TEMPORARY TABLE IF NOT EXISTS moltaro_work_request (
@@ -732,7 +734,7 @@ public sealed class MySqlWorkStore : IWorkStore
             state         tinyint      NULL,
             PRIMARY KEY (lock_order)
         );
-        DELETE FROM moltaro_work_request;
+        DELETE FROM moltaro_work_request WHERE lock_order > 0;
         """;
 
     // The due time of a request of the temporary table: the database's now plus its delay.

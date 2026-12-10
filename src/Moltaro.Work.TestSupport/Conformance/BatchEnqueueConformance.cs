@@ -142,6 +142,36 @@ public abstract class BatchEnqueueConformance
             cancellationToken);
     }
 
+    // As above, with keys that differ only in case, line-2 and Line-2, or only in composition, é as U+00E9 and as e with
+    // the combining U+0301: a collation that ignores case or accents would take each pair as one key, and the binary
+    // collation of the provider's index of the active keys takes them as two. So each key is its own item, as its single
+    // enqueues leave it, and a later request of each enqueues into the item of its own key alone.
+    [Theory]
+    [InlineData(WorkShapeEnum.Coalescing)]
+    [InlineData(WorkShapeEnum.Log)]
+    [InlineData(WorkShapeEnum.Run)]
+    public async Task Requests_of_keys_that_differ_only_in_case_or_in_composition_have_the_effects_of_their_single_enqueues(
+        WorkShapeEnum shape)
+    {
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        string? Payload(string text) => shape == WorkShapeEnum.Coalescing ? null : text;
+
+        await AssertSameAsSingleEnqueuesAsync(
+            [(shape, new WorkQueueOptions { Scoped = true })],
+            prepare: null,
+            [
+                new TwinRequest(0, Key: "line-2", Scope: "order-1", Payload: Payload("first"), Delay: ThreeHours),
+                new TwinRequest(0, Key: "é", Payload: Payload("composed"), Delay: TwoHours),
+                new TwinRequest(0, Key: "Line-2", Scope: "order-2", Payload: Payload("second"), Delay: OneHour),
+                new TwinRequest(0, Key: "é", Scope: "order-3", Payload: Payload("decomposed"), Delay: ThreeHours),
+                new TwinRequest(0, Key: "line-2", Payload: Payload("third"), Delay: TwoHours),
+                new TwinRequest(0, Key: "é", Payload: Payload("decomposed again"), Delay: OneHour),
+                new TwinRequest(0, Key: "Line-2", Scope: "order-1", Payload: Payload("fourth")),
+                new TwinRequest(0, Key: "é", Scope: "order-2", Payload: Payload("composed again")),
+            ],
+            cancellationToken);
+    }
+
     // Keys whose items exist in every state, each enqueued twice in the batch, among new keys enqueued twice, in three
     // queues of three shapes at once: a coalescing item waiting, waiting for a retry, held and dead; a log item waiting,
     // held and dead; a run waiting, held, dead and finished. A dead coalescing item is revived by the first request of
@@ -363,6 +393,56 @@ public abstract class BatchEnqueueConformance
         // Each completion applied its mark: the items of key-1 and key-2 are waiting again, beside key-3's.
         IReadOnlyList<WorkClaim> again = await ConformanceDatabase.ClaimBatchAsync(store, queue, 3, cancellationToken);
         Assert.Equal(["key-1", "key-2", "key-3"], again.Select(claim => claim.Item.Key).Order(StringComparer.Ordinal));
+    }
+
+    // As above, with key-1 U+E000, key-2 U+10000 and the gate's key-3 U+10001, whose order by code point, U+E000 first,
+    // differs from their order by UTF-16 code unit, U+E000 last, as .NET's ordinal comparison sorts them. On PostgreSQL
+    // and MySQL, whose key order is the code point order, the caller's batch holds U+E000 and U+10000 while it waits at
+    // the gate, and the outcome waits for it holding nothing; a store that wrote in the UTF-16 order there would hold
+    // U+10000 only, while the outcome held U+E000: a deadlock once the gate opens. On SQL Server, whose key order is the
+    // UTF-16 order, the batch holds U+10000 at the gate, and the outcome, which locks U+10000 first, waits for it holding
+    // nothing, as in the case above. Both commit.
+    [Fact]
+    public async Task A_batch_enqueue_and_a_batch_outcome_over_keys_whose_code_point_and_UTF16_orders_differ_both_commit()
+    {
+        const string key1 = "";
+        const string key2 = "\U00010000";
+        const string key3 = "\U00010001";
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, key1, null, cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, key2, null, cancellationToken);
+        IReadOnlyList<WorkClaim> claims = await ConformanceDatabase.ClaimBatchAsync(store, queue, 2, cancellationToken);
+        Task<IReadOnlyList<bool>> outcome;
+
+        await using DbConnection gateConnection = await _database.OpenConnectionAsync(cancellationToken);
+        await using DbConnection callerConnection = await _database.OpenConnectionAsync(cancellationToken);
+        await using DbTransaction gate = await gateConnection.BeginTransactionAsync(cancellationToken);
+        await using DbTransaction caller = await callerConnection.BeginTransactionAsync(cancellationToken);
+        await store.EnqueueAsync(gate, queue, key3, null, null, null, cancellationToken);
+
+        Task<IReadOnlyList<WorkEnqueueResult>> batch = store.EnqueueManyAsync(
+            caller,
+            [new WorkEnqueueRequest(queue, Key: key2), new WorkEnqueueRequest(queue, Key: key3), new WorkEnqueueRequest(queue, Key: key1)],
+            cancellationToken);
+        await _database.WaitUntilBlockedAsync(gateConnection, cancellationToken);
+
+        outcome = store.WriteOutcomesAsync([.. claims.Select(claim => new WorkOutcome(claim, WorkOutcomeKindEnum.Complete))], cancellationToken);
+        await _database.WaitUntilBlockedAsync(callerConnection, cancellationToken);
+
+        await gate.CommitAsync(cancellationToken);
+        IReadOnlyList<WorkEnqueueResult> enqueued = await batch;
+        await caller.CommitAsync(cancellationToken);
+
+        Assert.Equal([true, true], await outcome);
+        Assert.All(enqueued, result => Assert.Equal(WorkEnqueueStatusEnum.Coalesced, result.Status));
+
+        // Each completion applied its mark: the items of key-1 and key-2 are waiting again, beside key-3's.
+        IReadOnlyList<WorkClaim> again = await ConformanceDatabase.ClaimBatchAsync(store, queue, 3, cancellationToken);
+        Assert.Equal(
+            new[] { key1, key2, key3 }.Order(StringComparer.Ordinal),
+            again.Select(claim => claim.Item.Key).Order(StringComparer.Ordinal));
     }
 
     // Transactions at once, each at the isolation its connection gives it, enqueue new keys in batches and commit; the

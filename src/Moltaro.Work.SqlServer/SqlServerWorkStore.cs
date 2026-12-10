@@ -603,12 +603,17 @@ public sealed class SqlServerWorkStore : IWorkStore
     }
 
     // The loop of an upsert, as Upsert says, on @queue, @key, @scope, @payload and @due, which records the item's id and
-    // whether the enqueue added it in @written, which is empty before.
+    // whether the enqueue added it in @written, which is empty before. @id is cleared at the start of each pass: a read
+    // that fails, such as a wait beyond the session's LOCK_TIMEOUT (1222), ends that statement alone under XACT_ABORT
+    // OFF and assigns nothing, so the pass goes on to the insert, whose own error is thrown again, instead of updating
+    // through the id of an earlier pass or of an earlier lead of a batch, which would find no row and go round again.
     private static string UpsertLoop(string update, string insert)
     {
         return $"""
             WHILE NOT EXISTS (SELECT 1 FROM @written)
             BEGIN
+                SET @id = NULL;
+
                 SET @id = (
                     SELECT id
                     FROM moltaro_work_item WITH (READCOMMITTEDLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)

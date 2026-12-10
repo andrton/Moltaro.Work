@@ -1,7 +1,7 @@
 namespace Moltaro.Work;
 
 /// <summary>
-/// One item of a batch enqueue, <see cref="WorkTransaction.EnqueueAsync(IReadOnlyList{WorkEnqueueRequest}, CancellationToken)"/>:
+/// One request of a batch enqueue, <see cref="WorkTransaction.EnqueueAsync(IReadOnlyList{WorkEnqueueRequest}, CancellationToken)"/>:
 /// the arguments of a single enqueue, <see cref="WorkTransaction.EnqueueAsync(WorkQueue, string?, string?, string?, TimeSpan?, CancellationToken)"/>.
 /// </summary>
 /// <param name="Queue">The queue of the item.</param>

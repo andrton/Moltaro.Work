@@ -234,8 +234,10 @@ public sealed class WorkTransaction
     /// request added gives <see cref="WorkEnqueueStatusEnum.KeyActive"/>, and that request's payload is dropped; an item
     /// keeps the scope of the request that added it; a dead coalescing item is revived as a single enqueue revives it.
     /// The ids of new items, and so the order in which they are claimed, need not follow the request order: the
-    /// provider writes the rows that may be locked in the order of their queues and keys, so that two batch enqueues
-    /// of shared keys never wait for each other in a cycle.
+    /// provider writes the rows that may be locked in the order of their queues and keys, among the requests of one
+    /// call, so that two batch enqueues of shared keys never wait for each other in a cycle, though on MySQL at
+    /// REPEATABLE READ or SERIALIZABLE gap locks can still end one of them as a deadlock victim, which the caller
+    /// retries.
     /// </para>
     /// <para>
     /// Every request is checked before anything is written: an invalid request writes nothing and leaves the

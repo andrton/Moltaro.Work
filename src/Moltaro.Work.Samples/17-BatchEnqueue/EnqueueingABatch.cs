@@ -67,6 +67,6 @@ internal static class EnqueueingABatch
             Console.WriteLine($"{result.Status}, item {result.ItemId}");
         }
 
-        Console.WriteLine("Committed: the line and its three items exist together, and order-summaries and order-notices are woken.");
+        Console.WriteLine("Committed: the line and the items of the three requests exist together, and order-summaries and order-notices are woken.");
     }
 }

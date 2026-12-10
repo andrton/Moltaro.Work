@@ -193,8 +193,9 @@ public interface IWorkStore
     /// <paramref name="requests"/>; the requests of one key in request order. So the ids of new items, and the order in
     /// which they are claimed, need not follow the request order. Two batch enqueues of shared keys, and a batch
     /// enqueue and a batch outcome, <see cref="WriteOutcomesAsync"/>, over the same keys, thus never wait for each other
-    /// in a cycle. A caller's transaction that locks the same keys in another order, such as by single enqueues out of
-    /// key order, can deadlock with it, as with another transaction's single enqueues.
+    /// in a cycle, though on MySQL at REPEATABLE READ or SERIALIZABLE gap locks can still end one of them as a deadlock
+    /// victim, which the caller retries. A caller's transaction that locks the same keys in another order, such as by
+    /// single enqueues out of key order, can deadlock with it, as with another transaction's single enqueues.
     /// </para>
     /// <para>
     /// A database error that ends the command reaches the caller through the task, as the driver's

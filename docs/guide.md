@@ -1,10 +1,10 @@
 # Guide
 
 For a developer who uses Moltaro.Work: what each database needs, the options of queues and
-workers with their defaults, the rules of a handler, a deployment of several processes, the log
-lines, the metrics and every limitation. [README.md](../README.md) introduces the library and
-its quick start; [storage](storage.md) and the [concept](concept.md) hold the details this
-guide links.
+workers with their defaults, enqueueing one item or a batch, the rules of a handler, a deployment
+of several processes, the log lines, the metrics and every limitation. [README.md](../README.md)
+introduces the library and its quick start; [storage](storage.md) and the [concept](concept.md)
+hold the details this guide links.
 
 ## Before you start
 
@@ -99,11 +99,20 @@ The details are in [storage, SQL Server](storage.md#sql-server).
   handler: about 28 KB per item at most, when each of a reason's 4,000 characters is escaped, so
   28 MB for a batch of 1,000, within MySQL's default of 64 MB. A larger command fails, and the
   items of its batch run again after their leases: where a server sets it lower, raise it, or
-  choose a smaller `BatchSize`.
+  choose a smaller `BatchSize`. A batch enqueue sends about 1.7 KB per request plus its texts,
+  counted as [storage](storage.md#mysql) counts them: a byte per character of ASCII, but up to 7
+  for each `"`, `&`, `'`, `+`, `<`, `>`, `` ` ``, backslash, control character and character
+  outside ASCII, and 14 outside the Basic Multilingual Plane. A larger call fails and
+  MySqlConnector closes the connection, so the caller's rollback is refused with
+  `InvalidOperationException` and nothing stays behind; the caller splits its list. `sql_mode`
+  must not hold `NO_BACKSLASH_ESCAPES` on a connection that enqueues: with it, a single enqueue
+  stores each backslash of a text twice, and a batch enqueue stores each character that its JSON
+  escapes as the escape sequence.
 - **Rights.** Besides its rights on the tables, the database user needs CREATE TEMPORARY
-  TABLES; without it the store's operations fail with error 1044. A batch enqueue needs it too,
-  on the user of the caller's connection, where an application enqueues as another user; a
-  single enqueue does not. Applying the schema needs the right to create tables.
+  TABLES; without it the store's operations fail with error 1044. The database user through
+  which the application enqueues needs it too for a batch enqueue, where it is not the store's
+  user; without it a batch enqueue fails with 1044. A single enqueue does not need it. Applying
+  the schema needs the right to create tables.
 - **Schema.** `ApplySchemaAsync` applies it in the connection's database and brings a schema of
   version 1 up. MySQL commits every `CREATE TABLE` at once, so a run that fails halfway leaves
   tables behind, and the next `ApplySchemaAsync` completes them. A user without the right to
@@ -179,6 +188,13 @@ IReadOnlyList<WorkEnqueueResult> results = await work.EnqueueAsync(
     cancellationToken);
 ```
 
+**When to use one.** When one change of an application needs many items, such as one for each
+consumer of the change: the call sends one command in the caller's transaction instead of one per
+request, with the effects and results of the single enqueues. On MySQL that command still runs
+seven statements per request and passes the requests through a temporary table, for which the
+user needs the right CREATE TEMPORARY TABLES. What it gives up is the order of the ids: new items,
+and so the order in which workers claim them, need not follow the request order.
+
 - **Results.** One `WorkEnqueueResult` per request, in the order of the requests: the result
   that its single enqueue would give if the requests were enqueued one after another in that
   order. A later request of a coalescing key enqueues into the item that an earlier one added or
@@ -188,12 +204,17 @@ IReadOnlyList<WorkEnqueueResult> results = await work.EnqueueAsync(
 - **Order.** The effects follow the request order; the ids of new items, and so the order in
   which workers claim them, need not. The provider writes the rows it may lock in the order of
   their queues and keys, so two batch enqueues of shared keys never wait for each other in a
-  cycle, and neither do a batch enqueue and the outcome command of a batch handler. A
+  cycle, and neither do a batch enqueue and the outcome command of a batch handler; on MySQL at
+  REPEATABLE READ or SERIALIZABLE, the gap locks that [storage](storage.md#mysql) describes can
+  still end one of them as a deadlock victim (1213), which the caller retries. A
   transaction that enqueues shared keys in another order, such as single enqueues out of key
   order, can deadlock with either, as with another transaction's single enqueues.
 - **Limits.** At most 1,000 requests: a caller splits a longer list into calls of the same
-  transaction. An empty list sends nothing and returns an empty list. On MySQL the server's
-  `max_allowed_packet` bounds the payloads of one call together, and the database user of the
+  transaction. Each call locks its keys in key order only among its own requests, so two
+  transactions that split shared keys over several calls can deadlock, unless each sorts its
+  whole list by queue and key, as [Lock order](#batch-handlers) says, before it splits it; the
+  caller retries a deadlock. An empty list sends nothing and returns an empty list. On MySQL the
+  server's `max_allowed_packet` bounds the size of one call, and the database user of the
   caller's connection needs CREATE TEMPORARY TABLES, as the [checklist](#mysql) says.
 - **Checks.** Every request is checked as a single enqueue checks its arguments, before
   anything is written. An invalid request is refused by the call, with the `ParamName`
@@ -208,8 +229,8 @@ IReadOnlyList<WorkEnqueueResult> results = await work.EnqueueAsync(
 - **The wake.** `WakeAsync` after the commit sets the signal of each queue that the call
   enqueued into once, however many of its requests went there.
 
-[How a worker runs a batch](explanations/batches.md#a-batch-enqueue) follows a batch enqueue step
-by step.
+[A batch enqueue, step by step](explanations/batches.md#a-batch-enqueue) follows a call in the
+frame of sample 17 from its checks to the wake.
 
 ## Workers
 
@@ -710,8 +731,9 @@ several keys of a held batch out of key order can deadlock with the batch's outc
 database then ends one of the two: the caller's transaction, whose enqueue fails with the driver's
 deadlock error and which the caller retries, or the outcome command, which writes nothing and
 leaves the batch to its leases, as above. A caller that enqueues several keys in one transaction
-enqueues them in key order, the keys of each queue on their own: for keys without a character
-outside the Basic Multilingual Plane, the order in which `StringComparer.Ordinal` sorts them. Such a
+enqueues them in one [batch enqueue](#a-batch-enqueue), which locks them in key order itself, or
+in key order, the keys of each queue on their own: for keys without a character outside the Basic
+Multilingual Plane, the order in which `StringComparer.Ordinal` sorts them. Such a
 character sorts after U+E000–U+FFFF on PostgreSQL and MySQL, which order keys by code point, and
 before them on SQL Server, as in `StringComparer.Ordinal`: so on SQL Server
 `StringComparer.Ordinal` fits every key, and on PostgreSQL and MySQL keys with such a character

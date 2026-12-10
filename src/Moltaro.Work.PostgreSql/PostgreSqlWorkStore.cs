@@ -726,11 +726,11 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // The first statement of a batch enqueue: the upsert of every lead in one INSERT, as the single enqueue of its
     // shape upserts it, UpsertCoalescingSql or UpsertWithPayloadSql. Its rows are inserted, and its conflicting rows
     // locked, in the order of the queue and the key, the order of the index of the active keys, which ORDER BY gives
-    // the insert; the requests without a key come last and conflict with nothing. One INSERT affects each row once, and
-    // the leads have one row per key, so the statement never meets a row twice. A coalescing lead changes the item of
-    // its key while it waits or is held; a log or run lead sets nothing on the active item of its key but locks it and
-    // returns it; a dead coalescing item is locked and not returned, for the second statement to revive. Each lead's id
-    // is drawn first, so that the item it added is the one that comes back with that id.
+    // the insert; the requests without a key come last in their queue and conflict with nothing. One INSERT affects each
+    // row once, and the leads have one row per key, so the statement never meets a row twice. A coalescing lead changes
+    // the item of its key while it waits or is held; a log or run lead sets nothing on the active item of its key but
+    // locks it and returns it; a dead coalescing item is locked and not returned, for the second statement to revive.
+    // Each lead's id is drawn first, so that the item it added is the one that comes back with that id.
     //
     // It returns a row per request, by its position: the id of the item that its lead added or found, null for a
     // request of a dead coalescing key, and whether the request added the item, which only a lead does.

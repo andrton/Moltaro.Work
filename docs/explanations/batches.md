@@ -3,7 +3,7 @@
 An explanation for a developer who uses the library, not a specification. The rules are
 decision D18 of [concept §6](../concept.md#6-decisions) and [concept §3, "Rules"](../concept.md#rules)
 1, 2, 4, 5, 6 and 7; how an application uses a batch handler is the guide's
-[Batch handlers](../guide.md#batch-handlers), and a batch enqueue its
+[Batch handlers](../guide.md#batch-handlers), and how it enqueues a batch is the guide's
 [A batch enqueue](../guide.md#a-batch-enqueue); what the outcome command and the batch enqueue do
 to each item is [the provider contract](../storage.md#the-provider-contract). An animated version
 of this page is [batches.html](https://andrton.github.io/Moltaro.Work/explanations/batches.html).
@@ -19,7 +19,9 @@ the conformance suite, which each provider passes on its real database.
 
 Nothing waits to fill a batch: a call gets what was claimable together. A throw fails every item
 of its batch, because the library cannot tell which item it belongs to; a handler that returns a
-result for each item decides each item on its own.
+result for each item decides each item on its own. The third case of this page,
+[A batch enqueue](#a-batch-enqueue), follows the other side: an application that enqueues many
+items, of any queues and shapes, in one command of its own transaction.
 
 ## The parts
 
@@ -253,7 +255,9 @@ command, which writes nothing and leaves the batch to its leases. Held by
 
 A batch enqueue locks the keys of its requests in key order too, whatever the request order, each
 as its single enqueue locks it. So two batch enqueues over shared keys never wait for each other in
-a cycle, and neither do a batch enqueue and an outcome command. A transaction that enqueues the same
+a cycle, and neither do a batch enqueue and an outcome command; on MySQL at REPEATABLE READ or
+SERIALIZABLE, the gap locks that [storage](../storage.md#mysql) describes can still end one of them
+as a deadlock victim (1213), which the caller retries. A transaction that enqueues the same
 keys in another order, such as by single enqueues out of key order, can deadlock with it, as with
 another transaction's single enqueues. Held by
 `BatchEnqueueConformance.Two_batch_enqueues_of_shared_keys_in_opposite_orders_both_commit`,

@@ -178,7 +178,9 @@ of the active keys and its binary collation, computed by its SQL; the requests o
 order, and the requests without a key, which add new rows and lock nothing that exists, in an order
 of the provider's. Each key is locked through the protocol of its single enqueue. So the ids of new
 items, and their claim order, need not follow the request order, and two batch enqueues over shared
-keys, or a batch enqueue and a write of outcomes, never wait for each other in a cycle. A caller's
+keys, or a batch enqueue and a write of outcomes, never wait for each other in a cycle; on MySQL at
+REPEATABLE READ or SERIALIZABLE, the gap locks that "The enqueue" of [MySQL](#mysql) describes can
+still end one of them as a deadlock victim (1213), which the caller retries. A caller's
 transaction that locks the same keys in another order, such as by single enqueues out of key order,
 can deadlock with it, as with another transaction's single enqueues.
 
@@ -524,9 +526,9 @@ or deleted, and the next take that reaches it deletes it.
   one row per key and one per request without a key, in one `INSERT … ON CONFLICT`, as the single
   enqueue of each shape upserts its row: its `ORDER BY` of the queue and the key under the
   collation `"C"` inserts the rows, and locks the conflicting ones, in key order, the requests
-  without a key last. With one row per key it never affects a row twice, which PostgreSQL refuses
-  (21000). A dead coalescing item is locked and left to the second statement, which revives it.
-  Its errors are those of an enqueue.
+  without a key last in their queue. With one row per key it never affects a row twice, which
+  PostgreSQL refuses (21000). A dead coalescing item is locked and left to the second statement,
+  which revives it. Its errors are those of an enqueue.
 - **A transaction that has ended.** Npgsql keeps the connection of a transaction after its commit
   or its rollback, so the core cannot see that it ended: an enqueue on it is refused by Npgsql,
   whose `InvalidOperationException` reaches the caller through the task, and nothing is written.
@@ -654,6 +656,11 @@ instead of failing with a unique violation.
 
 - **Version.** MySQL 8.4 or later, with InnoDB tables and row-based binary logging, because reads
   that skip locked rows are unsafe for statement-based replication. MariaDB is not supported.
+  `sql_mode` must not hold `NO_BACKSLASH_ESCAPES` on a connection that enqueues: with it, a single
+  enqueue stores each backslash of a text twice, and a batch enqueue stores each character that
+  its JSON escapes as the escape sequence. The store's own sessions run with `sql_safe_updates`
+  off, the server's default, as they always have; a batch enqueue on the caller's connection works
+  with it on.
 - **Scripts.**
   [`version-1.sql`](../src/Moltaro.Work.MySql/Schema/version-1.sql) and
   [`version-2.sql`](../src/Moltaro.Work.MySql/Schema/version-2.sql) in
@@ -715,8 +722,8 @@ instead of failing with a unique violation.
   without a key is the insert of the item alone.
 - **`LAST_INSERT_ID()`.** An enqueue, single or a batch, leaves the session's `LAST_INSERT_ID()`
   at a value of the store's, so an application that needs the id of its own insert reads it before
-  the enqueue. A failed multi-row insert can change it too, though it inserted nothing, so the
-  value is read right after the insert that succeeded. The
+  the enqueue. A failed multi-row insert can change it too, though it inserted nothing, so an
+  application reads it right after its own insert succeeded. The
   enqueue carries the item it meets through it, as ten times its id plus its state, which
   overflows above the id 922,337,203,685,477,580, reached only by an `AUTO_INCREMENT` set that
   high by hand: every enqueue that meets its key then fails with 1690, while new keys and items
@@ -734,11 +741,16 @@ instead of failing with a unique violation.
   own, which the next statement copies from `LAST_INSERT_ID()` into the temporary table, so no
   consecutive ids are assumed; at `REPEATABLE READ` the command takes the locks of the single
   enqueues and no gap lock of its own. A last update changes the coalescing items that the leads
-  found, and the one result set comes last. So the command holds seven statements per request, and
-  one of 1,000 requests carries about a megabyte of SQL besides its payloads, whose characters
-  outside ASCII take up to 7 bytes each, within `max_allowed_packet`. The temporary table stays in
-  the session until the pool resets the connection, as `ConnectionReset`, on by default, makes it
-  do, so the application leaves a table of that name alone; creating it commits nothing.
+  found, and the one result set comes last. So the command holds seven statements per request,
+  about 1.7 KB of SQL per request, 1.7 MB for 1,000, besides the texts of the requests: the names
+  of their queues, their keys, scopes and payloads. On the wire a text takes a byte per character
+  of ASCII, except where `Utf8JsonWriter` escapes a character and MySqlConnector escapes the
+  escape's backslash again: a backslash takes 4 bytes, a control character up to 7, each of `"`,
+  `&`, `'`, `+`, `<`, `>` and `` ` `` 7, and each character outside ASCII 7, or 14 outside the
+  Basic Multilingual Plane. A command beyond `max_allowed_packet` fails, as the guide's
+  [checklist](guide.md#mysql) says. The temporary table stays in the session until the pool
+  resets the connection, as `ConnectionReset`, on by default, makes it do, so the application
+  leaves a table of that name alone; creating it commits nothing.
 - **Errors of an enqueue.** At any isolation an enqueue may fail as a deadlock (1213), or after
   waiting out `innodb_lock_wait_timeout` (1205) for a row that another transaction holds. Both
   errors reach the caller as a `MySqlException`. After a deadlock MySQL has rolled the transaction
