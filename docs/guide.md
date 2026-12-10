@@ -1001,8 +1001,38 @@ The result is the `SignalSetResult` of Moltaro.Signals' set:
 ## Upgrading
 
 Every version from 0.2 on uses schema version 2, so what a section below says of a version holds
-for every later one up to 0.4. A team that skips versions reads each section from its own version
+for every later one up to 0.5. A team that skips versions reads each section from its own version
 up. The changelog's section of each version lists the changes of its public contract.
+
+### Upgrading from 0.4
+
+0.5 changes no schema, so the upgrade is a package update:
+
+- **Every package of a process together.** `Moltaro.Work`, the provider and
+  `Moltaro.Work.Hosting` move to 0.5 together. A provider of 0.4 beside the core of 0.5 lacks the
+  two new members of `IWorkStore`. It fails with a `TypeLoadException` where the process first
+  creates its store, and the message names a member that has no implementation.
+- **Side by side, and back.** Processes of 0.4 and 0.5 work side by side on version 2:
+  - a worker of 0.5 claims, renews and writes single outcomes with the statements of 0.4;
+  - the outcome command of a batch writes the rows that the single writes write;
+  - a batch enqueue writes the rows of single enqueues, which a worker of 0.4 runs.
+
+  A rollback to 0.4 needs nothing of the database.
+- **Moving a queue to a batch handler.** Replace the queue's `AddWorkWorker` with
+  `AddWorkBatchWorker`, because a container takes one worker per queue. During the rollout, the
+  processes of 0.4 keep their single-item workers of the queue beside the batch workers of 0.5. A
+  queue whose `HandleInTransaction` is on has no batch worker.
+- **A class that implements `IWorkStore`**, such as a store, a decorator or a test double,
+  implements `WriteOutcomesAsync` and `EnqueueManyAsync`. Both are required and have no default.
+  Built against 0.4 and not rebuilt, it fails with the same `TypeLoadException`.
+- **MySQL.**
+  - A batch enqueue needs the right CREATE TEMPORARY TABLES for the database user through which
+    the application enqueues. A single enqueue does not need it.
+  - The [checklist](#mysql) now states two settings of a session: `sql_mode` without
+    `NO_BACKSLASH_ESCAPES`, and `sql_safe_updates` off on the store's connections. Neither is new:
+    the store of 0.4 needed both.
+- **The public contract.** Its changes are listed in the
+  [changelog's section of 0.5.0](../CHANGELOG.md#050).
 
 ### Upgrading from 0.3
 

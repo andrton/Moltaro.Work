@@ -39,14 +39,15 @@ first.
 - **PostgreSQL** 15 or later, in a database encoded in UTF8.
 - **SQL Server** 2019 or later, or Azure SQL Database, with READ_COMMITTED_SNAPSHOT ON.
 - **MySQL** 8.4 or later, not MariaDB, with InnoDB tables and, where binary logging is on,
-  row-based logging.
+  row-based logging. The store's database user needs the right CREATE TEMPORARY TABLES, and so
+  does a user through which the application enqueues a batch.
 
 A worker checks its database before its first claim, and refuses one whose schema version or
 settings do not fit. The guide's
-[checklists](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#before-you-start)
+[checklists](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/docs/guide.md#before-you-start)
 say what else each database needs. A database of 0.1 is brought to schema version 2, by
 `ApplySchemaAsync` or by the script of version 2, before the workers of 0.2 or later start: see
-[Upgrading from 0.1](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#upgrading-from-01).
+[Upgrading from 0.1](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/docs/guide.md#upgrading-from-01).
 
 ## Use
 
@@ -60,7 +61,7 @@ The handler of its items:
   `WorkHandlerResult.GiveUp(reason)` or `WorkHandlerResult.Defer(delay)`.
 - Its optional `HandleDeadAsync` is called for each item that becomes dead, with the exceptions
   that the guide's
-  [Reporting a dead item](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#reporting-a-dead-item)
+  [Reporting a dead item](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/docs/guide.md#reporting-a-dead-item)
   names.
 
 This one, from a sample, stops the application once its item ran:
@@ -89,7 +90,7 @@ internal sealed class PriceListHandler(IHostApplicationLifetime lifetime) : IWor
 Under the queue's option `HandleInTransaction` the handler writes in a transaction that the
 worker begins for its attempt. Its writes in that transaction commit only together with the
 outcome of its attempt, as the guide's
-[The handler's transaction](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#the-handlers-transaction)
+[The handler's transaction](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/docs/guide.md#the-handlers-transaction)
 says.
 
 In a generic host, the process registers the signal host, the store over the application's data
@@ -155,26 +156,32 @@ One process runs the signal host of Moltaro.Signals, and every other process tha
 runs workers registers a signal client of it. `WorkClient.WakeAsync` wakes a queue without an
 enqueue, for work that a process which could not wake the workers committed.
 
+For many small items, a batch handler takes up to `BatchSize` items in one call, for one claim
+and one outcome command per batch. `EnqueueAsync` of a list writes many items in one command. The
+guide's [Batch handlers](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/docs/guide.md#batch-handlers)
+and [A batch enqueue](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/docs/guide.md#a-batch-enqueue)
+say when each pays.
+
 ## Documentation
 
-The links below go to the repository on GitHub and show its latest `main`, which may be ahead
-of this version.
+The links below go to the repository on GitHub at `v0.5.0`, the tag of this version. The
+explanations are pages of GitHub Pages, which show the latest `main`.
 
-- [README](https://github.com/andrton/Moltaro.Work/blob/main/README.md): the
-  [quick start](https://github.com/andrton/Moltaro.Work/blob/main/README.md#quick-start),
-  [the three shapes](https://github.com/andrton/Moltaro.Work/blob/main/README.md#the-three-shapes),
-  [the samples](https://github.com/andrton/Moltaro.Work/blob/main/README.md#samples),
-  [performance](https://github.com/andrton/Moltaro.Work/blob/main/README.md#performance) and
-  [limitations](https://github.com/andrton/Moltaro.Work/blob/main/README.md#limitations).
-- [Guide](https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md): what each database
+- [README](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/README.md): the
+  [quick start](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/README.md#quick-start),
+  [the three shapes](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/README.md#the-three-shapes),
+  [the samples](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/README.md#samples),
+  [performance](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/README.md#performance) and
+  [limitations](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/README.md#limitations).
+- [Guide](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/docs/guide.md): what each database
   needs, the options and their defaults, the handler's rules, deployment, the log lines and the
   metrics.
-- [Concept](https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md): where the
+- [Concept](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/docs/concept.md): where the
   library comes from, its shapes and rules, decisions, non-goals and quality bar; the authority
   for what it guarantees.
-- [Storage](https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md): the provider
+- [Storage](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/docs/storage.md): the provider
   contract and what the schema of each database means.
-- [Samples](https://github.com/andrton/Moltaro.Work/tree/main/src/Moltaro.Work.Samples): each
+- [Samples](https://github.com/andrton/Moltaro.Work/tree/v0.5.0/src/Moltaro.Work.Samples): each
   folder one sample, read in order.
 - Explanations, as pages, the first five animated:
   - [The three shapes](https://andrton.github.io/Moltaro.Work/explanations/shapes.html)
@@ -186,4 +193,4 @@ of this version.
 
 ## License
 
-[Apache License 2.0](https://github.com/andrton/Moltaro.Work/blob/main/LICENSE)
+[Apache License 2.0](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/LICENSE)
