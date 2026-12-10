@@ -1190,7 +1190,7 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   leases. [Lock order](#lock-order).
 - **A caller's lock holds a whole batch:** a caller's transaction that holds one item of a batch
   delays the outcome of the whole batch, and keeps its lane busy until it ends.
-  [Lock order](#lock-order).
+  [Batch handlers](#batch-handlers).
 - **A batch enqueue takes at most 1,000 requests,** a limit of the library, not an option. A caller
   sorts a longer list first, stably, by queue name and key, and then splits it into calls of the
   same transaction. [A batch enqueue](#a-batch-enqueue).

@@ -304,7 +304,7 @@ PostgreSQL, then the other providers, then the batch enqueue.
 | --- | --- | --- | --- |
 | S1 | Batch handler on PostgreSQL | Full | Done: three review rounds, and the breaker's probes all passed. The contract states the lock order that holds: the scope rows and reports of the written items after every item, in an order no other statement inverts. Sample 16 gives up an item whose payload is not a line change instead of failing its batch |
 | S2 | Batch outcome on SQL Server and MySQL | Full | Done: three review rounds, and the breaker's probes all passed. A refusal without a lock, added for a test helper, hid the lock order of keyless items from the two-batch cases; it was removed, SQL Server's wait for blocked sessions follows a chain of waiters, and both two-batch cases now assert that the old holder's outcome waits. SQL Server's BIN2 orders keys by UTF-16 code units, PostgreSQL's and MySQL's collations by code point |
-| S3 | Batch enqueue | Full | Not started |
+| S3 | Batch enqueue | Full | Done: three review rounds. The collation twins now include keys whose binary and linguistic orders differ, which PostgreSQL's default collation needs. The breaker found SQL Server's enqueue loop going round past the caller's `LOCK_TIMEOUT`, a defect of the single enqueue since 0.2; each pass is now one TRY. On MySQL the batch enqueue works with `sql_safe_updates` on, and `NO_BACKSLASH_ESCAPES` is a stated requirement. The documents of the epic were rewritten for a reader at the owner's word |
 | S3R | The architect's list, if an entry is taken | Refactoring | – |
 | S4 | Measurement, documents and the release of 0.5.0 | Light | Waiting for stage 1 |
 
