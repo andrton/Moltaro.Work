@@ -102,11 +102,12 @@ The details are in [storage, SQL Server](storage.md#sql-server).
     A command larger than `max_allowed_packet` fails, and the items of its batch run again after
     their leases. Where a server sets it lower, raise it, or choose a smaller `BatchSize`.
   - *A batch enqueue* sends about 1.7 KB per request, plus its texts. They are counted as
-    [storage](storage.md#mysql) counts them. A character of ASCII takes a byte. Each `"`, `&`, `'`,
-    `+`, `<`, `>`, `` ` ``, backslash, control character and character outside ASCII takes up to
-    7, and one outside the Basic Multilingual Plane 14. A call larger than `max_allowed_packet`
-    fails, and MySqlConnector closes the connection. So the caller's rollback is refused with
-    `InvalidOperationException`, and nothing stays behind. The caller splits its list.
+    [storage](storage.md#mysql) counts them. Each `"`, `&`, `'`, `+`, `<`, `>`, `` ` ``,
+    backslash, control character and character outside ASCII takes up to 7 bytes, and one outside
+    the Basic Multilingual Plane 14. Any other character of ASCII takes a byte. A call larger
+    than `max_allowed_packet` fails, and MySqlConnector closes the connection. So the caller's
+    rollback is refused with `InvalidOperationException`, and nothing stays behind. The caller
+    splits its list.
 - **Sessions.** Two settings of a session:
   - `sql_mode` must not hold `NO_BACKSLASH_ESCAPES`, on the store's connections or on a caller's
     connection that enqueues. With it, a single enqueue or a single write of a reason stores each
@@ -205,8 +206,8 @@ request, with the effects and results of the single enqueues.
 On MySQL that command still runs seven statements per request. It passes the requests through a
 temporary table, for which the user needs the right CREATE TEMPORARY TABLES.
 
-What a batch enqueue gives up is the order of the ids. New items, and so the order in which
-workers claim them, need not follow the request order.
+What a batch enqueue gives up is the order of the ids. The ids of new items, and so the order in
+which workers claim them, need not follow the request order.
 
 - **Results.** One `WorkEnqueueResult` per request, in the order of the requests. Each is the
   result that its single enqueue would give if the requests were enqueued one after another in
@@ -216,11 +217,10 @@ workers claim them, need not follow the request order.
   - A later request of a log or run key gives `KeyActive`, and its payload is dropped.
   - An item keeps the scope of the request that added it.
   - A dead coalescing item is revived, `Added`, as a single enqueue revives it.
-- **Order.** The effects follow the request order. The ids of new items, and so the order in
-  which workers claim them, need not. The provider writes the rows it may lock in the order of
-  their queues and keys. So two batch enqueues of shared keys never wait for each other in a
-  cycle, and neither do a batch enqueue and the outcome command of a batch handler. Two cases can
-  end in a deadlock:
+- **Order.** The effects follow the request order. The provider writes the rows it may lock in
+  the order of their queues and keys. So two batch enqueues of shared keys never wait for each
+  other in a cycle, and neither do a batch enqueue and the outcome command of a batch handler. Two
+  cases can end in a deadlock:
   - On MySQL at REPEATABLE READ or SERIALIZABLE, the gap locks that [storage](storage.md#mysql)
     describes can still end one of them as a deadlock victim (1213), which the caller retries.
   - A transaction that enqueues shared keys in another order, such as single enqueues out of key
@@ -229,9 +229,9 @@ workers claim them, need not follow the request order.
   - At most 1,000 requests. A caller splits a longer list into calls of the same transaction.
     Each call locks its keys in key order only among its own requests. So two transactions that
     split shared keys over several calls can deadlock, unless each sorts its whole list before it
-    splits it. The sort is stable: by queue name, then by key as [Lock order](#lock-order) orders
-    keys. Requests of one key then keep their request order, which decides their effects. The
-    caller retries a deadlock.
+    splits it. The sort is stable: by queue name and then by key, each with
+    `StringComparer.Ordinal`, as [Lock order](#lock-order) orders keys. Requests of one key then
+    keep their request order, which decides their effects. The caller retries a deadlock.
   - An empty list sends nothing and returns an empty list.
   - On MySQL the server's `max_allowed_packet` bounds the size of one call, and the database user
     of the caller's connection needs CREATE TEMPORARY TABLES, as the [checklist](#mysql) says.
@@ -1190,7 +1190,7 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   leases. [Lock order](#lock-order).
 - **A caller's lock holds a whole batch:** a caller's transaction that holds one item of a batch
   delays the outcome of the whole batch, and keeps its lane busy until it ends.
-  [Batch handlers](#batch-handlers).
+  [Lock order](#lock-order).
 - **A batch enqueue takes at most 1,000 requests,** a limit of the library, not an option. A caller
   sorts a longer list first, stably, by queue name and key, and then splits it into calls of the
   same transaction. [A batch enqueue](#a-batch-enqueue).

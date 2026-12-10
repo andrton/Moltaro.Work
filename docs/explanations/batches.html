@@ -82,7 +82,7 @@
   <ul>
     <li><b>The rules:</b> decision D18 of <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#6-decisions">concept §6</a>, and rules 1, 2, 4, 5, 6 and 7 of <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/concept.md#rules">concept §3, "Rules"</a>.</li>
     <li><b>How an application uses a batch handler:</b> the guide's <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#batch-handlers">Batch handlers</a>.</li>
-    <li><b>How it enqueues a batch:</b> the guide's <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#a-batch-enqueue">A batch enqueue</a>.</li>
+    <li><b>How an application enqueues a batch:</b> the guide's <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#a-batch-enqueue">A batch enqueue</a>.</li>
     <li><b>What the outcome command and the batch enqueue do to each item:</b> <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md#the-provider-contract">the provider contract</a>.</li>
   </ul>
 
@@ -600,7 +600,7 @@
 
   <h2>The lock order</h2>
 
-  <p>The outcome command and the batch enqueue both lock the keys they write in key order, whatever the order of their input. What this means for an application: a transaction that enqueues several keys enqueues them in key order, or in one batch enqueue, as the guide's <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/guide.md#lock-order">Lock order</a> says. Out of key order, it can deadlock with either command.</p>
+  <p>The outcome command and the batch enqueue both lock the keys they write in key order, whatever the order of their input. What this means for an application: a transaction that enqueues several keys enqueues them in the order of their queues and keys, or in one batch enqueue. Out of that order, it can deadlock with either command.</p>
 
   <h3>The outcome command</h3>
 
@@ -656,19 +656,20 @@
   <h2>What an application can rely on</h2>
 
   <ul>
-    <li><b>Each item on its own.</b> Every item of a batch keeps its own lease, fence and result. Its outcome leaves the rows that its single write leaves, its report and its scope row included.</li>
+    <li>
+      <p><b>Each item on its own.</b> Every item of a batch keeps its own lease, fence and result. Its outcome leaves the rows that its single write leaves, its report and its scope row included.</p>
+      <details class="held"><summary>Tests</summary>
+        <ul>
+          <li><code>BatchOutcomesConformance</code><ul><li><code>Each_outcome_alone_leaves_the_rows_of_its_single_write</code></li></ul></li>
+        </ul>
+      </details>
+    </li>
     <li><b>Fewer statements.</b> A batch of any size and any mix of results costs one claim and one outcome command, and its leases one heartbeat per interval. A worker of <code>BatchSize</code> 1 sends as many statements as a worker on <code>IWorkHandler</code>. A batch enqueue of up to 1,000 requests costs one command.</li>
     <li><b>The single enqueues, in one command.</b> A batch enqueue leaves the items and gives the results that its single enqueues would, one after another in request order. Only the ids of new items, and so their claim order, may differ.</li>
     <li><b>One holder at a time.</b> A claim that another claim took is refused in the outcome command and changes nothing. The batch's other outcomes are written.</li>
     <li><b>No lock of the library across a call.</b> The claim and the outcome command are short transactions of the store's own. While the call runs, each item is protected by its lease and its fence alone.</li>
     <li><b>Events and reports per item.</b> <code>AttemptEnded</code>, the log lines and the counters come for each item of a batch. <code>HandleDeadAsync</code> comes for each dead item, one report per lane.</li>
   </ul>
-
-  <details class="held"><summary>Tests</summary>
-    <ul>
-      <li><code>BatchOutcomesConformance</code><ul><li><code>Each_outcome_alone_leaves_the_rows_of_its_single_write</code></li></ul></li>
-    </ul>
-  </details>
 </main>
 <script>
 (function () {

@@ -229,7 +229,7 @@ and the key under the provider's index of the active keys and its binary collati
 - the requests without a key add new rows and lock nothing that exists. They come in an order of
   the provider's.
 
-Each key is locked through the protocol of its single enqueue. So:
+Because it writes in key order, and locks each key through the protocol of its single enqueue:
 - the ids of new items, and their claim order, need not follow the request order;
 - two batch enqueues over shared keys never wait for each other in a cycle, and neither do a batch
   enqueue and a write of outcomes. On MySQL at REPEATABLE READ or SERIALIZABLE, the gap locks that
@@ -621,10 +621,11 @@ bytes, which in UTF-8 is code point order.
   enqueue may run at any isolation.
 - **Errors of an enqueue.** At any isolation an enqueue may fail as a deadlock victim (1205), and
   under SNAPSHOT with an update conflict (3960). Both reach the caller as a `SqlException`, and SQL
-  Server has then rolled the transaction back. Inside its batch the enqueue handles the duplicate key
-  that a concurrent insert of its key causes, once that insert committed, as an enqueue into that
-  item; every other error reaches the caller unchanged, and one in the loop that finds or adds the
-  item ends the batch at once, such as a wait for a lock beyond the caller's `LOCK_TIMEOUT` (1222).
+  Server has then rolled the transaction back. Inside its batch the enqueue handles one error
+  itself: the duplicate key that a concurrent insert of its key causes once that insert committed.
+  It takes that as an enqueue into that item. Every other error reaches the caller unchanged. An
+  error in the loop that finds or adds the item ends the command at once, such as a wait for a lock
+  beyond the caller's `LOCK_TIMEOUT` (1222).
 - **Concurrent enqueues.** The batch of an enqueue declares a table variable, which SQL Server
   creates in tempdb, so enqueues in many transactions at once wait for each other on the pages of
   tempdb, and they write fewer items per second than on PostgreSQL and MySQL, as the figures of
@@ -840,9 +841,10 @@ instead of failing with a unique violation.
     from a consistent read.
   - Two single-table `UPDATE … ORDER BY` statements then lock the recorded items one at a time, in
     the order of their sort, which such an update follows row by row. Each item is locked through
-    the locking read of a subquery, as its single write locks it: first the items with a key, in
-    key order, through the key's row, the row that names the item and the item's row; then the
-    items without a key, in id order, through the item's row.
+    the locking read of a subquery, as its single write locks it:
+    - first the items with a key, in key order, through the key's row, the row that names the item
+      and the item's row;
+    - then the items without a key, in id order, through the item's row.
   - A third statement records the mark of each held item, because MySQL assigns the columns of an
     update of several tables in no promised order.
   - The deletes and the update of the items, the reports of the give-ups in id order, and the

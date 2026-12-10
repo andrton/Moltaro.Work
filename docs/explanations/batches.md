@@ -8,7 +8,7 @@ Where to find the rest:
   and 7 of [concept §3, "Rules"](../concept.md#rules).
 - **How an application uses a batch handler:** the guide's
   [Batch handlers](../guide.md#batch-handlers).
-- **How it enqueues a batch:** the guide's [A batch enqueue](../guide.md#a-batch-enqueue).
+- **How an application enqueues a batch:** the guide's [A batch enqueue](../guide.md#a-batch-enqueue).
 - **What the outcome command and the batch enqueue do to each item:**
   [the provider contract](../storage.md#the-provider-contract).
 
@@ -440,8 +440,8 @@ Where these tests are:
 
 The outcome command and the batch enqueue both lock the keys they write in key order, whatever the
 order of their input. What this means for an application: a transaction that enqueues several keys
-enqueues them in key order, or in one batch enqueue, as the guide's
-[Lock order](../guide.md#lock-order) says. Out of key order, it can deadlock with either command.
+enqueues them in the order of their queues and keys, or in one batch enqueue. Out of that order, it
+can deadlock with either command.
 
 ### The outcome command
 
@@ -500,6 +500,14 @@ Two cases can end in a deadlock:
 
 - **Each item on its own.** Every item of a batch keeps its own lease, fence and result. Its
   outcome leaves the rows that its single write leaves, its report and its scope row included.
+
+  <details><summary>Tests</summary>
+
+  - `BatchOutcomesConformance`
+    - `Each_outcome_alone_leaves_the_rows_of_its_single_write`
+
+  </details>
+
 - **Fewer statements.** A batch of any size and any mix of results costs one claim and one outcome
   command, and its leases one heartbeat per interval. A worker of `BatchSize` 1 sends as many
   statements as a worker on `IWorkHandler`. A batch enqueue of up to 1,000 requests costs one
@@ -514,10 +522,3 @@ Two cases can end in a deadlock:
   fence alone.
 - **Events and reports per item.** `AttemptEnded`, the log lines and the counters come for each
   item of a batch. `HandleDeadAsync` comes for each dead item, one report per lane.
-
-<details><summary>Tests</summary>
-
-- `BatchOutcomesConformance`
-  - `Each_outcome_alone_leaves_the_rows_of_its_single_write`
-
-</details>
