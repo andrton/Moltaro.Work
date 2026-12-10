@@ -93,26 +93,34 @@ The details are in [storage, SQL Server](storage.md#sql-server).
 ### MySQL
 
 - **Version.** MySQL 8.4 or later, with InnoDB tables. MariaDB is not supported.
-- **Server.** Where binary logging is on, it is row-based, because reads that skip locked rows
-  are unsafe for statement-based replication; the worker's check refuses another
-  `binlog_format`. The server's `max_allowed_packet` holds the outcome command of a batch
-  handler: about 28 KB per item at most, when each of a reason's 4,000 characters is escaped, so
-  28 MB for a batch of 1,000, within MySQL's default of 64 MB. A larger command fails, and the
-  items of its batch run again after their leases: where a server sets it lower, raise it, or
-  choose a smaller `BatchSize`. A batch enqueue sends about 1.7 KB per request plus its texts,
-  counted as [storage](storage.md#mysql) counts them: a byte per character of ASCII, but up to 7
-  for each `"`, `&`, `'`, `+`, `<`, `>`, `` ` ``, backslash, control character and character
-  outside ASCII, and 14 outside the Basic Multilingual Plane. A larger call fails and
-  MySqlConnector closes the connection, so the caller's rollback is refused with
-  `InvalidOperationException` and nothing stays behind; the caller splits its list. `sql_mode`
-  must not hold `NO_BACKSLASH_ESCAPES` on a connection that enqueues: with it, a single enqueue
-  stores each backslash of a text twice, and a batch enqueue stores each character that its JSON
-  escapes as the escape sequence.
-- **Rights.** Besides its rights on the tables, the database user needs CREATE TEMPORARY
-  TABLES; without it the store's operations fail with error 1044. The database user through
-  which the application enqueues needs it too for a batch enqueue, where it is not the store's
-  user; without it a batch enqueue fails with 1044. A single enqueue does not need it. Applying
-  the schema needs the right to create tables.
+- **Binary logging.** Where binary logging is on, it is row-based, because reads that skip locked
+  rows are unsafe for statement-based replication. The worker's check refuses another
+  `binlog_format`.
+- **Packet size.** The server's `max_allowed_packet` bounds one command. MySQL's default is 64 MB.
+  - *The outcome command of a batch handler* takes about 28 KB per item at most, when each of a
+    reason's 4,000 characters is escaped. That is 28 MB for a batch of 1,000, within the default.
+    A command larger than `max_allowed_packet` fails, and the items of its batch run again after
+    their leases. Where a server sets it lower, raise it, or choose a smaller `BatchSize`.
+  - *A batch enqueue* sends about 1.7 KB per request, plus its texts. They are counted as
+    [storage](storage.md#mysql) counts them. A character of ASCII takes a byte. Each `"`, `&`, `'`,
+    `+`, `<`, `>`, `` ` ``, backslash, control character and character outside ASCII takes up to
+    7, and one outside the Basic Multilingual Plane 14. A call larger than `max_allowed_packet`
+    fails, and MySqlConnector closes the connection. So the caller's rollback is refused with
+    `InvalidOperationException`, and nothing stays behind. The caller splits its list.
+- **Sessions.** Two settings of a session:
+  - `sql_mode` must not hold `NO_BACKSLASH_ESCAPES`, on the store's connections or on a caller's
+    connection that enqueues. With it, a single enqueue or a single write of a reason stores each
+    backslash of a text twice. A batch enqueue or the outcomes of a batch store each character
+    that their JSON escapes as the escape sequence.
+  - `sql_safe_updates` must be off on the store's connections, as the server's default has it.
+    With it on, the store's operations fail with error 1175. A caller's connection that only
+    enqueues may have it on.
+- **Rights.** Besides its rights on the tables, the database user needs CREATE TEMPORARY TABLES.
+  Without it the store's operations fail with error 1044. Applying the schema needs the right to
+  create tables.
+  - For a batch enqueue, the database user through which the application enqueues needs CREATE
+    TEMPORARY TABLES too, where it is not the store's user. Without it a batch enqueue fails with
+    1044. A single enqueue does not need it.
 - **Schema.** `ApplySchemaAsync` applies it in the connection's database and brings a schema of
   version 1 up. MySQL commits every `CREATE TABLE` at once, so a run that fails halfway leaves
   tables behind, and the next `ApplySchemaAsync` completes them. A user without the right to
@@ -166,16 +174,18 @@ gives `ArgumentOutOfRangeException`, and `MaxRetryDelay` below `RetryDelay` give
 
 ## Enqueueing
 
-An application enqueues in the transaction of its business write: `WorkClient.Join` joins its
-`DbTransaction`, `EnqueueAsync` of the `WorkTransaction` writes on the transaction's connection,
-and `WakeAsync` after the commit wakes the workers of each queue it enqueued into, as the
-[quick start](../README.md#quick-start) shows. An item exists if and only if the transaction
-commits.
+An application enqueues in the transaction of its business write, as the
+[quick start](../README.md#quick-start) shows:
+1. `WorkClient.Join` joins its `DbTransaction`.
+2. `EnqueueAsync` of the `WorkTransaction` writes on the transaction's connection.
+3. `WakeAsync` after the commit wakes the workers of each queue it enqueued into.
+
+An item exists if and only if the transaction commits.
 
 ### A batch enqueue
 
 `EnqueueAsync` of a list of `WorkEnqueueRequest` writes many items in one command, into any mix
-of queues and shapes, each request with the arguments of a single enqueue. Sample 17 enqueues the
+of queues and shapes. Each request has the arguments of a single enqueue. Sample 17 enqueues the
 summary of an order and two notices with one change of the order:
 
 ```csharp
@@ -189,45 +199,58 @@ IReadOnlyList<WorkEnqueueResult> results = await work.EnqueueAsync(
 ```
 
 **When to use one.** When one change of an application needs many items, such as one for each
-consumer of the change: the call sends one command in the caller's transaction instead of one per
-request, with the effects and results of the single enqueues. On MySQL that command still runs
-seven statements per request and passes the requests through a temporary table, for which the
-user needs the right CREATE TEMPORARY TABLES. What it gives up is the order of the ids: new items,
-and so the order in which workers claim them, need not follow the request order.
+consumer of the change. The call sends one command in the caller's transaction instead of one per
+request, with the effects and results of the single enqueues.
 
-- **Results.** One `WorkEnqueueResult` per request, in the order of the requests: the result
-  that its single enqueue would give if the requests were enqueued one after another in that
-  order. A later request of a coalescing key enqueues into the item that an earlier one added or
-  found, `Coalesced`; a later request of a log or run key gives `KeyActive`, and its payload is
-  dropped. An item keeps the scope of the request that added it, and a dead coalescing item is
-  revived, `Added`, as a single enqueue revives it.
-- **Order.** The effects follow the request order; the ids of new items, and so the order in
+On MySQL that command still runs seven statements per request. It passes the requests through a
+temporary table, for which the user needs the right CREATE TEMPORARY TABLES.
+
+What a batch enqueue gives up is the order of the ids. New items, and so the order in which
+workers claim them, need not follow the request order.
+
+- **Results.** One `WorkEnqueueResult` per request, in the order of the requests. Each is the
+  result that its single enqueue would give if the requests were enqueued one after another in
+  that order:
+  - A later request of a coalescing key enqueues into the item that an earlier one added or
+    found: `Coalesced`.
+  - A later request of a log or run key gives `KeyActive`, and its payload is dropped.
+  - An item keeps the scope of the request that added it.
+  - A dead coalescing item is revived, `Added`, as a single enqueue revives it.
+- **Order.** The effects follow the request order. The ids of new items, and so the order in
   which workers claim them, need not. The provider writes the rows it may lock in the order of
-  their queues and keys, so two batch enqueues of shared keys never wait for each other in a
-  cycle, and neither do a batch enqueue and the outcome command of a batch handler; on MySQL at
-  REPEATABLE READ or SERIALIZABLE, the gap locks that [storage](storage.md#mysql) describes can
-  still end one of them as a deadlock victim (1213), which the caller retries. A
-  transaction that enqueues shared keys in another order, such as single enqueues out of key
-  order, can deadlock with either, as with another transaction's single enqueues.
-- **Limits.** At most 1,000 requests: a caller splits a longer list into calls of the same
-  transaction. Each call locks its keys in key order only among its own requests, so two
-  transactions that split shared keys over several calls can deadlock, unless each sorts its
-  whole list by queue and key, as [Lock order](#batch-handlers) says, before it splits it; the
-  caller retries a deadlock. An empty list sends nothing and returns an empty list. On MySQL the
-  server's `max_allowed_packet` bounds the size of one call, and the database user of the
-  caller's connection needs CREATE TEMPORARY TABLES, as the [checklist](#mysql) says.
-- **Checks.** Every request is checked as a single enqueue checks its arguments, before
-  anything is written. An invalid request is refused by the call, with the `ParamName`
-  `requests` and a message that names its index; nothing is written, and the transaction stays
-  open.
+  their queues and keys. So two batch enqueues of shared keys never wait for each other in a
+  cycle, and neither do a batch enqueue and the outcome command of a batch handler. Two cases can
+  end in a deadlock:
+  - On MySQL at REPEATABLE READ or SERIALIZABLE, the gap locks that [storage](storage.md#mysql)
+    describes can still end one of them as a deadlock victim (1213), which the caller retries.
+  - A transaction that enqueues shared keys in another order, such as single enqueues out of key
+    order, can deadlock with either, as with another transaction's single enqueues.
+- **Limits.**
+  - At most 1,000 requests. A caller splits a longer list into calls of the same transaction.
+    Each call locks its keys in key order only among its own requests. So two transactions that
+    split shared keys over several calls can deadlock, unless each sorts its whole list before it
+    splits it. The sort is stable: by queue name, then by key as [Lock order](#lock-order) orders
+    keys. Requests of one key then keep their request order, which decides their effects. The
+    caller retries a deadlock.
+  - An empty list sends nothing and returns an empty list.
+  - On MySQL the server's `max_allowed_packet` bounds the size of one call, and the database user
+    of the caller's connection needs CREATE TEMPORARY TABLES, as the [checklist](#mysql) says.
+- **Checks.** Every request is checked as a single enqueue checks its arguments, before anything
+  is written. An invalid request is refused by the call, with the `ParamName` `requests` and a
+  message that names its index. Nothing is written, and the transaction stays open.
 - **Errors.** A database error reaches the caller through the task, as the driver's
-  `DbException`, as for a single enqueue, and the transaction is as its database leaves it:
-  rolled back, aborted, or with the failed statement alone undone, which SQL Server and MySQL do
-  for some errors, so that the call's other writes stand until the caller rolls back. After a
-  failed or cancelled call the transaction takes no more enqueues: the caller rolls it back and
-  retries it, as for any write.
-- **The wake.** `WakeAsync` after the commit sets the signal of each queue that the call
-  enqueued into once, however many of its requests went there.
+  `DbException`, as for a single enqueue. The transaction is then as its database leaves it:
+  - rolled back;
+  - aborted;
+  - or with the failed statement alone undone, which SQL Server and MySQL do for some errors. The
+    call's other writes then stand until the caller rolls back.
+
+  After a failed or cancelled call the transaction takes no more enqueues. The caller rolls it
+  back and retries it, as for any write. On MySQL, a call larger than `max_allowed_packet` loses
+  the connection, so the caller's rollback then throws `InvalidOperationException`: the
+  transaction has ended with the connection.
+- **The wake.** `WakeAsync` after the commit sets the signal of each queue that the call enqueued
+  into once, however many of its requests went there.
 
 [A batch enqueue, step by step](explanations/batches.md#a-batch-enqueue) follows a call in the
 frame of sample 17 from its checks to the wake.
@@ -589,7 +612,7 @@ outcome in the handler's transaction.
 
 ### Batch handlers
 
-A batch handler implements `IWorkBatchHandler`: its `HandleAsync` gets up to `BatchSize` items in
+A batch handler implements `IWorkBatchHandler`. Its `HandleAsync` gets up to `BatchSize` items in
 one call and returns one result per item, in the items' order. `AddWorkBatchWorker` registers its
 worker, as sample 16 does:
 
@@ -597,43 +620,69 @@ worker, as sample 16 does:
 builder.Services.AddWorkBatchWorker<OrderLinesHandler>(Queues.OrderLineChanges, options => options.BatchSize = 50);
 ```
 
-Without a generic host, the application creates a `WorkWorker` over the batch handler. A worker
-claims up to its free lanes times `BatchSize` items in one claim, splits them in the claim's order
-into batches of at most `BatchSize`, the last one the shorter, and runs each batch as one call on
-one lane. It writes the outcomes of a batch in one command, each with its claim's fence. A batch
-of any size costs one claim and one outcome command, and one heartbeat per heartbeat interval
-renews the leases of every item the worker holds; a worker of `BatchSize` 1 sends as many
-statements as a worker on `IWorkHandler`. [How a worker runs a batch](explanations/batches.md)
-follows a batch step by step.
+Without a generic host, the application creates a `WorkWorker` over the batch handler. The worker:
+1. claims up to its free lanes times `BatchSize` items in one claim;
+2. splits them, in the claim's order, into batches of at most `BatchSize`, the last one the
+   shorter;
+3. runs each batch as one call on one lane;
+4. writes the outcomes of a batch in one command, each with its claim's fence.
 
-**When to use one.** For many small items, where one claim, one call and one outcome command per
-item cost more than the work, and for items that are cheaper to handle together, such as the
-changes of one order, which sample 16 applies together and totals once. Not for long items: a
-batch gains them nothing, and its items wait for the whole call and may fail together. Not for a
-queue whose `HandleInTransaction` is on, whose items are handled one per transaction, as below.
-A handler that needs no item's data, only that a group needs work, such as a total that it
-recomputes from the application's own rows, needs no batch either: a coalescing item keyed by the
-group runs once for many enqueues of its key. Sample 16 needs each change, which a coalescing item
-would lose, because it carries no payload, so it enqueues a log item per change.
+A batch of any size costs one claim and one outcome command. One heartbeat per heartbeat interval
+renews the leases of every item the worker holds. A worker of `BatchSize` 1 sends as many
+statements as a worker on `IWorkHandler`.
 
-**How a handler groups its items.** The worker hands the items over in the order of the claim and
-groups nothing: the handler groups them by its own data, as sample 16 groups the changes by their
-order. The items of one group may come in several batches: a group larger than `BatchSize`, items
-that fall due apart, or a claim split over lanes. So a handler's work on a group must hold when the
-group comes in parts, as sample 16's total does, because it recomputes the total of an order from
-the application's rows. The library keeps no order between calls, so two changes of one line that
-come in separate calls may be applied in either order; a handler whose later change must win
-carries a version in its payload and writes only a newer one. Sample 16's lines carry no version,
-so it keeps whichever change it applied last. On a scoped queue a claim takes at most one item per
-scope, so a batch holds at most one item of each scope, and the items of one scope come in separate
-calls, one after the other.
+[How a worker runs a batch](explanations/batches.md) follows a batch step by step.
 
-**How batches fill.** The worker never waits to fill a batch: a call gets what was claimable
-together. A batch fills when that many items are due at once: in a backlog, after one transaction
-enqueued them, as in sample 16, or when their enqueues delayed them to one instant. Items enqueued
-in separate transactions, each woken at once, usually go to separate calls. A caller that wants
-them together delays each enqueue to a shared instant, such as the next whole ten seconds; a fixed
-delay only moves each item by the same time and keeps them apart:
+#### When to use one
+
+A batch handler is for:
+- many small items, where one claim, one call and one outcome command per item cost more than the
+  work;
+- items that are cheaper to handle together, such as the changes of one order, which sample 16
+  applies together and totals once.
+
+It is not for:
+- long items: a batch gains them nothing, and its items wait for the whole call and may fail
+  together;
+- a queue whose `HandleInTransaction` is on, whose items are handled one per transaction, as below.
+
+A handler that needs no item's data, only that a group needs work, needs no batch either. An
+example is a total that it recomputes from the application's own rows: a coalescing item keyed by
+the group runs once for many enqueues of its key. Sample 16 needs each change, which a coalescing
+item would lose, because it carries no payload. So it enqueues a log item per change.
+
+#### How a handler groups its items
+
+The worker hands the items over in the order of the claim and groups nothing. The handler groups
+them by its own data, as sample 16 groups the changes by their order.
+
+The items of one group may come in several batches:
+- a group larger than `BatchSize`;
+- items that fall due apart;
+- a claim split over lanes.
+
+So a handler's work on a group must hold when the group comes in parts. Sample 16's total does,
+because it recomputes the total of an order from the application's rows.
+
+The library keeps no order between calls. So two changes of one line that come in separate calls
+may be applied in either order. A handler whose later change must win carries a version in its
+payload and writes only a newer one. Sample 16's lines carry no version, so it keeps whichever
+change it applied last.
+
+On a scoped queue a claim takes at most one item per scope. So a batch holds at most one item of
+each scope, and the items of one scope come in separate calls, one after the other.
+
+#### How batches fill
+
+The worker never waits to fill a batch: a call gets what was claimable together. A batch fills when
+that many items are due at once:
+- in a backlog;
+- after one transaction enqueued them, as in sample 16;
+- when their enqueues delayed them to one instant.
+
+Items enqueued in separate transactions, each woken at once, usually go to separate calls. A caller
+that wants them together delays each enqueue to a shared instant, such as the next whole ten
+seconds. A fixed delay only moves each item by the same time and keeps them apart:
 
 ```csharp
 // Due at the next whole ten seconds, so that the changes of those ten seconds share a batch.
@@ -643,22 +692,32 @@ TimeSpan delay = TimeSpan.FromMilliseconds(10_000 - (now % 10_000));
 await work.EnqueueAsync(Queues.OrderLineChanges, payload: change.ToPayload(), delay: delay, cancellationToken: cancellationToken);
 ```
 
-The delay counts from the database's now, so the instant moves by the difference between the
-process's clock and the database's, the same for each of its enqueues; processes whose clocks
+The delay counts from the database's now. So the instant moves by the difference between the
+process's clock and the database's, the same for each of its enqueues. Processes whose clocks
 differ land on instants that differ by as much. The items still fall due a few milliseconds apart,
 so a claim that comes between them splits them into two calls.
 
-**A throw fails the whole batch.** The library cannot tell which item a throw belongs to. So an
-exception, a `null` list, a list of another length than the batch and a `null` element fail every
-item of the batch, each as a single attempt's failure: retried after the backoff of its own
-attempt, or dead at the attempt limit, with the exception's `ToString()` as its reason. For a list
-that does not fit, the exception is an `InvalidOperationException` that says what was wrong.
+#### A throw fails the whole batch
+
+The library cannot tell which item a throw belongs to. So each of these fails every item of the
+batch:
+- an exception;
+- a `null` list;
+- a list of another length than the batch;
+- a `null` element.
+
+Each item fails as a single attempt's failure: retried after the backoff of its own attempt, or
+dead at the attempt limit, with the exception's `ToString()` as its reason. For a list that does
+not fit, the exception is an `InvalidOperationException` that says what was wrong.
+
 Items that fail together share a backoff where their attempts match, come back together, and may
 die together. So do the items of a worker that dies holding a batch: each is claimed again after
-its lease, and each item's attempt counts. A handler isolates a bad item by returning a result for
-each item instead of throwing, such as a retry for the bad one and a completion for the others.
-Sample 16 gives up an item whose payload is not a line change, retries the changes of an order
-whose rows another transaction locks, and completes the others:
+its lease, and each item's attempt counts.
+
+A handler isolates a bad item by returning a result for each item instead of throwing, such as a
+retry for the bad one and a completion for the others. Sample 16 gives up an item whose payload is
+not a line change, retries the changes of an order whose rows another transaction locks, and
+completes the others:
 
 ```csharp
 for (int i = 0; i < items.Count; i++)
@@ -685,59 +744,79 @@ foreach (IGrouping<long, int> order in byOrder)
 ```
 
 An item claimed beyond the attempt limit, after an attempt whose lease ended without an outcome,
-is given up in the outcome command without the handler; a batch with no other item calls no
+is given up in the outcome command without the handler. A batch with no other item calls no
 handler.
 
-**No batch in the handler's transaction.** The constructor of a batch worker refuses a queue whose
-`HandleInTransaction` is on, with `ArgumentException`: the outcome of each item of such a queue
-commits with the writes of its own transaction, one item per transaction, so an `IWorkHandler`
-handles it.
+#### No batch in the handler's transaction
 
-**When the call is cancelled.** Each item keeps its own lease. The token of the call is cancelled
-at the stop, at the attempt timeout, which bounds the whole call, and when the lease of any item of
-the batch ends: when a heartbeat is refused its claim because another claim took the item, or when
-the lease was not renewed in time. What the worker then writes:
+The constructor of a batch worker refuses a queue whose `HandleInTransaction` is on, with
+`ArgumentException`. The outcome of each item of such a queue commits with the writes of its own
+transaction, one item per transaction, so an `IWorkHandler` handles it.
 
+#### When the call is cancelled
+
+Each item keeps its own lease. The token of the call is cancelled:
+- at the stop;
+- at the attempt timeout, which bounds the whole call;
+- when the lease of any item of the batch ends: when a heartbeat is refused its claim because
+  another claim took the item, or when the lease was not renewed in time.
+
+What the worker then writes:
 - **After the stop began, or after a heartbeat refused a claim of the batch before the timeout,**
-  the worker releases: a `Completed` completes, a `Defer` defers, and any other result, a throw
-  included, releases its item, waiting again at once with the attempts it had before the claim.
-  The refused claim's own write is refused by the fence. After a refusal, an item whose own lease
-  had ended is not released: its result counts. The stop hands the queue's signal on once per
-  batch it released; a release after a refusal hands nothing on. A heartbeat is refused before the
-  worker's own count of the lease ends only when the database's clock runs ahead of the worker's; a
-  lease lost to a slow or failed heartbeat ends by that count first, as in the next bullet.
+  the worker releases. A `Completed` completes and a `Defer` defers. Any other result, a throw
+  included, releases its item: it waits again at once, with the attempts it had before the claim.
+  - The refused claim's own write is refused by the fence.
+  - After a refusal, an item whose own lease had ended is not released: its result counts.
+  - The stop hands the queue's signal on once per batch it released. A release after a refusal
+    hands nothing on.
+  - A heartbeat is refused before the worker's own count of the lease ends only when the
+    database's clock runs ahead of the worker's. A lease lost to a slow or failed heartbeat ends
+    by that count first, as in the next bullet.
 - **Otherwise, after a lease of the batch ended or after the timeout,** every result counts as
-  usual. A handler that stops at its token by throwing fails every item, counted: a claim whose
-  own lease ended cancels the call, so its batch-mates spend an attempt if the handler throws.
-- **The fence, not the token, decides who writes:** a result returned after the token was cancelled
-  is still written for each item whose claim holds, and refused for one that another claim took.
+  usual. A handler that stops at its token by throwing fails every item, counted. A claim whose own
+  lease ended cancels the call, so its batch-mates spend an attempt if the handler throws.
+- **The fence, not the token, decides who writes.** A result returned after the token was
+  cancelled is still written for each item whose claim holds. It is refused for one that another
+  claim took.
 
 A handler that stops at its token returns `Completed` for the items it finished and `Retry` for the
-rest instead of throwing, so that the finished items are not run again; while the worker releases,
+rest, instead of throwing, so that the finished items are not run again. While the worker releases,
 the rest are released. Sample 16 lets its call throw at the token, which is harmless there, because
 applying a change again leaves the same rows.
 
-`AttemptEnded`, the log lines, the counters and the gauges stay per item: a batch raises
-`AttemptEnded` for each of its items after its one outcome command, in the batch's order. An
-outcome command that fails, such as a deadlock victim, writes nothing: the worker raises `Failed`
-once, and every item of the batch waits for its lease and is claimed again, its attempt counted.
+`AttemptEnded`, the log lines, the counters and the gauges stay per item. A batch raises
+`AttemptEnded` for each of its items after its one outcome command, in the batch's order.
+
+An outcome command that fails, such as a deadlock victim, writes nothing. The worker raises
+`Failed` once, and every item of the batch waits for its lease and is claimed again, its attempt
+counted.
+
 `HandleDeadAsync` is called for each dead item on its own, one report per lane.
 
-**Lock order.** The outcome command locks the items of its batch in key order, the binary order of
-the keys, whatever the order of the batch, as [Storage](storage.md#the-provider-contract) says, so
-two batches over the same items, and a batch and a caller's transaction that enqueues the batch's
-keys in key order, never wait for each other in a cycle. A caller's transaction that enqueues
-several keys of a held batch out of key order can deadlock with the batch's outcome command. The
-database then ends one of the two: the caller's transaction, whose enqueue fails with the driver's
-deadlock error and which the caller retries, or the outcome command, which writes nothing and
-leaves the batch to its leases, as above. A caller that enqueues several keys in one transaction
-enqueues them in one [batch enqueue](#a-batch-enqueue), which locks them in key order itself, or
-in key order, the keys of each queue on their own: for keys without a character outside the Basic
-Multilingual Plane, the order in which `StringComparer.Ordinal` sorts them. Such a
-character sorts after U+E000–U+FFFF on PostgreSQL and MySQL, which order keys by code point, and
-before them on SQL Server, as in `StringComparer.Ordinal`: so on SQL Server
-`StringComparer.Ordinal` fits every key, and on PostgreSQL and MySQL keys with such a character
-are sorted by code point, as their UTF-8 bytes compare.
+#### Lock order
+
+A caller that enqueues several keys in one transaction enqueues them in one of two ways:
+- in one [batch enqueue](#a-batch-enqueue), which locks them in key order itself;
+- or in key order, the keys of each queue on their own.
+
+For keys without a character outside the Basic Multilingual Plane, key order is the order in which
+`StringComparer.Ordinal` sorts them. Such a character sorts differently by database:
+- **SQL Server** sorts it before U+E000–U+FFFF, as `StringComparer.Ordinal` does. So on SQL Server
+  `StringComparer.Ordinal` fits every key.
+- **PostgreSQL and MySQL** order keys by code point, so such a character sorts after
+  U+E000–U+FFFF. There, keys with such a character are sorted by code point, as their UTF-8 bytes
+  compare.
+
+The reason is the outcome command. It locks the items of its batch in key order, the binary order
+of the keys, whatever the order of the batch, as [Storage](storage.md#the-provider-contract) says.
+So two batches over the same items never wait for each other in a cycle. Neither do a batch and a
+caller's transaction that enqueues the batch's keys in key order.
+
+A caller's transaction that enqueues several keys of a held batch out of key order can deadlock
+with the batch's outcome command. The database then ends one of the two:
+- the caller's transaction, whose enqueue fails with the driver's deadlock error, and which the
+  caller retries;
+- or the outcome command, which writes nothing and leaves the batch to its leases, as above.
 
 ## Deployment
 
@@ -1091,34 +1170,36 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
   of a held scope that falls due before the first item of a free scope.
   [The provider contract](storage.md#the-provider-contract).
 - **A throw fails a whole batch:** the library cannot tell which item of a batch a throw belongs
-  to, so an exception of a batch handler, or a list of results that does not fit, fails every item
-  of the batch, and a worker that dies holding a batch counts the attempt of each item. Items that
-  fail together share a backoff and may die together; a handler isolates a bad item with a result
-  per item. [Batch handlers](#batch-handlers).
-- **A batch is never filled by waiting:** a call gets the items that were claimable together, and
-  items enqueued apart go to separate calls unless their enqueues delay them to one instant.
-  [Batch handlers](#batch-handlers).
+  to. So an exception of a batch handler, or a list of results that does not fit, fails every item
+  of the batch. A worker that dies holding a batch counts the attempt of each item. Items that fail
+  together share a backoff and may die together. A handler isolates a bad item with a result
+  per item. [A throw fails the whole batch](#a-throw-fails-the-whole-batch).
+- **A batch is never filled by waiting:** a call gets the items that were claimable together.
+  Items enqueued apart go to separate calls, unless their enqueues delay them to one instant.
+  [How batches fill](#how-batches-fill).
 - **No batch handler under `HandleInTransaction`:** the constructor of a batch worker refuses such a
-  queue, whose items are handled one per transaction. [Batch handlers](#batch-handlers).
+  queue, whose items are handled one per transaction.
+  [No batch in the handler's transaction](#no-batch-in-the-handlers-transaction).
 - **A lost lease cancels a whole batch:** the lease of one item that ends cancels the call of its
-  batch, and if the handler then throws, every item of the batch spends an attempt.
-  [Batch handlers](#batch-handlers).
+  batch. If the handler then throws, every item of the batch spends an attempt.
+  [When the call is cancelled](#when-the-call-is-cancelled).
 - **Lock order with a batch:** a caller's transaction that enqueues several keys of a held batch out
-  of key order can deadlock with the batch's outcome command. The database ends one of the two: the
-  caller's transaction, whose enqueue fails with the driver's deadlock error and which the caller
-  retries, or the outcome command, which writes nothing and leaves the batch to its leases.
-  [Batch handlers](#batch-handlers).
+  of key order can deadlock with the batch's outcome command. The database ends one of the two. If
+  it ends the caller's transaction, its enqueue fails with the driver's deadlock error, and the
+  caller retries. If it ends the outcome command, that writes nothing and leaves the batch to its
+  leases. [Lock order](#lock-order).
 - **A caller's lock holds a whole batch:** a caller's transaction that holds one item of a batch
-  delays the outcome of the whole batch and keeps its lane busy until it ends.
+  delays the outcome of the whole batch, and keeps its lane busy until it ends.
   [Batch handlers](#batch-handlers).
-- **A batch enqueue takes at most 1,000 requests,** a limit of the library, not an option: a
-  caller splits a longer list into calls of the same transaction. [A batch enqueue](#a-batch-enqueue).
-- **A batch enqueue keeps the request order in its effects, not in its ids:** its new items may
-  get their ids, and be claimed, in another order than their requests.
+- **A batch enqueue takes at most 1,000 requests,** a limit of the library, not an option. A caller
+  sorts a longer list first, stably, by queue name and key, and then splits it into calls of the
+  same transaction. [A batch enqueue](#a-batch-enqueue).
+- **A batch enqueue keeps the request order in its effects, not in its ids:** its new items may get
+  their ids, and be claimed, in another order than their requests.
   [A batch enqueue](#a-batch-enqueue).
-- **Part of a failed batch enqueue can stand until the rollback:** where the database undid
-  only the failed statement, as SQL Server and MySQL do for some errors, the call's other writes
-  stay in the transaction until the caller rolls it back. [A batch enqueue](#a-batch-enqueue).
+- **Part of a failed batch enqueue can stand until the rollback:** SQL Server and MySQL undo only
+  the failed statement for some errors. The call's other writes then stay in the transaction until
+  the caller rolls it back. [A batch enqueue](#a-batch-enqueue).
 - **Strict reads of the tables take locks:** on SQL Server a read at REPEATABLE READ or
   SERIALIZABLE, and on MySQL a read at SERIALIZABLE, in a transaction of the application, makes
   claims and writes wait. [Reading the tables](storage.md#reading-the-tables).
@@ -1127,13 +1208,16 @@ a dashboard — is in [concept §7](concept.md#7-non-goals-and-possible-later-wo
 - **MySQL can commit after a failed enqueue:** MySQL can commit a transaction after one of its
   statements failed, and one that commits after its enqueue failed, instead of rolling back,
   may leave an item that no write can end. [MySQL](storage.md#mysql).
-- **MySQL: an enqueue changes `LAST_INSERT_ID()`,** a batch enqueue too, so an application reads
+- **MySQL: an enqueue changes `LAST_INSERT_ID()`,** a batch enqueue too. So an application reads
   the id of its own insert before the enqueue. [MySQL](storage.md#mysql).
 - **MySQL: a batch enqueue needs CREATE TEMPORARY TABLES** for the database user of the caller's
-  connection, which a single enqueue does not, and leaves its temporary table in the session.
+  connection, which a single enqueue does not. It leaves its temporary table in the session.
   [MySQL](storage.md#mysql).
 - **MySQL: gap locks:** in two cases, enqueues of other keys wait for the transaction of an
-  enqueue. [MySQL](storage.md#mysql).
+  enqueue. At REPEATABLE READ or SERIALIZABLE, these gap locks can also end concurrent
+  transactions that each make many enqueues, single or in a batch, in a deadlock (1213), which the
+  caller retries.
+  [MySQL](storage.md#mysql).
 - **The handler's transaction is open as long as the handler runs:** it holds the locks of the
   handler's writes and enqueues, and holds back PostgreSQL's vacuum, MySQL's purge and SQL
   Server's version store, so the option is for short items.
