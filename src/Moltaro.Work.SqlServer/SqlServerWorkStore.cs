@@ -574,9 +574,14 @@ public sealed class SqlServerWorkStore : IWorkStore
     // row would deadlock with a write that holds the row and changes the entry. A delete locks the row and the entry
     // WITH (READPAST) and waits for neither; a requeue locks a dead item's row, for which no transaction that holds an
     // entry waits. The index seek is forced, because a scan would lock and wait for the rows of other keys and queues,
-    // and its filter is repeated, so that the index serves the parameter of the key. Under SNAPSHOT an item added after
-    // the transaction's snapshot is not the update's to see, so an update that finds no row is made again WITH
-    // (READCOMMITTEDLOCK); an item that changed after it fails with an update conflict (3960).
+    // and its filter is repeated, so that the index serves the parameter of the key. The read locks the key's entry and
+    // never a page of the index (ROWLOCK). SQL Server may lock pages for a read whose plan expects many rows, and a plan
+    // compiled for a key that it does not know expects every item of the queue, because the optimizer does not take a
+    // filtered index as unique: the plan of a batch enqueue, whose loop reads variables of its batch, and that of any
+    // enqueue under PARAMETER_SNIFFING OFF. In a large queue such a read waits for every transaction that added an entry
+    // on its page, and they wait for the entries it added on theirs: concurrent enqueues of distinct keys deadlock.
+    // Under SNAPSHOT an item added after the transaction's snapshot is not the update's to see, so an update that finds
+    // no row is made again WITH (READCOMMITTEDLOCK); an item that changed after it fails with an update conflict (3960).
     //
     // Two transactions that both found no item race to add one: the insert of the second waits for the first one's key
     // in the unique index and, once that committed, fails with a duplicate key, which the batch catches, and the loop
@@ -617,7 +622,7 @@ public sealed class SqlServerWorkStore : IWorkStore
                 BEGIN TRY
                     SET @id = (
                         SELECT id
-                        FROM moltaro_work_item WITH (READCOMMITTEDLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
+                        FROM moltaro_work_item WITH (READCOMMITTEDLOCK, ROWLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
                         WHERE queue = @queue AND active_key = @key AND active_key IS NOT NULL);
 
                     IF @id IS NULL
