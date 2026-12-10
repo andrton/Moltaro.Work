@@ -52,8 +52,8 @@ public sealed class WorkWorkerOptions
     /// <remarks>
     /// An item whose lease ends without a completion may be claimed again by any worker, and that counts as an
     /// attempt. It is also the lease of each take of a report of a dead item, which no heartbeat renews: the call of
-    /// <see cref="IWorkHandler.HandleDeadAsync"/> has its token cancelled at that lease's end, and a report not
-    /// completed by then may be taken again by any worker.
+    /// <see cref="IWorkHandler.HandleDeadAsync"/>, or <see cref="IWorkBatchHandler.HandleDeadAsync"/>, has its token
+    /// cancelled at that lease's end, and a report not completed by then may be taken again by any worker.
     /// </remarks>
     public TimeSpan LeaseDuration { get; set; } = TimeSpan.FromSeconds(30);
 

@@ -6,10 +6,10 @@ namespace Moltaro.Work;
 /// </summary>
 /// <remarks>
 /// A provider creates it when <see cref="IWorkStore.TakeReportsAsync"/> takes the report; the worker passes its item
-/// and reason to <see cref="IWorkHandler.HandleDeadAsync"/>, and presents the report to
-/// <see cref="IWorkStore.CompleteReportAsync"/>. The item's id and the fence name one death of the item: an item that
-/// is requeued or revived and dies again has a report with a later fence. It does not change after its constructor,
-/// and every member may be called from any thread at any time.
+/// and reason to <see cref="IWorkHandler.HandleDeadAsync"/>, or <see cref="IWorkBatchHandler.HandleDeadAsync"/>, and
+/// presents the report to <see cref="IWorkStore.CompleteReportAsync"/>. The item's id and the fence name one death of
+/// the item: an item that is requeued or revived and dies again has a report with a later fence. It does not change
+/// after its constructor, and every member may be called from any thread at any time.
 /// </remarks>
 public sealed class WorkDeadReport
 {
