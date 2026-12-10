@@ -94,8 +94,8 @@ public sealed class WorkItem
     /// <summary>
     /// The transaction of this attempt, in a queue whose <see cref="WorkQueue.HandleInTransaction"/> is on: open, at
     /// READ COMMITTED, on a connection of the store's own. <see langword="null"/> in a queue without the option, and in
-    /// an item that no handler got for an attempt, such as that of <see cref="WorkWorker.AttemptEnded"/> or of
-    /// <see cref="IWorkHandler.HandleDeadAsync"/>.
+    /// an item that no handler got for an attempt, such as that of <see cref="WorkWorker.AttemptEnded"/>, of
+    /// <see cref="IWorkHandler.HandleDeadAsync"/> or of <see cref="IWorkBatchHandler.HandleDeadAsync"/>.
     /// </summary>
     /// <remarks>
     /// <para>

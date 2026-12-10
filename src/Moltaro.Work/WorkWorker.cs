@@ -245,9 +245,10 @@ public sealed class WorkWorker
     /// a completion of a report, which leaves the report to its lease; or a set of the queue's key that hands the signal
     /// on, which is not tried again, because the idle bound covers it. Raised also once for every report of a dead item
     /// that failed, when the worker handles that failure before its stop began, with that item in
-    /// <see cref="WorkWorkerFailedEventArgs.Item"/>: its <see cref="IWorkHandler.HandleDeadAsync"/> threw or returned a
-    /// <see langword="null"/> task, and the report is taken again after its lease; a failure that the worker handles
-    /// once the stop began raises nothing. That raise does not delay the worker's passes.
+    /// <see cref="WorkWorkerFailedEventArgs.Item"/>: its <see cref="IWorkHandler.HandleDeadAsync"/>, or
+    /// <see cref="IWorkBatchHandler.HandleDeadAsync"/>, threw or returned a <see langword="null"/> task, and the report
+    /// is taken again after its lease; a failure that the worker handles once the stop began raises nothing. That raise
+    /// does not delay the worker's passes.
     /// </summary>
     /// <remarks>
     /// <para>
