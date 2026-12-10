@@ -206,15 +206,18 @@ public abstract class DeadReportsConformance
         Assert.Equal(0, await CountReportsAsync(neverTaken.ItemId, cancellationToken));
     }
 
+    // The take leases the report for 10 minutes, so that the database's clock, moved to a minute before the lease ends,
+    // has not reached its end however long the case's statements take.
     [Fact]
     public async Task A_taken_report_is_not_returned_again_before_its_lease_ends_and_is_after_it()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        TimeSpan lease = TimeSpan.FromMinutes(10);
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
         WorkEnqueueResult dead = await _database.EnqueueDeadAsync(store, queue, "invoice-7", cancellationToken);
 
-        WorkDeadReport report = Assert.Single(await TakeAsync(store, queue, cancellationToken));
+        WorkDeadReport report = Assert.Single(await store.TakeReportsAsync(queue, 10, lease, cancellationToken));
 
         Assert.Equal(dead.ItemId, report.Item.Id);
         Assert.Equal("invoice-7", report.Item.Key);
@@ -222,11 +225,20 @@ public abstract class DeadReportsConformance
         Assert.Equal("The item is gone.", report.Reason);
         Assert.Empty(await TakeAsync(store, queue, cancellationToken));
 
-        await _database.MoveClockAsync(queue, ConformanceDatabase.Lease - TimeSpan.FromSeconds(1), cancellationToken);
-        Assert.Empty(await TakeAsync(store, queue, cancellationToken));
+        IReadOnlyList<WorkDeadReport> taken = [];
 
-        await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(1), cancellationToken);
-        WorkDeadReport again = Assert.Single(await TakeAsync(store, queue, cancellationToken));
+        await _database.AssertEndsAtItsWholeDurationAsync(
+            queue,
+            lease,
+            async () =>
+            {
+                taken = await TakeAsync(store, queue, cancellationToken);
+
+                return taken.Count > 0;
+            },
+            cancellationToken);
+
+        WorkDeadReport again = Assert.Single(taken);
         Assert.Equal(dead.ItemId, again.Item.Id);
         Assert.Equal(report.Fence, again.Fence);
     }
