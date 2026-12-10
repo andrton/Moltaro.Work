@@ -297,15 +297,18 @@ public abstract class RetriesConformance
 
             return Task.FromResult(WorkHandlerResult.Completed);
         });
+        DateTime beforeRetry = await _database.ReadNowAsync(cancellationToken);
 
         await using var worker = ConformanceWorker.Start(client, queue, handler);
         Assert.Equal(WorkAttemptOutcomeEnum.Retried, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
 
-        // The deadline is the queue's first retry delay that the database counted, less the moments since, rounded up
-        // to a millisecond: it lies within the last second before the delay, and no timer is armed earlier.
+        // The deadline is the queue's first retry delay that the database counted, less the moments between the retry and
+        // the look, rounded up to a millisecond. Both fall between the database's two times read around them, so no timer
+        // is armed before the delay less that span.
         DateTimeOffset dueAt = start + queue.RetryDelay;
         await clock.WaitForTimerAsync(dueAt, cancellationToken);
-        Assert.False(clock.IsTimerDueBy(dueAt - TimeSpan.FromSeconds(1)));
+        TimeSpan elapsed = await _database.ReadNowAsync(cancellationToken) - beforeRetry;
+        Assert.False(clock.IsTimerDueBy(dueAt - elapsed - TimeSpan.FromMilliseconds(1)));
 
         await _database.MoveClockAsync(queue, queue.RetryDelay, cancellationToken);
         clock.Advance(queue.RetryDelay);

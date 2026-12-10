@@ -289,10 +289,11 @@ public abstract class DeferConformance
     }
 
     // The look of the freed lane finds the deferred item waiting, and the worker waits for its due time on its own
-    // clock: the deadline is the delay less the moments since, rounded up to a millisecond, within the last second
-    // before the delay, and no timer is armed earlier. Nothing is sent meanwhile: at the due time the claim is the one
-    // statement since, and nothing sets the queue's key. That the worker knows the due time from its own write, when
-    // the freed lane claims without a look, the next case states.
+    // clock: the deadline is the delay less the moments between the defer and the look, rounded up to a millisecond. Both
+    // fall between the database's two times read around them, so no timer is armed before the delay less that span.
+    // Nothing is sent meanwhile: at the due time the claim is the one statement since, and nothing sets the queue's key.
+    // That the worker knows the due time from its own write, when the freed lane claims without a look, the next case
+    // states.
     [Fact]
     public async Task A_deferred_item_costs_no_statement_until_its_due_time_and_is_claimed_then_without_a_signal()
     {
@@ -320,13 +321,15 @@ public abstract class DeferConformance
 
             return Task.FromResult(WorkHandlerResult.Completed);
         });
+        DateTime beforeDefer = await _database.ReadNowAsync(cancellationToken);
 
         await using var worker = ConformanceWorker.Start(client, queue, handler);
         Assert.Equal(WorkAttemptOutcomeEnum.Deferred, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
 
         DateTimeOffset dueAt = start + delay;
         await clock.WaitForTimerAsync(dueAt, cancellationToken);
-        Assert.False(clock.IsTimerDueBy(dueAt - TimeSpan.FromSeconds(1)));
+        TimeSpan elapsed = await _database.ReadNowAsync(cancellationToken) - beforeDefer;
+        Assert.False(clock.IsTimerDueBy(dueAt - elapsed - TimeSpan.FromMilliseconds(1)));
         int waiting = statements.Value;
 
         await _database.MoveClockAsync(queue, delay, cancellationToken);

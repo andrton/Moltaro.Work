@@ -379,7 +379,9 @@ public abstract class DeadReportsConformance
         Assert.Null((await store.GetNextDueAsync(queue, cancellationToken)).UntilReport);
     }
 
-    // The time is a duration from the database's now, as the time until the next claimable item is.
+    // The time is a duration from the database's now, as the time until the next claimable item is. The rest of the lease
+    // is the lease less the moments between the take and the look, which both fall between the database's two times read
+    // around them.
     [Fact]
     public async Task The_time_until_the_next_report_is_zero_once_one_is_due_the_rest_of_its_lease_once_taken_and_null_when_none_is_pending()
     {
@@ -391,9 +393,11 @@ public abstract class DeadReportsConformance
         await _database.EnqueueDeadAsync(store, queue, "invoice-7", cancellationToken);
         Assert.Equal(TimeSpan.Zero, (await store.GetNextDueAsync(queue, cancellationToken)).UntilReport);
 
+        DateTime beforeTake = await _database.ReadNowAsync(cancellationToken);
         WorkDeadReport report = Assert.Single(await TakeAsync(store, queue, cancellationToken));
         TimeSpan? leased = (await store.GetNextDueAsync(queue, cancellationToken)).UntilReport;
-        Assert.InRange(leased!.Value, ConformanceDatabase.Lease - TimeSpan.FromSeconds(10), ConformanceDatabase.Lease);
+        TimeSpan elapsed = await _database.ReadNowAsync(cancellationToken) - beforeTake;
+        Assert.InRange(leased!.Value, ConformanceDatabase.Lease - elapsed - TimeSpan.FromMilliseconds(1), ConformanceDatabase.Lease);
 
         await _database.MoveClockAsync(queue, ConformanceDatabase.Lease, cancellationToken);
         Assert.Equal(TimeSpan.Zero, (await store.GetNextDueAsync(queue, cancellationToken)).UntilReport);
