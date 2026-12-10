@@ -174,24 +174,11 @@ public static class WorkServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(queue);
 
-        CheckNoWorker(services, queue);
-
-        services.TryAddScoped<THandler>();
-
-        services.AddKeyedSingleton(queue.Name, (provider, _) =>
-        {
-            var options = new WorkWorkerOptions();
-            configure?.Invoke(options);
-
-            var handler = new ScopedWorkHandler<THandler>(provider.GetRequiredService<IServiceScopeFactory>());
-            var worker = new WorkWorker(provider.GetRequiredService<WorkClient>(), queue, handler, options);
-
-            return new WorkWorkerService(worker, provider.GetRequiredService<ILoggerFactory>());
-        });
-
-        services.AddSingleton<IHostedService>(provider => provider.GetRequiredKeyedService<WorkWorkerService>(queue.Name));
-
-        return services;
+        return AddWorker<THandler>(
+            services,
+            queue,
+            configure,
+            (client, scopes, options) => new WorkWorker(client, queue, new ScopedWorkHandler<THandler>(scopes), options));
     }
 
     /// <summary>
@@ -243,29 +230,22 @@ public static class WorkServiceCollectionExtensions
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(queue);
 
-        CheckNoWorker(services, queue);
-
-        services.TryAddScoped<THandler>();
-
-        services.AddKeyedSingleton(queue.Name, (provider, _) =>
-        {
-            var options = new WorkWorkerOptions();
-            configure?.Invoke(options);
-
-            var handler = new ScopedWorkBatchHandler<THandler>(provider.GetRequiredService<IServiceScopeFactory>());
-            var worker = new WorkWorker(provider.GetRequiredService<WorkClient>(), queue, handler, options);
-
-            return new WorkWorkerService(worker, provider.GetRequiredService<ILoggerFactory>());
-        });
-
-        services.AddSingleton<IHostedService>(provider => provider.GetRequiredKeyedService<WorkWorkerService>(queue.Name));
-
-        return services;
+        return AddWorker<THandler>(
+            services,
+            queue,
+            configure,
+            (client, scopes, options) => new WorkWorker(client, queue, new ScopedWorkBatchHandler<THandler>(scopes), options));
     }
 
-    // The service of each worker, of either kind, is registered under the name of its queue, by which a second worker
-    // is found.
-    private static void CheckNoWorker(IServiceCollection services, WorkQueue queue)
+    // Registers a worker of either kind, which createWorker makes over the container's client, the scopes of its
+    // handler and the options that configure fills. The service of each worker is registered under the name of its
+    // queue, by which a second worker is found and refused before anything is registered.
+    private static IServiceCollection AddWorker<THandler>(
+        IServiceCollection services,
+        WorkQueue queue,
+        Action<WorkWorkerOptions>? configure,
+        Func<WorkClient, IServiceScopeFactory, WorkWorkerOptions, WorkWorker> createWorker)
+        where THandler : class
     {
         bool registered = services.Any(
             descriptor => descriptor.ServiceType == typeof(WorkWorkerService) && Equals(descriptor.ServiceKey, queue.Name));
@@ -274,5 +254,22 @@ public static class WorkServiceCollectionExtensions
         {
             throw new ArgumentException($"The container already has a worker of the queue {queue.Name}.", nameof(queue));
         }
+
+        services.TryAddScoped<THandler>();
+
+        services.AddKeyedSingleton(queue.Name, (provider, _) =>
+        {
+            var options = new WorkWorkerOptions();
+            configure?.Invoke(options);
+
+            var scopes = provider.GetRequiredService<IServiceScopeFactory>();
+            var worker = createWorker(provider.GetRequiredService<WorkClient>(), scopes, options);
+
+            return new WorkWorkerService(worker, provider.GetRequiredService<ILoggerFactory>());
+        });
+
+        services.AddSingleton<IHostedService>(provider => provider.GetRequiredKeyedService<WorkWorkerService>(queue.Name));
+
+        return services;
     }
 }
