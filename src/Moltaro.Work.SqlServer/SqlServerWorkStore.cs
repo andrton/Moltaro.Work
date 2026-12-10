@@ -1758,20 +1758,7 @@ public sealed class SqlServerWorkStore : IWorkStore
             await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
 
             long id = reader.GetInt64(0);
-            WorkEnqueueStatusEnum status;
-
-            if (reader.GetBoolean(1))
-            {
-                status = WorkEnqueueStatusEnum.Added;
-            }
-            else if (queue.Shape == WorkShapeEnum.Coalescing)
-            {
-                status = WorkEnqueueStatusEnum.Coalesced;
-            }
-            else
-            {
-                status = WorkEnqueueStatusEnum.KeyActive;
-            }
+            WorkEnqueueStatusEnum status = EnqueueStatus(queue.Shape, reader.GetBoolean(1));
 
             return new WorkEnqueueResult(status, id);
         }
@@ -1802,20 +1789,7 @@ public sealed class SqlServerWorkStore : IWorkStore
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
                 int position = reader.GetInt32(0);
-                WorkEnqueueStatusEnum status;
-
-                if (reader.GetBoolean(2))
-                {
-                    status = WorkEnqueueStatusEnum.Added;
-                }
-                else if (requests[position].Queue.Shape == WorkShapeEnum.Coalescing)
-                {
-                    status = WorkEnqueueStatusEnum.Coalesced;
-                }
-                else
-                {
-                    status = WorkEnqueueStatusEnum.KeyActive;
-                }
+                WorkEnqueueStatusEnum status = EnqueueStatus(requests[position].Queue.Shape, reader.GetBoolean(2));
 
                 results[position] = new WorkEnqueueResult(status, reader.GetInt64(1));
             }
@@ -1826,6 +1800,18 @@ public sealed class SqlServerWorkStore : IWorkStore
         {
             throw Cancelled(exception, cancellationToken);
         }
+    }
+
+    // The status of an enqueue, single or a request of a batch: added where it added or revived the item, and otherwise
+    // coalesced or dropped beside the active item of its key, by the shape of its queue.
+    private static WorkEnqueueStatusEnum EnqueueStatus(WorkShapeEnum shape, bool added)
+    {
+        if (added)
+        {
+            return WorkEnqueueStatusEnum.Added;
+        }
+
+        return shape == WorkShapeEnum.Coalescing ? WorkEnqueueStatusEnum.Coalesced : WorkEnqueueStatusEnum.KeyActive;
     }
 
     // Whether exception is the driver's report of the caller's cancellation: once the token is cancelled,

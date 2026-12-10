@@ -181,10 +181,10 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         // scoped queue.
         if (queue.Shape == WorkShapeEnum.Coalescing)
         {
-            return EnqueueCoalescingAsync(connection, npgsqlTransaction, queue.Name, key!, scope, due, cancellationToken);
+            return EnqueueCoalescingAsync(connection, npgsqlTransaction, queue, key!, scope, due, cancellationToken);
         }
 
-        return EnqueueWithPayloadAsync(connection, npgsqlTransaction, queue.Name, key, scope, payload!, due, cancellationToken);
+        return EnqueueWithPayloadAsync(connection, npgsqlTransaction, queue, key, scope, payload!, due, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -605,7 +605,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     private static async Task<WorkEnqueueResult> EnqueueCoalescingAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
-        string queue,
+        WorkQueue queue,
         string key,
         string? scope,
         TimeSpan delay,
@@ -615,7 +615,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
 
         await using (var upsert = new NpgsqlCommand(UpsertCoalescingSql, connection, transaction))
         {
-            upsert.Parameters.Add(new NpgsqlParameter<string>("queue", queue));
+            upsert.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
             upsert.Parameters.Add(new NpgsqlParameter<string>("key", key));
             upsert.Parameters.Add(new NpgsqlParameter<string?>("scope", scope));
             upsert.Parameters.Add(new NpgsqlParameter<long>("delay", delayMicroseconds));
@@ -625,14 +625,14 @@ public sealed class PostgreSqlWorkStore : IWorkStore
             if (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
                 long id = reader.GetInt64(0);
-                WorkEnqueueStatusEnum status = reader.GetBoolean(1) ? WorkEnqueueStatusEnum.Added : WorkEnqueueStatusEnum.Coalesced;
+                WorkEnqueueStatusEnum status = EnqueueStatus(queue.Shape, reader.GetBoolean(1));
 
                 return new WorkEnqueueResult(status, id);
             }
         }
 
         await using var revive = new NpgsqlCommand(ReviveCoalescingSql, connection, transaction);
-        revive.Parameters.Add(new NpgsqlParameter<string>("queue", queue));
+        revive.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
         revive.Parameters.Add(new NpgsqlParameter<string>("key", key));
         revive.Parameters.Add(new NpgsqlParameter<long>("delay", delayMicroseconds));
 
@@ -676,7 +676,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     private static async Task<WorkEnqueueResult> EnqueueWithPayloadAsync(
         NpgsqlConnection connection,
         NpgsqlTransaction transaction,
-        string queue,
+        WorkQueue queue,
         string? key,
         string? scope,
         string payload,
@@ -684,7 +684,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         CancellationToken cancellationToken)
     {
         await using var upsert = new NpgsqlCommand(UpsertWithPayloadSql, connection, transaction);
-        upsert.Parameters.Add(new NpgsqlParameter<string>("queue", queue));
+        upsert.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
         upsert.Parameters.Add(new NpgsqlParameter<string?>("key", key));
         upsert.Parameters.Add(new NpgsqlParameter<string?>("scope", scope));
         upsert.Parameters.Add(new NpgsqlParameter<string>("payload", payload));
@@ -694,7 +694,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
 
         long id = reader.GetInt64(0);
-        WorkEnqueueStatusEnum status = reader.GetBoolean(1) ? WorkEnqueueStatusEnum.Added : WorkEnqueueStatusEnum.KeyActive;
+        WorkEnqueueStatusEnum status = EnqueueStatus(queue.Shape, reader.GetBoolean(1));
 
         return new WorkEnqueueResult(status, id);
     }
@@ -837,7 +837,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 // WITH ORDINALITY counts from 1.
                 int position = (int)reader.GetInt64(0) - 1;
                 results[position] = new WorkEnqueueResult(
-                    BatchStatus(requests[position].Queue.Shape, reader.GetBoolean(2)),
+                    EnqueueStatus(requests[position].Queue.Shape, reader.GetBoolean(2)),
                     reader.GetInt64(1));
             }
         }
@@ -846,9 +846,9 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         return results;
     }
 
-    // The status of a request of a batch enqueue: added where it added or revived the item, and otherwise coalesced or
-    // dropped beside the active item of its key, by the shape of its queue.
-    private static WorkEnqueueStatusEnum BatchStatus(WorkShapeEnum shape, bool added)
+    // The status of an enqueue, single or a request of a batch: added where it added or revived the item, and otherwise
+    // coalesced or dropped beside the active item of its key, by the shape of its queue.
+    private static WorkEnqueueStatusEnum EnqueueStatus(WorkShapeEnum shape, bool added)
     {
         if (added)
         {
