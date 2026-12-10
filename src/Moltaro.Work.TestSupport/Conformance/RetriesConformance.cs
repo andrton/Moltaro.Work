@@ -297,15 +297,18 @@ public abstract class RetriesConformance
 
             return Task.FromResult(WorkHandlerResult.Completed);
         });
+        DateTime beforeRetry = await _database.ReadNowAsync(cancellationToken);
 
         await using var worker = ConformanceWorker.Start(client, queue, handler);
         Assert.Equal(WorkAttemptOutcomeEnum.Retried, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
 
-        // The deadline is the queue's first retry delay that the database counted, less the moments since, rounded up
-        // to a millisecond: it lies within the last second before the delay, and no timer is armed earlier.
+        // The deadline is the queue's first retry delay that the database counted, less the moments between the retry and
+        // the look, rounded up to a millisecond. Both fall between the database's two times read around them, so no timer
+        // is armed before the delay less that span.
         DateTimeOffset dueAt = start + queue.RetryDelay;
         await clock.WaitForTimerAsync(dueAt, cancellationToken);
-        Assert.False(clock.IsTimerDueBy(dueAt - TimeSpan.FromSeconds(1)));
+        TimeSpan elapsed = await _database.ReadNowAsync(cancellationToken) - beforeRetry;
+        Assert.False(clock.IsTimerDueBy(dueAt - elapsed - TimeSpan.FromMilliseconds(1)));
 
         await _database.MoveClockAsync(queue, queue.RetryDelay, cancellationToken);
         clock.Advance(queue.RetryDelay);
@@ -556,8 +559,9 @@ public abstract class RetriesConformance
     }
 
     // Rule 7: the backoff doubles after each failed attempt, by the database's clock, and the last attempt gives up. The
-    // database's clock runs on while the case's clock stands, so each deadline is checked to lie within the last 5
-    // seconds of its backoff: a delay that did not double fails, and AttemptPolicyTests holds the exact doubling.
+    // database's clock runs on while the case's clock stands, so each deadline is checked to lie no earlier than its
+    // backoff less the span between two readings of the database's clock, one before the retry and one after the look
+    // that armed the deadline: a delay that did not double fails, and AttemptPolicyTests holds the exact doubling.
     [Fact]
     public async Task An_item_that_keeps_failing_is_retried_after_a_doubling_backoff_and_is_dead_after_its_attempt_limit_with_its_text()
     {
@@ -578,6 +582,7 @@ public abstract class RetriesConformance
         var client = new WorkClient(store, signals, clock);
         var failure = new InvalidOperationException("The invoice is locked.");
         var handler = new DelegateHandler((_, _) => throw failure);
+        DateTime beforeFirstRetry = await _database.ReadNowAsync(cancellationToken);
 
         await using var worker = ConformanceWorker.Start(client, queue, handler);
         WorkAttemptEndedEventArgs first = await worker.NextAttemptEndedAsync(cancellationToken);
@@ -586,7 +591,9 @@ public abstract class RetriesConformance
 
         // 10 seconds after the first attempt.
         await clock.WaitForTimerAsync(start + TimeSpan.FromSeconds(10), cancellationToken);
-        Assert.False(clock.IsTimerDueBy(start + TimeSpan.FromSeconds(5)));
+        DateTime afterFirstLook = await _database.ReadNowAsync(cancellationToken);
+        TimeSpan firstSpan = afterFirstLook - beforeFirstRetry;
+        Assert.False(clock.IsTimerDueBy(start + TimeSpan.FromSeconds(10) - firstSpan - TimeSpan.FromMilliseconds(1)));
         await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(10), cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(10));
 
@@ -596,7 +603,8 @@ public abstract class RetriesConformance
 
         // 20 seconds after the second attempt, which ran at 10.
         await clock.WaitForTimerAsync(start + TimeSpan.FromSeconds(30), cancellationToken);
-        Assert.False(clock.IsTimerDueBy(start + TimeSpan.FromSeconds(25)));
+        TimeSpan secondSpan = await _database.ReadNowAsync(cancellationToken) - afterFirstLook;
+        Assert.False(clock.IsTimerDueBy(start + TimeSpan.FromSeconds(30) - secondSpan - TimeSpan.FromMilliseconds(1)));
         await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(20), cancellationToken);
         clock.Advance(TimeSpan.FromSeconds(20));
 

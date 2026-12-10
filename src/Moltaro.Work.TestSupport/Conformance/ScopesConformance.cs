@@ -627,6 +627,7 @@ public abstract class ScopesConformance
         IWorkStore store = _database.CreateStore();
         await HoldScopeAsync(store, queue, "customer-7", cancellationToken);
         await _database.EnqueueCommittedAsync(store, queue, "invoice-behind", "customer-7", cancellationToken);
+        DateTime beforeEnqueue = await _database.ReadNowAsync(cancellationToken);
         await _database.EnqueueCommittedAsync(store, queue, "invoice-other", "customer-8", TimeSpan.FromSeconds(30), cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
@@ -642,10 +643,12 @@ public abstract class ScopesConformance
 
         await using var worker = ConformanceWorker.Start(client, queue, handler);
         await clock.WaitForTimerAsync(start + TimeSpan.FromSeconds(30), cancellationToken);
+        TimeSpan elapsed = await _database.ReadNowAsync(cancellationToken) - beforeEnqueue;
 
-        // The deadline is the 30 seconds that the database counted, less the moments since the enqueue: it lies within
-        // the last second before them, and no timer is armed earlier.
-        Assert.False(clock.IsTimerDueBy(start + TimeSpan.FromSeconds(29)));
+        // The deadline is the 30 seconds that the database counted, less the moments between the enqueue and the look.
+        // Both fall between the database's two times read around them, so no timer is armed before the 30 seconds less
+        // that span.
+        Assert.False(clock.IsTimerDueBy(start + TimeSpan.FromSeconds(30) - elapsed - TimeSpan.FromMilliseconds(1)));
         Assert.False(started.Task.IsCompleted);
 
         await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(30), cancellationToken);

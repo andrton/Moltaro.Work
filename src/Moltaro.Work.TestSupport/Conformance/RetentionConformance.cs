@@ -904,16 +904,19 @@ public abstract class RetentionConformance
     // the two later ones at their own expiries; the item that falls due between those expiries starts at its due time,
     // on the worker's free lane, and the heartbeats of the long attempt on its other lane go on throughout: its lease
     // still holds at the end, when it would have ended had they stopped once the deletes began. Both clocks move to each
-    // deadline in turn: the heartbeats every 10 seconds, the expiries at 40, 50 and 60, the due time at 45. Both handlers
-    // keep their lanes until the end, so that no attempt's end brings a look while the case moves the clocks: a look
-    // whose statement ran before a move of the database's clock and that read the worker's clock after it would wait for
-    // the next expiry a move too long.
+    // deadline in turn: the heartbeats every 10 minutes, the expiries at 40, 50 and 60 minutes, the due time at 45. Every
+    // gap is longer than ConformanceDatabase.BeforeTheEnd, so that the database's clock, which runs on in real time
+    // beneath the moves, reaches no deadline before the case moves it there; the attempt's timeout and the idle bound
+    // lie beyond the end. Both handlers keep their lanes until the end, so that no attempt's end brings a look while the
+    // case moves the clocks: a look whose statement ran before a move of the database's clock and that read the worker's
+    // clock after it would wait for the next expiry a move too long.
     [Fact]
     public async Task An_item_that_falls_due_during_a_delete_of_many_batches_starts_at_its_due_time_and_the_heartbeats_go_on()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
-        TimeSpan retention = TimeSpan.FromMinutes(1);
+        TimeSpan retention = TimeSpan.FromHours(1);
+        TimeSpan lease = TimeSpan.FromMinutes(30);
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing, new WorkQueueOptions { DeadRetention = retention });
         IWorkStore store = _database.CreateStore();
         string[] deadKeys = ["invoice-dead-1", "invoice-dead-2", "invoice-dead-3", "invoice-dead-4"];
@@ -923,20 +926,20 @@ public abstract class RetentionConformance
             await _database.EnqueueCommittedAsync(store, queue, key, null, cancellationToken);
         }
 
-        // Two die first, then one ten seconds later and the last ten seconds after that, so that they expire 40, 40, 50
-        // and 60 seconds from now.
-        IReadOnlyList<WorkClaim> claims = (await store.ClaimAsync(queue, deadKeys.Length, ConformanceDatabase.Lease, cancellationToken)).Claims;
+        // Two die first, then one ten minutes later and the last ten minutes after that, so that they expire 40, 40, 50
+        // and 60 minutes from now; the lease of their claim outlasts the moves.
+        IReadOnlyList<WorkClaim> claims = (await store.ClaimAsync(queue, deadKeys.Length, lease, cancellationToken)).Claims;
         Assert.Equal(deadKeys.Length, claims.Count);
         long[] deadIds = [.. deadKeys.Select(key => claims.Single(claim => claim.Item.Key == key).Item.Id)];
         Assert.True(await store.GiveUpAsync(null, claims.Single(claim => claim.Item.Key == "invoice-dead-1"), "Gone.", cancellationToken));
         Assert.True(await store.GiveUpAsync(null, claims.Single(claim => claim.Item.Key == "invoice-dead-2"), "Gone.", cancellationToken));
-        await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(10), cancellationToken);
+        await _database.MoveClockAsync(queue, TimeSpan.FromMinutes(10), cancellationToken);
         Assert.True(await store.GiveUpAsync(null, claims.Single(claim => claim.Item.Key == "invoice-dead-3"), "Gone.", cancellationToken));
-        await _database.MoveClockAsync(queue, TimeSpan.FromSeconds(10), cancellationToken);
+        await _database.MoveClockAsync(queue, TimeSpan.FromMinutes(10), cancellationToken);
         Assert.True(await store.GiveUpAsync(null, claims.Single(claim => claim.Item.Key == "invoice-dead-4"), "Gone.", cancellationToken));
 
         await _database.EnqueueCommittedAsync(store, queue, "invoice-long", null, cancellationToken);
-        await _database.EnqueueCommittedAsync(store, queue, "invoice-due", null, TimeSpan.FromSeconds(45), cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, "invoice-due", null, TimeSpan.FromMinutes(45), cancellationToken);
         await _database.CompleteReportsAsync(queue, cancellationToken);
         var clock = new FakeClock();
         DateTimeOffset start = clock.GetUtcNow();
@@ -958,7 +961,15 @@ public abstract class RetentionConformance
 
             return release.Task;
         });
-        var options = new WorkWorkerOptions { Lanes = 2, RetentionBatchSize = 1 };
+        var options = new WorkWorkerOptions
+        {
+            Lanes = 2,
+            RetentionBatchSize = 1,
+            LeaseDuration = lease,
+            HeartbeatInterval = TimeSpan.FromMinutes(10),
+            AttemptTimeout = TimeSpan.FromHours(2),
+            IdleBound = TimeSpan.FromHours(2),
+        };
 
         await using var worker = ConformanceWorker.Start(client, queue, handler, options);
 
@@ -967,25 +978,25 @@ public abstract class RetentionConformance
             CancellationToken longToken = await longStarted.Task.WaitAsync(cancellationToken);
 
             // The heartbeats at 10, 20 and 30, and at 40 with the first two batches.
-            for (int seconds = 10; seconds <= 40; seconds += 10)
+            for (int minutes = 10; minutes <= 40; minutes += 10)
             {
-                await MoveBothClocksToAsync(clock, start + TimeSpan.FromSeconds(seconds), heartbeat: true, queue, cancellationToken);
+                await MoveBothClocksToAsync(clock, start + TimeSpan.FromMinutes(minutes), heartbeat: true, queue, cancellationToken);
             }
 
             // The worker waits for the due time at 45: both items that expired at 40 are gone, the later two are not.
-            await clock.WaitForTimerAsync(start + TimeSpan.FromSeconds(45), cancellationToken);
+            await clock.WaitForTimerAsync(start + TimeSpan.FromMinutes(45), cancellationToken);
             Assert.Null(await ReadStateAsync(deadIds[0], cancellationToken));
             Assert.Null(await ReadStateAsync(deadIds[1], cancellationToken));
             Assert.Equal(4, await ReadStateAsync(deadIds[2], cancellationToken));
             Assert.Equal(4, await ReadStateAsync(deadIds[3], cancellationToken));
 
-            await MoveBothClocksToAsync(clock, start + TimeSpan.FromSeconds(45), heartbeat: false, queue, cancellationToken);
-            Assert.Equal(start + TimeSpan.FromSeconds(45), await dueStartedAt.Task.WaitAsync(cancellationToken));
+            await MoveBothClocksToAsync(clock, start + TimeSpan.FromMinutes(45), heartbeat: false, queue, cancellationToken);
+            Assert.Equal(start + TimeSpan.FromMinutes(45), await dueStartedAt.Task.WaitAsync(cancellationToken));
 
             // The heartbeats and the expiries at 50 and 60; the heartbeat at 70 is armed once the batch at 60 was done.
-            await MoveBothClocksToAsync(clock, start + TimeSpan.FromSeconds(50), heartbeat: true, queue, cancellationToken);
-            await MoveBothClocksToAsync(clock, start + TimeSpan.FromSeconds(60), heartbeat: true, queue, cancellationToken);
-            await clock.WaitForTimersAsync(1, start + TimeSpan.FromSeconds(70), cancellationToken);
+            await MoveBothClocksToAsync(clock, start + TimeSpan.FromMinutes(50), heartbeat: true, queue, cancellationToken);
+            await MoveBothClocksToAsync(clock, start + TimeSpan.FromMinutes(60), heartbeat: true, queue, cancellationToken);
+            await clock.WaitForTimersAsync(1, start + TimeSpan.FromMinutes(70), cancellationToken);
 
             Assert.Null((await _database.CreateStore().GetNextDueAsync(queue, cancellationToken)).UntilExpired);
             Assert.False(longToken.IsCancellationRequested);
