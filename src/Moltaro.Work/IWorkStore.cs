@@ -579,8 +579,9 @@ public interface IWorkStore
         CancellationToken cancellationToken);
 
     /// <summary>
-    /// Completes a report after <see cref="IWorkHandler.HandleDeadAsync"/> succeeded: deletes the item's pending report
-    /// when it still has the report's fence.
+    /// Completes a report after <see cref="IWorkHandler.HandleDeadAsync"/>, or
+    /// <see cref="IWorkBatchHandler.HandleDeadAsync"/>, succeeded: deletes the item's pending report when it still has
+    /// the report's fence.
     /// </summary>
     /// <param name="report">The report, as <see cref="TakeReportsAsync"/> took it.</param>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
