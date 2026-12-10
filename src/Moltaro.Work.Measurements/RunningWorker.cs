@@ -80,6 +80,12 @@ internal sealed class RunningWorker : IAsyncDisposable
         return new RunningWorker(new WorkWorker(client, queue, handler, options));
     }
 
+    // A worker of a batch handler, whose AttemptEnded is raised once per item, so Completed counts items as above.
+    public static RunningWorker Start(WorkClient client, WorkQueue queue, IWorkBatchHandler handler, WorkWorkerOptions options)
+    {
+        return new RunningWorker(new WorkWorker(client, queue, handler, options));
+    }
+
     // Completes once the worker has completed count attempts; at once if it already has.
     public Task WaitForCompletedAsync(int count, CancellationToken cancellationToken)
     {
