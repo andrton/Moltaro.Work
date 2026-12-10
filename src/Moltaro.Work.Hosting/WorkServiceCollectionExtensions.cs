@@ -65,8 +65,8 @@ namespace Moltaro.Work.Hosting;
 /// <term><c>Moltaro.Work.WorkWorker</c>, Warning</term>
 /// <description>
 /// The report of a dead item failed: the worker raised <see cref="WorkWorker.Failed"/> with the item, because
-/// <see cref="IWorkHandler.HandleDeadAsync"/> threw or returned no task, and the report is taken again after its lease;
-/// <c>Queue</c>, <c>ItemId</c>, and the exception.
+/// <see cref="IWorkHandler.HandleDeadAsync"/>, or <see cref="IWorkBatchHandler.HandleDeadAsync"/>, threw or returned no
+/// task, and the report is taken again after its lease; <c>Queue</c>, <c>ItemId</c>, and the exception.
 /// </description>
 /// </item>
 /// </list>
