@@ -161,13 +161,13 @@ public abstract class BatchEnqueueConformance
             prepare: null,
             [
                 new TwinRequest(0, Key: "line-2", Scope: "order-1", Payload: Payload("first"), Delay: ThreeHours),
-                new TwinRequest(0, Key: "é", Payload: Payload("composed"), Delay: TwoHours),
+                new TwinRequest(0, Key: "\u00E9", Payload: Payload("composed"), Delay: TwoHours),
                 new TwinRequest(0, Key: "Line-2", Scope: "order-2", Payload: Payload("second"), Delay: OneHour),
-                new TwinRequest(0, Key: "é", Scope: "order-3", Payload: Payload("decomposed"), Delay: ThreeHours),
+                new TwinRequest(0, Key: "e\u0301", Scope: "order-3", Payload: Payload("decomposed"), Delay: ThreeHours),
                 new TwinRequest(0, Key: "line-2", Payload: Payload("third"), Delay: TwoHours),
-                new TwinRequest(0, Key: "é", Payload: Payload("decomposed again"), Delay: OneHour),
+                new TwinRequest(0, Key: "e\u0301", Payload: Payload("decomposed again"), Delay: OneHour),
                 new TwinRequest(0, Key: "Line-2", Scope: "order-1", Payload: Payload("fourth")),
-                new TwinRequest(0, Key: "é", Scope: "order-2", Payload: Payload("composed again")),
+                new TwinRequest(0, Key: "\u00E9", Scope: "order-2", Payload: Payload("composed again")),
             ],
             cancellationToken);
     }
@@ -405,9 +405,57 @@ public abstract class BatchEnqueueConformance
     [Fact]
     public async Task A_batch_enqueue_and_a_batch_outcome_over_keys_whose_code_point_and_UTF16_orders_differ_both_commit()
     {
-        const string key1 = "";
+        const string key1 = "\uE000";
         const string key2 = "\U00010000";
         const string key3 = "\U00010001";
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, key1, null, cancellationToken);
+        await _database.EnqueueCommittedAsync(store, queue, key2, null, cancellationToken);
+        IReadOnlyList<WorkClaim> claims = await ConformanceDatabase.ClaimBatchAsync(store, queue, 2, cancellationToken);
+        Task<IReadOnlyList<bool>> outcome;
+
+        await using DbConnection gateConnection = await _database.OpenConnectionAsync(cancellationToken);
+        await using DbConnection callerConnection = await _database.OpenConnectionAsync(cancellationToken);
+        await using DbTransaction gate = await gateConnection.BeginTransactionAsync(cancellationToken);
+        await using DbTransaction caller = await callerConnection.BeginTransactionAsync(cancellationToken);
+        await store.EnqueueAsync(gate, queue, key3, null, null, null, cancellationToken);
+
+        Task<IReadOnlyList<WorkEnqueueResult>> batch = store.EnqueueManyAsync(
+            caller,
+            [new WorkEnqueueRequest(queue, Key: key2), new WorkEnqueueRequest(queue, Key: key3), new WorkEnqueueRequest(queue, Key: key1)],
+            cancellationToken);
+        await _database.WaitUntilBlockedAsync(gateConnection, cancellationToken);
+
+        outcome = store.WriteOutcomesAsync([.. claims.Select(claim => new WorkOutcome(claim, WorkOutcomeKindEnum.Complete))], cancellationToken);
+        await _database.WaitUntilBlockedAsync(callerConnection, cancellationToken);
+
+        await gate.CommitAsync(cancellationToken);
+        IReadOnlyList<WorkEnqueueResult> enqueued = await batch;
+        await caller.CommitAsync(cancellationToken);
+
+        Assert.Equal([true, true], await outcome);
+        Assert.All(enqueued, result => Assert.Equal(WorkEnqueueStatusEnum.Coalesced, result.Status));
+
+        // Each completion applied its mark: the items of key-1 and key-2 are waiting again, beside key-3's.
+        IReadOnlyList<WorkClaim> again = await ConformanceDatabase.ClaimBatchAsync(store, queue, 3, cancellationToken);
+        Assert.Equal(
+            new[] { key1, key2, key3 }.Order(StringComparer.Ordinal),
+            again.Select(claim => claim.Item.Key).Order(StringComparer.Ordinal));
+    }
+
+    // As above, with key-1 B, key-2 a and the gate's key-3 b, whose binary order, B a b, differs from their order under
+    // a linguistic collation, a b B, such as en_US.utf8, which a PostgreSQL database may have as its default. In the
+    // binary order of the index of the active keys, the caller's batch holds B and a while it waits at the gate, and the
+    // outcome, which locks B first, waits for it holding nothing. A store that sorted the keys under a linguistic
+    // collation would hold a only, while the outcome held B: a deadlock once the gate opens. Both commit.
+    [Fact]
+    public async Task A_batch_enqueue_and_a_batch_outcome_over_keys_whose_binary_and_linguistic_orders_differ_both_commit()
+    {
+        const string key1 = "B";
+        const string key2 = "a";
+        const string key3 = "b";
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();

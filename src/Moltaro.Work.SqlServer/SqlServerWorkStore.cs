@@ -603,42 +603,42 @@ public sealed class SqlServerWorkStore : IWorkStore
     }
 
     // The loop of an upsert, as Upsert says, on @queue, @key, @scope, @payload and @due, which records the item's id and
-    // whether the enqueue added it in @written, which is empty before. @id is cleared at the start of each pass: a read
-    // that fails, such as a wait beyond the session's LOCK_TIMEOUT (1222), ends that statement alone under XACT_ABORT
-    // OFF and assigns nothing, so the pass goes on to the insert, whose own error is thrown again, instead of updating
-    // through the id of an earlier pass or of an earlier lead of a batch, which would find no row and go round again.
+    // whether the enqueue added it in @written, which is empty before. Each pass is one TRY, and its CATCH lets only the
+    // insert's duplicate key go round again. Any other error of the pass is thrown again and ends the batch: under
+    // XACT_ABORT OFF an error such as a wait beyond the session's LOCK_TIMEOUT (1222), of the read or of an update, would
+    // end its statement alone and send the loop round again for as long as the other transaction held the lock. No
+    // update of a pass raises a duplicate key, because none changes the queue or the active key, the columns of the one
+    // unique index that the insert can violate.
     private static string UpsertLoop(string update, string insert)
     {
         return $"""
             WHILE NOT EXISTS (SELECT 1 FROM @written)
             BEGIN
-                SET @id = NULL;
+                BEGIN TRY
+                    SET @id = (
+                        SELECT id
+                        FROM moltaro_work_item WITH (READCOMMITTEDLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
+                        WHERE queue = @queue AND active_key = @key AND active_key IS NOT NULL);
 
-                SET @id = (
-                    SELECT id
-                    FROM moltaro_work_item WITH (READCOMMITTEDLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
-                    WHERE queue = @queue AND active_key = @key AND active_key IS NOT NULL);
-
-                IF @id IS NULL
-                BEGIN
-                    BEGIN TRY
+                    IF @id IS NULL
+                    BEGIN
                         {insert}
-                    END TRY
-                    BEGIN CATCH
-                        IF ERROR_NUMBER() <> {DuplicateKey} THROW;
-                    END CATCH;
-                END
-                ELSE
-                BEGIN
-                    UPDATE moltaro_work_item
-                    {update}
-                    WHERE id = @id AND queue = @queue AND active_key = @key;
-
-                    IF @@ROWCOUNT = 0
-                        UPDATE moltaro_work_item WITH (READCOMMITTEDLOCK)
+                    END
+                    ELSE
+                    BEGIN
+                        UPDATE moltaro_work_item
                         {update}
                         WHERE id = @id AND queue = @queue AND active_key = @key;
-                END;
+
+                        IF @@ROWCOUNT = 0
+                            UPDATE moltaro_work_item WITH (READCOMMITTEDLOCK)
+                            {update}
+                            WHERE id = @id AND queue = @queue AND active_key = @key;
+                    END;
+                END TRY
+                BEGIN CATCH
+                    IF ERROR_NUMBER() <> {DuplicateKey} THROW;
+                END CATCH;
             END;
             """;
     }
