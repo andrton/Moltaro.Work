@@ -49,7 +49,7 @@ internal static class ApplicationTables
             await totals.ExecuteNonQueryAsync(cancellationToken);
         }
 
-        // The quantity of each line of an order and the total quantity of each order, which 16 writes.
+        // The quantity of each line of an order and the total quantity of each order, which 16 writes; 17 changes a line.
         await using NpgsqlCommand orderLines = dataSource.CreateCommand(
             "CREATE TABLE IF NOT EXISTS sample_order_line (order_id bigint NOT NULL, line integer NOT NULL, "
             + "quantity integer NOT NULL, PRIMARY KEY (order_id, line)); "

@@ -150,6 +150,11 @@ Exactly-once execution, ordering across scopes and priorities are not provided.
 
 A provider implements the store operations of the core for one database:
 - enqueue, including the coalescing upsert;
+- enqueue a batch of requests of any queues and shapes in one command, `EnqueueManyAsync`, with
+  the effects of their single enqueues in request order, and lock its keys in key order, so that
+  two such commands, or one and a write of the outcomes of a batch, never wait for each other in
+  a cycle, though on MySQL at REPEATABLE READ or SERIALIZABLE the gap locks of its enqueues can
+  still end one of them as a deadlock victim, which the caller retries;
 - claim many items in one claim, and say in the same round trip, from the claim's now, when the
   queue's next waiting item falls due and whether a report is due;
 - heartbeat;
@@ -219,7 +224,7 @@ the host stops.
 | D15 | Packages on nuget.org, published by GitHub Actions from a version tag through Trusted Publishing; releases are regular versions | Free, no token to restore, no stored secret |
 | D16 | KISS: the scope is durable background work; requests outside it are declined or noted as planned | The value is a small library a team can read and trust |
 | D17 | Every dead item is reported to its queue's handler, at least once, from a pending report that the give-up writes in the database; a worker takes due reports as it claims items, without a backoff, a limit or a read API of its own | An application learns of every dead item, also one given up without running its handler or while no worker ran, and keeps its own records of failed work without reading the library's tables |
-| D18 | A worker may hand up to `BatchSize` claimed items, a batch, to one call of a batch handler; it never waits to fill a batch, and never runs one under `HandleInTransaction`. Each item keeps its own lease, fence and result, and the outcomes of a batch are written in one command, each fenced on its own. A throw, or a result list that does not fit the items, fails every item of the batch, each with the backoff of its attempt: items that fail together share a backoff where their attempts match and may die together, as they may when their worker dies, so a handler isolates a bad item by returning a result for each | One claim share, one call and one outcome command per item cost more than the work of many small items. The library cannot tell which item a throw belongs to, so it fails them all, and the attempt limit ends a batch that keeps failing |
+| D18 | A worker may hand up to `BatchSize` claimed items, a batch, to one call of a batch handler; it never waits to fill a batch, and never runs one under `HandleInTransaction`. Each item keeps its own lease, fence and result, and the outcomes of a batch are written in one command, each fenced on its own. A throw, or a result list that does not fit the items, fails every item of the batch, each with the backoff of its attempt: items that fail together share a backoff where their attempts match and may die together, as they may when their worker dies, so a handler isolates a bad item by returning a result for each. A batch enqueue writes many requests, of any queues and shapes, in one command, with the effects of the single enqueues in request order, though not their ids or claim order | One claim share, one call and one outcome command per item cost more than the work of many small items. The library cannot tell which item a throw belongs to, so it fails them all, and the attempt limit ends a batch that keeps failing. Likewise, one command per enqueued item costs more than its write when one change of an application needs many items, such as one for each consumer of the change |
 
 ## 7. Non-goals and possible later work
 
@@ -267,8 +272,8 @@ which each provider's test project runs on its real database.
 
 | Rule | Held by |
 | --- | --- |
-| 1. Enqueue is transactional | Conformance, `EnqueueConformance`: after a rolled-back enqueue the same key is added again, after a committed one it coalesces; `ClaimsConformance`: a committed item is claimable |
-| 2. New work wakes a worker | Conformance, `WorkerConformance`: a commit and its wake start the handler without moving a clock, and an item whose wake reached nobody starts after another client's wake of its queue without an enqueue; `EnqueueConformance`: the wake signals each queue enqueued into once |
+| 1. Enqueue is transactional | Conformance, `EnqueueConformance`: after a rolled-back enqueue the same key is added again, after a committed one it coalesces; `BatchEnqueueConformance`: a batch in a rolled-back transaction leaves nothing, and a committed batch has the rows and the results of its single enqueues in request order; `ClaimsConformance`: a committed item is claimable |
+| 2. New work wakes a worker | Conformance, `WorkerConformance`: a commit and its wake start the handler without moving a clock, and an item whose wake reached nobody starts after another client's wake of its queue without an enqueue; `EnqueueConformance`: the wake signals each queue enqueued into once; `BatchEnqueueTests`: so does the wake after a batch enqueue |
 | 3. Waiting is bounded without polling | Policy, `WaitDeadlineTests` and `WaitStateTests`: the wait is the shorter of the next due time and the idle bound; conformance, `WorkerConformance`: no statement while idle, none for a locked due item, two workers share a burst, and a due time that a claim which fills the lanes leaves is handed on at that time once, also by a worker that a hand-on woke and by one that stops; `RetriesConformance` and `DeferConformance`: so is a retry's or a defer's due time after an item that fills the lane; `ClaimsConformance` and `ScopesConformance`: a claim says the next due time |
 | 4. A claim is exclusive | Conformance, `ClaimsConformance`: many claimers at once never return one item twice |
 | 5. Every write of a holder is fenced | Conformance, `ClaimsConformance` and `RetriesConformance`: every write with a reclaimed fence is refused; `HandlerTransactionConformance`: so is every result written in the handler's transaction, also after the session left it; `BatchOutcomesConformance`: an outcome of a batch whose claim was reclaimed is refused and the others are written, each kind as its single write, and two outcome commands, or one and a caller's enqueue of its keys in key order, both commit |
@@ -289,6 +294,7 @@ measurement program, never by a gating test:
   provider (asserted);
 - a batch of up to 50 items costs one claim and one outcome command, and its leases one heartbeat
   per interval (asserted);
+- a batch enqueue of up to 1,000 requests costs one command (asserted);
 - an idle queue sends no statement between its due times (asserted).
 
 **Observability.** `System.Diagnostics.Metrics` per queue:

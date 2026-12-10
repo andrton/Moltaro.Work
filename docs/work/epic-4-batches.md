@@ -38,7 +38,7 @@ transaction.
 - a new metric (R7);
 - removing or changing the single-item API, and folding the single writes into the batch write;
 - a change of the schema, which stays at version 2, or of the database requirements: no new right, connection option,
-  compatibility level or server setting.
+  compatibility level or server setting, but the one right of decision 6 on MySQL.
 
 ## Decisions of the owner
 
@@ -64,6 +64,13 @@ transaction.
 3. **This plan and its contract are approved.**
 4. **Q13: (a).**
 5. **X6 is approved.**
+6. **MySQL's batch enqueue, decision 1d after S3's study: the temporary table on the caller's connection** (the study's
+   candidate A). MySQL's `EnqueueManyAsync` passes its requests through a temporary table on the caller's connection,
+   as the store's own `moltaro_work_step` passes ids, so that one command gives every request its exact result: the id,
+   `Added`, `Coalesced`, `KeyActive`, and `Added` for a revived dead coalescing item. A new item gets its id by a
+   statement of its own, followed by capturing `LAST_INSERT_ID()` into that table, so no consecutive allocation of ids
+   is assumed. So `CREATE TEMPORARY TABLES` becomes a requirement of the database user through which an application
+   enqueues a batch on MySQL; the store's own user already needs it.
 
 ## Requirements
 
@@ -78,7 +85,7 @@ transaction.
 | R7 | Each claim keeps its own lease, renewed by the existing heartbeat, which covers at most `Lanes × BatchSize` ≤ 1,000 claims. The call's token is cancelled at the earliest refused or ended lease of its claims, at the attempt timeout, which bounds the whole call, and at the stop. The worker is **releasing** at the stop, even after the timeout, and when the heartbeat refused a claim of the batch before the timeout; it then writes each claim as at a stop today (Q13): `Completed` completes, `Defer` defers, any other claim still held is released with its attempt given back, except, after a refusal, one whose own lease had ended. Otherwise, after an ended lease or the timeout, R5 applies, counted. This is today's rule for a single attempt; a batch adds only the release of a refused claim's batch-mates. An over-limit item is given up even while releasing, as a single worker gives it up at once. A killed worker leaves the batch to its leases, each attempt counted, and an old holder's write changes nothing. Dead reports stay one per lane; `AttemptEnded`, counters, gauges and log lines stay per item, and a failed outcome command raises `Failed` once; the stop hands the signal on once per batch it released | Must | Partly: the rules exist per item |
 | R8 | R1–R7 on PostgreSQL, SQL Server and MySQL, held by the conformance suite, with the commands counted: a batch enqueue of N requests is 1 command for N = 1, 10 and 1,000; a batch of N items costs 1 claim, 1 outcome and at most 1 heartbeat command per interval, for N = 1, 10 and 50 and any mix of results | Must | No |
 | R9 | `AddWorkBatchWorker<THandler>` registers a batch worker as a worker is registered, the handler resolved in a scope of its own per batch and per dead report | Must | No |
-| R10 | The single-item API and its behavior are unchanged, and no existing test changes an assertion. The two new members of `IWorkStore` are required, not default methods that loop the single writes and hide the counts: a breaking change for a third-party store only. The schema stays at version 2, a rollback to 0.4 needs nothing in the database, and no database requirement is new (decision 1d) | Must | – |
+| R10 | The single-item API and its behavior are unchanged, and no existing test changes an assertion. The two new members of `IWorkStore` are required, not default methods that loop the single writes and hide the counts: a breaking change for a third-party store only. The schema stays at version 2, a rollback to 0.4 needs nothing in the database, and no database requirement is new (decision 1d) but one: on MySQL, the user through which an application enqueues a batch needs `CREATE TEMPORARY TABLES` (decision 6) | Must | – |
 | R11 | The measurement program reports commands per item and items per second at `BatchSize` 1, 10 and 50 per provider, and README shows them. Samples 16 and 17; the documentation of decision 2; `CHANGELOG.md` 0.5.0 with "Upgrading from 0.4"; 0.5.0 of every package on nuget.org | Release | No |
 
 ## Acceptance
@@ -297,7 +304,7 @@ PostgreSQL, then the other providers, then the batch enqueue.
 | --- | --- | --- | --- |
 | S1 | Batch handler on PostgreSQL | Full | Done: three review rounds, and the breaker's probes all passed. The contract states the lock order that holds: the scope rows and reports of the written items after every item, in an order no other statement inverts. Sample 16 gives up an item whose payload is not a line change instead of failing its batch |
 | S2 | Batch outcome on SQL Server and MySQL | Full | Done: three review rounds, and the breaker's probes all passed. A refusal without a lock, added for a test helper, hid the lock order of keyless items from the two-batch cases; it was removed, SQL Server's wait for blocked sessions follows a chain of waiters, and both two-batch cases now assert that the old holder's outcome waits. SQL Server's BIN2 orders keys by UTF-16 code units, PostgreSQL's and MySQL's collations by code point |
-| S3 | Batch enqueue | Full | Not started |
+| S3 | Batch enqueue | Full | Done: three review rounds. The collation twins now include keys whose binary and linguistic orders differ, which PostgreSQL's default collation needs. The breaker found SQL Server's enqueue loop going round past the caller's `LOCK_TIMEOUT`, a defect of the single enqueue since 0.2; each pass is now one TRY. On MySQL the batch enqueue works with `sql_safe_updates` on, and `NO_BACKSLASH_ESCAPES` is a stated requirement. The documents of the epic were rewritten for a reader at the owner's word |
 | S3R | The architect's list, if an entry is taken | Refactoring | – |
 | S4 | Measurement, documents and the release of 0.5.0 | Light | Waiting for stage 1 |
 
@@ -433,8 +440,10 @@ merged, and the study below.
     per request breaks `EnqueueKeyedSql`'s rule, and a final `SELECT` finds no item without a key; and whether a
     multi-row `INSERT … VALUES` gets consecutive ids under the default mode 2, as `INSERT … SELECT` does not.
 - **Contract.** The S3 parts above, which the three stores refuse with `NotSupportedException` in the contract commit.
-  That commit names MySQL's mechanism; if none fits, decision 1d applies. It also moves X6 below
-  to "In force" in `docs/work/exceptions.md`.
+  That commit names MySQL's mechanism: the temporary table on the caller's connection of decision 6, recorded in
+  `docs/storage.md`'s requirements and rights of MySQL and in the guide's MySQL checklist as a requirement that the
+  batch enqueue brings and the single enqueue does not. It also moves X6 below to "In force" in
+  `docs/work/exceptions.md`.
 - **X6, proposed for the owner's approval with this plan.** Rule: principle 10, a limit an application can observe is
   an option. Departure: `WorkTransaction.EnqueueAsync` refuses more than 1,000 requests, a constant that no column
   fixes. Why: one command's size, and the locks one statement takes in the caller's transaction, a bound the claim shares.

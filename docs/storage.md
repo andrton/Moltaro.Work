@@ -11,13 +11,13 @@ read them.
 `IWorkStore` is implemented once per database by a provider package. Every method may be called
 concurrently.
 
-- **Transactions.** An enqueue runs on the caller's connection, inside the caller's transaction, at
-  its isolation. `BeginTransactionAsync` opens a connection of the store's own and begins a
-  transaction on it at READ COMMITTED, for an attempt of a queue whose `HandleInTransaction` is
-  on, and hands both over: the worker commits the transaction or disposes it uncommitted, and then
-  disposes the connection. A completion, a retry, a give-up and a release run in the transaction
-  they are given, one that `BeginTransactionAsync` of the same store began, which they leave
-  uncommitted, or, given none, in a transaction of the store's own, as
+- **Transactions.** An enqueue, single or a batch, runs on the caller's connection, inside the
+  caller's transaction, at its isolation. `BeginTransactionAsync` opens a connection of the store's
+  own and begins a transaction on it at READ COMMITTED, for an attempt of a queue whose
+  `HandleInTransaction` is on, and hands both over: the worker commits the transaction or disposes
+  it uncommitted, and then disposes the connection. A completion, a retry, a give-up and a release
+  run in the transaction they are given, one that `BeginTransactionAsync` of the same store began,
+  which they leave uncommitted, or, given none, in a transaction of the store's own, as
   [a fenced write in a given transaction](#a-fenced-write-in-a-given-transaction) says. The
   outcomes of a batch, `WriteOutcomesAsync`, run in a transaction of the store's own, always.
   `ApplySchemaAsync` applies the schema as its provider states, in the section of its database
@@ -52,12 +52,18 @@ concurrently.
   `BeginTransactionAsync` sends nothing but the driver's begin. BEGIN and COMMIT count as none. So a
   worker sends the same statements on every database, and its statements per item compare; under
   `HandleInTransaction` an attempt's outcome costs one statement in the handler's transaction, and
-  the outcomes of a batch cost one command, whatever their number and kinds.
-- **Bounds.** A claim is asked for 1 to 1,000 items, the free lanes of a worker times its
-  `WorkWorkerOptions.BatchSize`; a take for 1 to 1,000 reports, one per free lane; a heartbeat gets
-  at most 1,000 claims, as many as a worker holds, `Lanes` × `BatchSize` at most, which its
-  options keep at 1,000; and a write of outcomes gets 1 to 1,000, the claims of one batch, all of
-  one queue, each named once. A provider may rely on it.
+  the outcomes of a batch cost one command, whatever their number and kinds. A batch enqueue sends
+  one command in the caller's transaction, whatever its number of requests.
+- **Bounds.** A provider may rely on these:
+  - a claim is asked for 1 to 1,000 items, the free lanes of a worker times its
+    `WorkWorkerOptions.BatchSize`;
+  - a take is asked for 1 to 1,000 reports, one per free lane;
+  - a heartbeat gets at most 1,000 claims, as many as a worker holds: `Lanes` × `BatchSize` at
+    most, which its options keep at 1,000;
+  - a write of outcomes gets 1 to 1,000, the claims of one batch, all of one queue, each named
+    once;
+  - a batch enqueue gets 1 to 1,000 requests, of any queues and shapes, a key perhaps more than
+    once.
 
 What each operation does to an item and to the report of a dead item, all times by the database's
 clock:
@@ -69,6 +75,7 @@ clock:
 | | Coalescing, held | `again_due_at` the earlier of `again_due_at` and now plus the enqueue's delay |
 | | Coalescing, dead | Waiting, `due_at` now plus the enqueue's delay, `attempts` 0, the reason kept |
 | | Log or run, active key | Nothing, and the payload is dropped; the active row stays locked until the caller's transaction ends; `KeyActive` |
+| Batch enqueue | Each request | As the single enqueues of the requests, one after another in request order; one result per request, in their order |
 | Claim | Waiting with `due_at` reached, or held with `lease_until` reached | Held; `fence` and `attempts` plus one; `lease_until` now plus the lease; `claimed_at` now; at most one item per scope, with its scope row |
 | Heartbeat | Held, with the claim's fence | `lease_until` now plus the lease |
 | Complete | Held, with the claim's fence | Coalescing: deleted, or waiting at `again_due_at` with `attempts` 0; log: deleted; run: finished |
@@ -150,34 +157,87 @@ report while it has the report's fence, and returns `false`, writing nothing, on
 completed it or a later death of the item replaced it.
 
 **The outcomes of a batch.** `WriteOutcomesAsync` writes the outcomes of the claims of one batch,
-any mix of kinds, in one command in a transaction of the store's own, and returns one flag per
-outcome, in their order: `true` for a write, `false` for a refusal. Each outcome is written as its
-single write is, and judged by the item as the latest commit left it: it waits for a transaction
-that locks the item, as the single writes do, keeps or applies the mark of an enqueue that
-committed, and is never refused with the current fence. A command that fails writes none of them,
-and the worker leaves every item of the batch to its lease.
+in any mix of kinds. It writes them in one command, in a transaction of the store's own. It returns
+one flag per outcome, in their order: `true` for a write, `false` for a refusal.
+
+Each outcome is written as its single write is, and judged by the item as the latest commit left
+it:
+- it waits for a transaction that locks the item, as the single writes do;
+- it keeps or applies the mark of an enqueue that committed;
+- it is never refused with the current fence.
+
+A command that fails writes none of them, and the worker leaves every item of the batch to its
+lease.
+
+**The batch enqueue.** `EnqueueManyAsync` writes up to 1,000 requests in one command, in the
+caller's transaction. Its effects are those of their single enqueues in request order, and it
+returns their results in that order.
+
+A provider folds the requests of one key into the write of the first, its lead. That leaves the
+item as the single enqueues would:
+- The lead decides whether an item is added, with its scope and its payload, or whether it revives
+  a dead coalescing item.
+- A later request enqueues into that item as a second single enqueue would. For a coalescing key
+  that brings only the earliest of the due times. For a log or run key it changes nothing and gets
+  `KeyActive`.
+
+So the lead writes the earliest due time of a coalescing key's requests, and no statement writes a
+row twice.
+
+Each result names its request by a position that the command returns, never by the order in which
+rows come back.
+
+A command that fails reaches the caller as a single enqueue's error does, and the caller rolls
+back. Where the database undid the failed statement alone, the command's other writes stand until
+then.
 
 **Lock order.** A give-up locks the item, then its report; a take locks reports and no item. So a
 give-up that replaces a stale report that a take has locked waits for that take, which reads the
 item as still held and deletes the report, and then adds the new one; a take skips a report that a
 give-up holds, and no two operations wait for each other in a cycle.
 
-A write of outcomes locks in an order that its SQL takes, never its input's: the items with a key in
-key order, the order of the provider's index of the active keys under its binary collation, then the
-items without a key in id order; after every item, the scope rows and the reports of the items it
-wrote, in an order that no other statement of the library inverts. Key order is code point order on
-PostgreSQL and MySQL, and on SQL Server UTF-16 code unit order, the order of
-`StringComparer.Ordinal`: the two differ only where U+E000–U+FFFF meet a character outside the Basic
-Multilingual Plane, which sorts after them on PostgreSQL and MySQL and before them on SQL Server.
-Each provider locks a key through the protocol by which its single writes lock it: PostgreSQL locks
-the item's row, SQL Server the key's entry in the unique index of the active keys and then the row,
-and MySQL the key's row in `moltaro_work_active_key`, the row of `moltaro_work_key_item` that names
-the item and then the item's row. So two writes of outcomes over shared items, and a write of
-outcomes and a caller's transaction that enqueues the batch's keys in key order, never wait for each
-other in a cycle; a single write locks one item, and a heartbeat, a claim and a delete of expired
-items skip a row that another transaction locks. A caller's transaction that enqueues several keys
-of a held batch out of key order can deadlock with the write of its outcomes; the database ends one
-of them, and an ended write of outcomes writes nothing.
+A write of outcomes locks in an order that its SQL takes, never its input's:
+1. the items with a key, in key order: the order of the provider's index of the active keys under
+   its binary collation;
+2. then the items without a key, in id order;
+3. after every item, the scope rows and the reports of the items it wrote, in an order that no
+   other statement of the library inverts.
+
+Key order is code point order on PostgreSQL and MySQL. On SQL Server it is UTF-16 code unit order,
+the order of `StringComparer.Ordinal`. The two differ only where U+E000–U+FFFF meet a character
+outside the Basic Multilingual Plane. Such a character sorts after them on PostgreSQL and MySQL,
+and before them on SQL Server.
+
+Each provider locks a key through the protocol by which its single writes lock it:
+- PostgreSQL locks the item's row.
+- SQL Server locks the key's entry in the unique index of the active keys, and then the row.
+- MySQL locks the key's row in `moltaro_work_active_key`, the row of `moltaro_work_key_item` that
+  names the item, and then the item's row.
+
+So two writes of outcomes over shared items never wait for each other in a cycle. Neither do a
+write of outcomes and a caller's transaction that enqueues the batch's keys in key order. A single
+write locks one item, and a heartbeat, a claim and a delete of expired items skip a row that
+another transaction locks.
+
+A caller's transaction that enqueues several keys of a held batch out of key order can deadlock
+with the write of its outcomes. The database ends one of them, and an ended write of outcomes
+writes nothing.
+
+The batch enqueue locks in key order too, which its SQL computes. That is the order of the queue
+and the key under the provider's index of the active keys and its binary collation. Within it:
+- the requests of one key come in request order;
+- the requests without a key add new rows and lock nothing that exists. They come in an order of
+  the provider's.
+
+Because it writes in key order, and locks each key through the protocol of its single enqueue:
+- the ids of new items, and their claim order, need not follow the request order;
+- two batch enqueues over shared keys never wait for each other in a cycle, and neither do a batch
+  enqueue and a write of outcomes. On MySQL at REPEATABLE READ or SERIALIZABLE, the gap locks that
+  "The enqueue" of [MySQL](#mysql) describes can still end one of them as a deadlock victim
+  (1213), which the caller retries.
+
+A caller's transaction that locks the same keys in another order, such as by single enqueues out
+of key order, can deadlock with the batch enqueue, as with another transaction's single enqueues.
 
 Three operations change neither an item nor a report. `ApplySchemaAsync` brings the schema to the version that the
 store needs where it is missing or older, through the step of each version it lacks, in order,
@@ -481,17 +541,33 @@ or deleted, and the next take that reaches it deletes it.
   a short window of its statement, or a lock taken outside the store — the database may end the
   write as a deadlock victim (`deadlock_detected`, 40P01): the task reports it, and the item is
   claimed again after its lease.
-- **The outcomes of a batch.** One statement: the outcomes travel as arrays, one element per
-  outcome, of the ids, the fences, the kinds, the delays and the reasons, which `unnest … WITH
-  ORDINALITY` numbers. It locks every item of the batch with one `SELECT … ORDER BY item_key,
-  id FOR UPDATE`, whose locks follow its sort, the items without a key last, where a set `UPDATE` or
-  `DELETE` would lock in the order of its join; every item is locked before an update, a report or a
-  scope row is written. It deletes or updates the items held with their fences, then deletes their
-  scope rows and adds the reports of the give-ups in id order, in an order between the two that
-  PostgreSQL chooses and that no other statement of the library inverts. Each
-  outcome's flag comes from the position that the write returns, never from a read after it. A
-  caller's enqueue of the batch's keys out of key order may end it as a deadlock victim
-  (`deadlock_detected`, 40P01).
+- **The outcomes of a batch.** One statement.
+  - The outcomes travel as arrays, one element per outcome: of the ids, the fences, the kinds, the
+    delays and the reasons. `unnest … WITH ORDINALITY` numbers them.
+  - It locks every item of the batch with one `SELECT … ORDER BY item_key, id FOR UPDATE`, whose
+    locks follow its sort, the items without a key last. A set `UPDATE` or `DELETE` would lock in
+    the order of its join instead. Every item is locked before an update, a report or a scope row
+    is written.
+  - It deletes or updates the items held with their fences. Then it deletes their scope rows and
+    adds the reports of the give-ups in id order. PostgreSQL chooses the order between those two,
+    and no other statement of the library inverts it.
+  - Each outcome's flag comes from the position that the write returns, never from a read after
+    it.
+  - A caller's enqueue of the batch's keys out of key order may end it as a deadlock victim
+    (`deadlock_detected`, 40P01).
+- **The batch enqueue.** One command in the caller's transaction: one statement, or two where a
+  request is coalescing.
+  - The requests travel as arrays, one element per request: of the queues, the keys, the scopes,
+    the payloads and the delays. `unnest … WITH ORDINALITY` numbers them. Arrays keep every
+    driver's parameter limit out of reach.
+  - The first statement upserts the leads in one `INSERT … ON CONFLICT`, one row per key and one
+    per request without a key, as the single enqueue of each shape upserts its row. Its `ORDER BY`
+    of the queue and the key under the collation `"C"` inserts the rows, and locks the conflicting
+    ones, in key order. The requests without a key come last in their queue.
+  - With one row per key, the statement never affects a row twice, which PostgreSQL refuses
+    (21000).
+  - A dead coalescing item is locked and left to the second statement, which revives it.
+  - Its errors are those of an enqueue.
 - **A transaction that has ended.** Npgsql keeps the connection of a transaction after its commit
   or its rollback, so the core cannot see that it ended: an enqueue on it is refused by Npgsql,
   whose `InvalidOperationException` reaches the caller through the task, and nothing is written.
@@ -545,32 +621,48 @@ bytes, which in UTF-8 is code point order.
   enqueue may run at any isolation.
 - **Errors of an enqueue.** At any isolation an enqueue may fail as a deadlock victim (1205), and
   under SNAPSHOT with an update conflict (3960). Both reach the caller as a `SqlException`, and SQL
-  Server has then rolled the transaction back. Inside its batch the enqueue handles the duplicate key
-  that a concurrent insert of its key causes, once that insert committed, as an enqueue into that
-  item; every other error reaches the caller unchanged.
+  Server has then rolled the transaction back. Inside its batch the enqueue handles one error
+  itself: the duplicate key that a concurrent insert of its key causes once that insert committed.
+  It takes that as an enqueue into that item. Every other error reaches the caller unchanged. An
+  error in the loop that finds or adds the item ends the command at once, such as a wait for a lock
+  beyond the caller's `LOCK_TIMEOUT` (1222).
 - **Concurrent enqueues.** The batch of an enqueue declares a table variable, which SQL Server
   creates in tempdb, so enqueues in many transactions at once wait for each other on the pages of
   tempdb, and they write fewer items per second than on PostgreSQL and MySQL, as the figures of
   [`README.md`](../README.md#performance) show. `MEMORY_OPTIMIZED TEMPDB_METADATA = ON` brought no
   clear gain in the measurements. An enqueue without the table variable is planned.
+- **The batch enqueue.** One batch of statements in the caller's transaction.
+  - The requests travel as one XML parameter, an element per request. Its key, its scope and its
+    payload travel as the base64 of their UTF-16, as a reason of the outcomes of a batch does.
+  - A first statement records them in a table variable in key order: the order of the unique index
+    of the active keys under its binary collation, the requests without a key first in their
+    queue.
+  - A loop then enqueues each lead in that order, one at a time, as the single enqueue of its shape
+    does, its handling of a duplicate key included. One statement would lock in the order of its
+    plan, which no `ORDER BY` fixes.
+  - Its errors are those of an enqueue. Its table variables are in tempdb, as the single enqueue's
+    is.
 - **Cancellation.** Microsoft.Data.SqlClient reports the cancellation of a command it sent as a
   `SqlException` of error number 0 or 3980, with "Operation cancelled by user." among its errors,
   and of a command not yet sent as an `InvalidOperationException`: that is the caller's
   cancellation, not a database error.
-- **The outcomes of a batch.** One batch of statements. The outcomes travel as one XML parameter, an
-  element per outcome: one parameter, because SQL Server takes at most 2,100 parameters, and XML,
-  which every compatibility level reads, where `OPENJSON` needs level 130 and a table-valued
-  parameter a type in the schema. A reason travels as the base64 of its UTF-16, because XML cannot
-  carry every character, such as U+0001 or U+FFFF, and its parser turns CR LF into LF. A first
-  statement records the outcomes in a table variable, each with its item's scope and key from its
-  snapshot, in the lock order. A loop then locks the recorded items one at a time, in that order,
-  each as its single write locks it: the key's entry in the unique index of the active keys, where
-  the item has a key, and then the item's row, both `WITH (UPDLOCK)`, so that the row is judged by
-  its latest committed version. One statement would lock in the order of its plan, which no
-  `ORDER BY` fixes. Every item is locked before the deletes and the update of the items, the reports
-  of the give-ups and the deletes of the scope rows. Each outcome's flag comes from the position that the
-  batch returns. A caller's enqueue of the batch's keys out of key order may end it as a deadlock
-  victim (1205).
+- **The outcomes of a batch.** One batch of statements.
+  - The outcomes travel as one XML parameter, an element per outcome. One parameter, because SQL
+    Server takes at most 2,100 parameters. XML, because every compatibility level reads it, where
+    `OPENJSON` needs level 130 and a table-valued parameter a type in the schema.
+  - A reason travels as the base64 of its UTF-16. XML cannot carry every character, such as U+0001
+    or U+FFFF, and its parser turns CR LF into LF.
+  - A first statement records the outcomes in a table variable in the lock order, each with its
+    item's scope and key from its snapshot.
+  - A loop then locks the recorded items one at a time, in that order, each as its single write
+    locks it: the key's entry in the unique index of the active keys, where the item has a key, and
+    then the item's row. Both are locked `WITH (UPDLOCK)`, so that the row is judged by its latest
+    committed version. One statement would lock in the order of its plan, which no `ORDER BY`
+    fixes.
+  - Every item is locked before the deletes and the update of the items, the reports of the
+    give-ups and the deletes of the scope rows.
+  - Each outcome's flag comes from the position that the batch returns.
+  - A caller's enqueue of the batch's keys out of key order may end it as a deadlock victim (1205).
 - **The handler's transaction.** `BeginTransactionAsync` opens a connection of the store's own and
   begins at READ COMMITTED, which it names, because a pooled connection keeps the isolation of its
   last transaction; under READ_COMMITTED_SNAPSHOT the handler's reads see the latest committed rows
@@ -610,6 +702,15 @@ instead of failing with a unique violation.
 
 - **Version.** MySQL 8.4 or later, with InnoDB tables and row-based binary logging, because reads
   that skip locked rows are unsafe for statement-based replication. MariaDB is not supported.
+- **Sessions.** Two settings of a session:
+  - `sql_mode` must not hold `NO_BACKSLASH_ESCAPES`, on the store's connections or on a caller's
+    connection that enqueues. With it, a single enqueue or a single write of a reason stores each
+    backslash of a text twice. A batch enqueue or the outcomes of a batch store each character that
+    their JSON escapes as the escape sequence.
+  - The store's own sessions need `sql_safe_updates` off, the server's default. Their operations
+    that pass ids through a temporary table, as "Rights" says, empty it first with a `DELETE` that
+    names no key, which fails with error 1175 when the setting is on. A caller's connection that
+    only enqueues may have it on.
 - **Scripts.**
   [`version-1.sql`](../src/Moltaro.Work.MySql/Schema/version-1.sql) and
   [`version-2.sql`](../src/Moltaro.Work.MySql/Schema/version-2.sql) in
@@ -637,8 +738,10 @@ instead of failing with a unique violation.
   COMMITTED instead of the server's default, unless the pool resets its connections, as
   `ConnectionReset`, on by default, makes it do.
 - **Rights.** The store's own operations pass ids from one statement to the next through a
-  temporary table of the session, so the database user needs, besides its rights on the tables,
-  the right CREATE TEMPORARY TABLES; without it they fail with error 1044.
+  temporary table of the session. So the database user needs, besides its rights on the tables, the
+  right CREATE TEMPORARY TABLES. Without it they fail with error 1044. A batch enqueue passes its
+  requests and their results through such a table on the caller's connection. So the user through
+  which an application enqueues a batch needs that right too. A single enqueue does not need it.
 - **The claim's now.** Each statement of a command has its own `UTC_TIMESTAMP(6)`, so the claim's
   lock statement writes its now into each candidate it records in the temporary table, and the
   command's last `SELECT` reads that now from there for the next due time and the due report: each
@@ -666,12 +769,49 @@ instead of failing with a unique violation.
   transaction ends, at READ COMMITTED as at REPEATABLE READ, and enqueues, and requeues, of keys
   that sort into that gap wait for it, the first keys of the next queue among them. An enqueue
   without a key is the insert of the item alone.
-- **`LAST_INSERT_ID()`.** An enqueue leaves the session's `LAST_INSERT_ID()` at a value of the
-  store's, so an application that needs the id of its own insert reads it before the enqueue. The
-  enqueue carries the item it meets through it, as ten times its id plus its state, which
-  overflows above the id 922,337,203,685,477,580, reached only by an `AUTO_INCREMENT` set that
-  high by hand: every enqueue that meets its key then fails with 1690, while new keys and items
-  without a key are still added.
+- **`LAST_INSERT_ID()`.** An enqueue, single or a batch, leaves the session's `LAST_INSERT_ID()`
+  at a value of the store's. So an application that needs the id of its own insert reads it before
+  the enqueue. A failed multi-row insert can change it too, though it inserted nothing, so an
+  application reads it right after its own insert succeeded. The enqueue carries the item it meets
+  through it, as ten times its id plus its state. That overflows above the id
+  922,337,203,685,477,580, reached only by an `AUTO_INCREMENT` set that high by hand. Every enqueue
+  that meets its key then fails with 1690, while new keys and items without a key are still added.
+- **The batch enqueue.** One command in the caller's transaction. Its steps:
+  1. The requests travel as one JSON parameter, an array per request, which `JSON_TABLE` reads.
+     Their texts are escaped as a reason of the outcomes of a batch is.
+  2. The command records them in the temporary table `moltaro_work_request` of the caller's
+     session. It numbers them in key order: the order of the primary key of
+     `moltaro_work_active_key` under its binary collations, the requests without a key first in
+     their queue.
+  3. Then each request, in that order, takes the statements of a single enqueue, in the same
+     command. For a request with a key, they lock its key's row, the row that names its item and
+     the item's row, each as a single enqueue locks them, or add a new item and the row that names
+     it. For a request without a key, they add its new item.
+  4. A last update changes the coalescing items that the leads found, and the one result set comes
+     last.
+
+  Inside the command:
+  - Every join reads the temporary table first and the other table through its primary key,
+    `STRAIGHT_JOIN … FORCE INDEX (PRIMARY)`.
+  - Each new item gets its id from an insert of its own. The next statement copies it from
+    `LAST_INSERT_ID()` into the temporary table, so no consecutive ids are assumed.
+  - At `REPEATABLE READ` the command takes the locks of the single enqueues and no gap lock of its
+    own.
+
+  Its size: the command holds seven statements per request, about 1.7 KB of SQL per request,
+  1.7 MB for 1,000. The texts of the requests come on top: the names of their queues, their keys,
+  scopes and payloads. On the wire a text takes a byte per character of ASCII, except where
+  `Utf8JsonWriter` escapes a character and MySqlConnector escapes the escape's backslash again:
+  - a backslash takes 4 bytes;
+  - a control character up to 7;
+  - each of `"`, `&`, `'`, `+`, `<`, `>` and `` ` `` 7;
+  - each character outside ASCII 7, or 14 outside the Basic Multilingual Plane.
+
+  A command beyond `max_allowed_packet` fails, as the guide's [checklist](guide.md#mysql) says.
+
+  The temporary table stays in the session until the pool resets the connection, as
+  `ConnectionReset`, on by default, makes it do. So the application leaves a table of that name
+  alone. Creating it commits nothing.
 - **Errors of an enqueue.** At any isolation an enqueue may fail as a deadlock (1213), or after
   waiting out `innodb_lock_wait_timeout` (1205) for a row that another transaction holds. Both
   errors reach the caller as a `MySqlException`. After a deadlock MySQL has rolled the transaction
@@ -689,22 +829,27 @@ instead of failing with a unique violation.
   other claims of the queue wait for that row, InnoDB keeps their locks on it as gap locks, and one
   of the two fails as a deadlock victim (1213), as a `MySqlException`: its worker reports it
   through `Failed` and claims again after its `FailureDelay`.
-- **The outcomes of a batch.** One command. The outcomes travel as one JSON parameter, an array per
-  outcome, which `JSON_TABLE` reads; every character of a reason outside ASCII is escaped, so a
-  reason of any character comes back whole. Each UTF-16 character takes at most 7 bytes in the
-  command, 6 of its escape and 1 of MySqlConnector's escape of the backslash, so 1,000 outcomes with
-  reasons of 4,000 characters take at most about 28 MB, within the default `max_allowed_packet` of
-  64 MB; a server set lower than a command refuses it, and the items of its batch run again after
-  their leases. The command records the outcomes in the temporary table, each with its item's key
-  and scope from a consistent read. Two single-table `UPDATE … ORDER BY` statements then lock the
-  recorded items one at a time, in the order of their sort, which such an update follows row by row,
-  each through the locking read of a subquery, as its single write locks it: the items with a key in
-  key order, through the key's row, the row that names the item and the item's row, then the items
-  without a key in id order, through the item's row. A third records the mark of each held item,
-  because MySQL assigns the columns of an update of several tables in no promised order. The deletes
-  and the update of the items, the reports of the give-ups in id order and the deletes of the key's
-  rows and of the scope rows come after every lock. A caller's enqueue of the batch's keys out of
-  key order may end it as a deadlock (1213).
+- **The outcomes of a batch.** One command.
+  - The outcomes travel as one JSON parameter, an array per outcome, which `JSON_TABLE` reads.
+    Every character of a reason outside ASCII is escaped, so a reason of any character comes back
+    whole.
+  - Each UTF-16 character takes at most 7 bytes in the command: 6 of its escape and 1 of
+    MySqlConnector's escape of the backslash. So 1,000 outcomes with reasons of 4,000 characters
+    take at most about 28 MB, within the default `max_allowed_packet` of 64 MB. A server set lower
+    than a command refuses it, and the items of its batch run again after their leases.
+  - The command records the outcomes in the temporary table, each with its item's key and scope
+    from a consistent read.
+  - Two single-table `UPDATE … ORDER BY` statements then lock the recorded items one at a time, in
+    the order of their sort, which such an update follows row by row. Each item is locked through
+    the locking read of a subquery, as its single write locks it:
+    - first the items with a key, in key order, through the key's row, the row that names the item
+      and the item's row;
+    - then the items without a key, in id order, through the item's row.
+  - A third statement records the mark of each held item, because MySQL assigns the columns of an
+    update of several tables in no promised order.
+  - The deletes and the update of the items, the reports of the give-ups in id order, and the
+    deletes of the key's rows and of the scope rows come after every lock.
+  - A caller's enqueue of the batch's keys out of key order may end it as a deadlock (1213).
 - **The handler's transaction.** `BeginTransactionAsync` opens a connection of the store's own and
   begins at READ COMMITTED, which MySqlConnector sets for the session. MySqlConnector does not see a
   transaction end by a statement of the session, by a statement that commits implicitly or by a

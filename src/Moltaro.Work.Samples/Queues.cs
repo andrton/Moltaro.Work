@@ -97,4 +97,10 @@ internal static class Queues
 
     // 16: one item per change of an order line, with the change as its payload; a batch handler applies many at a time.
     public static readonly WorkQueue OrderLineChanges = new("order-line-changes", WorkShapeEnum.Log);
+
+    // 17: one item per order whose summary is rebuilt, however often the order changes.
+    public static readonly WorkQueue OrderSummaries = new("order-summaries", WorkShapeEnum.Coalescing);
+
+    // 17: one item per notice of a change of an order, with the notice as its payload.
+    public static readonly WorkQueue OrderNotices = new("order-notices", WorkShapeEnum.Log);
 }

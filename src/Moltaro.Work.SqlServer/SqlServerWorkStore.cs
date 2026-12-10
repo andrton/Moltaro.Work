@@ -188,6 +188,28 @@ public sealed class SqlServerWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
+    public Task<IReadOnlyList<WorkEnqueueResult>> EnqueueManyAsync(
+        DbTransaction transaction,
+        IReadOnlyList<WorkEnqueueRequest> requests,
+        CancellationToken cancellationToken)
+    {
+        // Checked by the call, as EnqueueAsync checks it.
+        if (transaction is not SqlTransaction sqlTransaction || transaction.Connection is not SqlConnection connection)
+        {
+            throw new ArgumentException(
+                "The transaction's connection is not one of Microsoft.Data.SqlClient: the SQL Server store enqueues only on SQL Server.",
+                nameof(transaction));
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<IReadOnlyList<WorkEnqueueResult>>(cancellationToken);
+        }
+
+        return EnqueueBatchAsync(connection, sqlTransaction, requests, cancellationToken);
+    }
+
+    /// <inheritdoc/>
     public Task<WorkClaimResult> ClaimAsync(
         WorkQueue queue,
         int count,
@@ -574,46 +596,59 @@ public sealed class SqlServerWorkStore : IWorkStore
             DECLARE @written TABLE (id bigint NOT NULL, added bit NOT NULL);
             DECLARE @id bigint;
 
-            WHILE NOT EXISTS (SELECT 1 FROM @written)
-            BEGIN
-                SET @id = (
-                    SELECT id
-                    FROM moltaro_work_item WITH (READCOMMITTEDLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
-                    WHERE queue = @queue AND active_key = @key AND active_key IS NOT NULL);
-
-                IF @id IS NULL
-                BEGIN
-                    BEGIN TRY
-                        {insert}
-                    END TRY
-                    BEGIN CATCH
-                        IF ERROR_NUMBER() <> {DuplicateKey} THROW;
-                    END CATCH;
-                END
-                ELSE
-                BEGIN
-                    UPDATE moltaro_work_item
-                    {update}
-                    WHERE id = @id AND queue = @queue AND active_key = @key;
-
-                    IF @@ROWCOUNT = 0
-                        UPDATE moltaro_work_item WITH (READCOMMITTEDLOCK)
-                        {update}
-                        WHERE id = @id AND queue = @queue AND active_key = @key;
-                END;
-            END;
+            {UpsertLoop(update, insert)}
 
             SELECT id, added FROM @written;
             """;
     }
 
-    // The enqueue of a coalescing item, as docs/storage.md says per state of the item of its key: one row per key in
-    // every state, which the unique index on queue and active_key keeps. While the item waits, its due time becomes the
-    // earlier of the two, unless it waits for a retry (attempts above zero); while it is held, its mark to run
-    // again takes the earlier of the mark and the new due time; while it is dead, it is revived, waiting at the
-    // new due time with its attempts at zero and its reason kept, and the enqueue added it. The item keeps the
-    // scope of the enqueue that added it. Every expression reads the row as it was before the update.
-    private static readonly string EnqueueCoalescingSql = Upsert(
+    // The loop of an upsert, as Upsert says, on @queue, @key, @scope, @payload and @due, which records the item's id and
+    // whether the enqueue added it in @written, which is empty before. Each pass is one TRY, and its CATCH lets only the
+    // insert's duplicate key go round again. Any other error of the pass is thrown again and ends the batch: under
+    // XACT_ABORT OFF an error such as a wait beyond the session's LOCK_TIMEOUT (1222), of the read or of an update, would
+    // end its statement alone and send the loop round again for as long as the other transaction held the lock. No
+    // update of a pass raises a duplicate key, because none changes the queue or the active key, the columns of the one
+    // unique index that the insert can violate.
+    private static string UpsertLoop(string update, string insert)
+    {
+        return $"""
+            WHILE NOT EXISTS (SELECT 1 FROM @written)
+            BEGIN
+                BEGIN TRY
+                    SET @id = (
+                        SELECT id
+                        FROM moltaro_work_item WITH (READCOMMITTEDLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
+                        WHERE queue = @queue AND active_key = @key AND active_key IS NOT NULL);
+
+                    IF @id IS NULL
+                    BEGIN
+                        {insert}
+                    END
+                    ELSE
+                    BEGIN
+                        UPDATE moltaro_work_item
+                        {update}
+                        WHERE id = @id AND queue = @queue AND active_key = @key;
+
+                        IF @@ROWCOUNT = 0
+                            UPDATE moltaro_work_item WITH (READCOMMITTEDLOCK)
+                            {update}
+                            WHERE id = @id AND queue = @queue AND active_key = @key;
+                    END;
+                END TRY
+                BEGIN CATCH
+                    IF ERROR_NUMBER() <> {DuplicateKey} THROW;
+                END CATCH;
+            END;
+            """;
+    }
+
+    // The update of the coalescing item of the key, as docs/storage.md says per state of the item: while the item
+    // waits, its due time becomes the earlier of the two, unless it waits for a retry (attempts above zero); while it is
+    // held, its mark to run again takes the earlier of the mark and the new due time; while it is dead, it is revived,
+    // waiting at the new due time with its attempts at zero and its reason kept, and the enqueue added it. The item
+    // keeps the scope of the enqueue that added it. Every expression reads the row as it was before the update.
+    private const string CoalesceUpdate =
         """
         SET due_at = CASE
                 WHEN state = 4 THEN @due
@@ -628,28 +663,143 @@ public sealed class SqlServerWorkStore : IWorkStore
             attempts = CASE WHEN state = 4 THEN 0 ELSE attempts END,
             finished_at = CASE WHEN state = 4 THEN NULL ELSE finished_at END
         OUTPUT deleted.id, CASE WHEN deleted.state = 4 THEN 1 ELSE 0 END INTO @written
-        """,
+        """;
+
+    // The new waiting item of a coalescing enqueue.
+    private const string NewCoalescingItem =
         """
         INSERT INTO moltaro_work_item (queue, state, item_key, active_key, scope, due_at, enqueued_at)
         OUTPUT inserted.id, 1 INTO @written
         VALUES (@queue, 1, @key, @key, @scope, @due, @now);
-        """);
+        """;
 
-    // The enqueue of a log or run item: where an active item has the key, it sets the item's key to itself, a
-    // column outside every index, which changes no value but locks the row until the caller's transaction ends, as a
-    // coalescing enqueue does, and reports that item; otherwise it adds a waiting item with its payload and its scope.
-    // Only an active key is in the unique index, so an item without a key never conflicts, and one whose key a finished
-    // or dead item had is added.
-    private static readonly string EnqueueWithPayloadSql = Upsert(
+    // The update of the active log or run item of the key: it sets the item's key to itself, a column outside every
+    // index, which changes no value but locks the row until the caller's transaction ends, as a coalescing enqueue does,
+    // and reports that item.
+    private const string KeepUpdate =
         """
         SET item_key = item_key
         OUTPUT deleted.id, 0 INTO @written
-        """,
+        """;
+
+    // The new waiting item of a log or run enqueue, with its payload and its scope.
+    private const string NewItemWithPayload =
         """
         INSERT INTO moltaro_work_item (queue, state, item_key, active_key, scope, payload, due_at, enqueued_at)
         OUTPUT inserted.id, 1 INTO @written
         VALUES (@queue, 1, @key, @key, @scope, @payload, @due, @now);
-        """);
+        """;
+
+    // The enqueue of a coalescing item: one row per key in every state, which the unique index on queue and active_key
+    // keeps, changed as CoalesceUpdate says, or added.
+    private static readonly string EnqueueCoalescingSql = Upsert(CoalesceUpdate, NewCoalescingItem);
+
+    // The enqueue of a log or run item: the active item of the key is reported, its row locked as KeepUpdate says, or a
+    // waiting item is added with its payload and its scope. Only an active key is in the unique index, so an item
+    // without a key never conflicts, and one whose key a finished or dead item had is added.
+    private static readonly string EnqueueWithPayloadSql = Upsert(KeepUpdate, NewItemWithPayload);
+
+    // A batch enqueue, in one batch of statements in the caller's transaction, at its isolation. The list of
+    // RequestsXml carries one element per request: its position, its queue, and its key, scope and payload, each where
+    // it has one, as the base64 of its UTF-16, and its delay as SecondsAndMicroseconds splits it.
+    //
+    // The insert records the requests in @request in the lock order, the order of the queue and the key under the
+    // binary collation of the unique index of the active keys, the requests of one key in request order and the
+    // requests without a key first in their queue; an INSERT ... SELECT ... ORDER BY gives the identity in the order of
+    // its ORDER BY. The requests of one key fold into the write of the first, its lead, as single enqueues in request
+    // order would leave the item: the lead decides whether an item is added, with its scope and its payload, and a later
+    // request only enqueues into that item. For a coalescing key that is the earliest due time, so the lead writes the
+    // earliest due time of its key; for a log or run key a later request changes nothing. A request without a key is its
+    // own lead. A coalescing request carries no payload and a log or run request always one, as the core passes them.
+    //
+    // The loop then enqueues each lead in the lock order, one at a time, as the single enqueue of its shape does,
+    // UpsertLoop with the statements of EnqueueCoalescingSql or EnqueueWithPayloadSql, the handling of a duplicate key
+    // included; one statement would lock in the order of its plan, which no ORDER BY fixes. So no row is written twice,
+    // and the rows that the batch locks are locked in key order. The last statement returns a row per request, by its
+    // position: the id of the item that its lead added or found, and whether the request added it, which only a lead
+    // does.
+    private static readonly string EnqueueBatchSql =
+        $"""
+        SET NOCOUNT ON;
+        SET XACT_ABORT OFF;
+        {Now}
+        DECLARE @request TABLE (
+            lock_order int IDENTITY(1, 1) PRIMARY KEY,
+            position int NOT NULL UNIQUE,
+            lead_position int NOT NULL,
+            queue varchar(100) COLLATE Latin1_General_100_BIN2 NOT NULL,
+            item_key nvarchar(200) COLLATE Latin1_General_100_BIN2 NULL,
+            scope nvarchar(200) COLLATE Latin1_General_100_BIN2 NULL,
+            payload nvarchar(max) NULL,
+            due datetime2(6) NOT NULL,
+            id bigint NULL,
+            added bit NULL);
+
+        INSERT INTO @request (position, lead_position, queue, item_key, scope, payload, due)
+        SELECT
+            position,
+            CASE WHEN item_key IS NULL THEN position ELSE MIN(position) OVER (PARTITION BY queue, item_key) END,
+            queue,
+            item_key,
+            scope,
+            payload,
+            CASE WHEN payload IS NULL THEN MIN(due) OVER (PARTITION BY queue, item_key) ELSE due END
+        FROM (
+            SELECT
+                request.value('@p', 'int') AS position,
+                request.value('@q', 'varchar(100)') COLLATE Latin1_General_100_BIN2 AS queue,
+                CAST(request.value('xs:base64Binary(@k)', 'varbinary(max)') AS nvarchar(200)) COLLATE Latin1_General_100_BIN2 AS item_key,
+                CAST(request.value('xs:base64Binary(@c)', 'varbinary(max)') AS nvarchar(200)) COLLATE Latin1_General_100_BIN2 AS scope,
+                CAST(request.value('xs:base64Binary(@l)', 'varbinary(max)') AS nvarchar(max)) AS payload,
+                DATEADD(microsecond, request.value('@u', 'int'), DATEADD(second, request.value('@s', 'int'), @now)) AS due
+            FROM @requests.nodes('/r') AS list(request)
+        ) AS listed
+        ORDER BY queue, item_key, position;
+
+        DECLARE @count int = @@ROWCOUNT;
+        DECLARE @next int = 1;
+        DECLARE @queue varchar(100);
+        DECLARE @key nvarchar(200);
+        DECLARE @scope nvarchar(200);
+        DECLARE @payload nvarchar(max);
+        DECLARE @due datetime2(6);
+        DECLARE @written TABLE (id bigint NOT NULL, added bit NOT NULL);
+        DECLARE @id bigint;
+
+        WHILE @next <= @count
+        BEGIN
+            SELECT @queue = queue, @key = item_key, @scope = scope, @payload = payload, @due = due
+            FROM @request
+            WHERE lock_order = @next AND position = lead_position;
+
+            IF @@ROWCOUNT = 1
+            BEGIN
+                DELETE FROM @written;
+
+                IF @payload IS NULL
+                BEGIN
+                    {UpsertLoop(CoalesceUpdate, NewCoalescingItem)}
+                END
+                ELSE
+                BEGIN
+                    {UpsertLoop(KeepUpdate, NewItemWithPayload)}
+                END;
+
+                UPDATE request
+                SET id = written.id,
+                    added = written.added
+                FROM @request AS request
+                CROSS JOIN @written AS written
+                WHERE request.lock_order = @next;
+            END;
+
+            SET @next += 1;
+        END;
+
+        SELECT request.position, lead.id, CAST(CASE WHEN request.position = request.lead_position THEN lead.added ELSE 0 END AS bit)
+        FROM @request AS request
+        JOIN @request AS lead ON lead.position = request.lead_position;
+        """;
 
     // The candidates of a claim, in the order in which it takes them, with the scope of each and its source: 1 for a
     // held item whose lease ended, 2 for a waiting item.
@@ -1631,6 +1781,53 @@ public sealed class SqlServerWorkStore : IWorkStore
         }
     }
 
+    // Runs a batch enqueue, EnqueueBatchSql, on the caller's connection, in the caller's transaction, at its isolation,
+    // as EnqueueInTransactionAsync runs a single enqueue: a database error that ends the batch reaches the caller as
+    // Microsoft.Data.SqlClient raises it, and neither the batch nor the transaction is retried. Each row names its
+    // request by its position, so the results never depend on the order in which the rows come back.
+    private static async Task<IReadOnlyList<WorkEnqueueResult>> EnqueueBatchAsync(
+        SqlConnection connection,
+        SqlTransaction transaction,
+        IReadOnlyList<WorkEnqueueRequest> requests,
+        CancellationToken cancellationToken)
+    {
+        await using var enqueue = new SqlCommand(EnqueueBatchSql, connection, transaction);
+        enqueue.Parameters.Add(new SqlParameter("@requests", SqlDbType.Xml) { Value = RequestsXml(requests) });
+
+        try
+        {
+            await using SqlDataReader reader = await enqueue.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            var results = new WorkEnqueueResult[requests.Count];
+
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                int position = reader.GetInt32(0);
+                WorkEnqueueStatusEnum status;
+
+                if (reader.GetBoolean(2))
+                {
+                    status = WorkEnqueueStatusEnum.Added;
+                }
+                else if (requests[position].Queue.Shape == WorkShapeEnum.Coalescing)
+                {
+                    status = WorkEnqueueStatusEnum.Coalesced;
+                }
+                else
+                {
+                    status = WorkEnqueueStatusEnum.KeyActive;
+                }
+
+                results[position] = new WorkEnqueueResult(status, reader.GetInt64(1));
+            }
+
+            return results;
+        }
+        catch (Exception exception) when (IsCancellation(exception, cancellationToken))
+        {
+            throw Cancelled(exception, cancellationToken);
+        }
+    }
+
     // Whether exception is the driver's report of the caller's cancellation: once the token is cancelled,
     // Microsoft.Data.SqlClient reports the cancellation of a command it sent as a SqlException, of error number 0 or
     // 3980, and of one not yet sent as an InvalidOperationException. Either is the caller's own cancellation, not a
@@ -1832,6 +2029,42 @@ public sealed class SqlServerWorkStore : IWorkStore
         }
 
         return list.ToString();
+    }
+
+    // The requests of a batch enqueue as the one XML parameter of EnqueueBatchSql, which reads it with nodes(): an
+    // element per request, with its position, its queue's name, its delay as SecondsAndMicroseconds splits it, and its
+    // key, its scope and its payload, each where it has one, as the base64 of its UTF-16, which carries every character
+    // that a key, a scope or a payload may hold, as OutcomesXml carries a reason. One parameter for the whole list, as
+    // for OutcomesXml.
+    private static string RequestsXml(IReadOnlyList<WorkEnqueueRequest> requests)
+    {
+        var list = new StringBuilder();
+
+        for (int position = 0; position < requests.Count; position++)
+        {
+            WorkEnqueueRequest request = requests[position];
+            (int seconds, int microseconds) = SecondsAndMicroseconds(request.Delay ?? TimeSpan.Zero);
+
+            // A queue's name is of A-Z a-z 0-9 _ -, which XML carries as it is.
+            list.Append(
+                CultureInfo.InvariantCulture,
+                $"<r p=\"{position}\" q=\"{request.Queue.Name}\" s=\"{seconds}\" u=\"{microseconds}\"");
+            AppendText(list, "k", request.Key);
+            AppendText(list, "c", request.Scope);
+            AppendText(list, "l", request.Payload);
+            list.Append("/>");
+        }
+
+        return list.ToString();
+    }
+
+    // Appends the attribute of a text of RequestsXml, the base64 of its UTF-16, where the text is given.
+    private static void AppendText(StringBuilder list, string attribute, string? text)
+    {
+        if (text is not null)
+        {
+            list.Append(' ').Append(attribute).Append("=\"").Append(Convert.ToBase64String(Encoding.Unicode.GetBytes(text))).Append('"');
+        }
     }
 
     // The table variable of the item whose hold a fenced write ended, with the columns that name its scope row, and

@@ -66,19 +66,21 @@ An entry is a table:
 | **Since** | Release 0.1.1 |
 | **Until** | The provider's SqlClient floor is a version whose Pkcs has no advisory; the reference is then removed |
 
-## Approved, not in force yet
-
 ### X6. The limit of the requests of a batch enqueue
 
 | | |
 | --- | --- |
 | **Rule** | "A timeout or a limit an application can observe … is an option with a default, validated when the queue or worker is created; it is never a constant in the code, unless a column of the schema fixes it" (principle 10) |
-| **Departure** | `WorkTransaction.EnqueueAsync` of a list refuses more than 1,000 requests, a constant that no column fixes |
+| **Departure** | `WorkTransaction.EnqueueAsync` of a list, in `src/Moltaro.Work/WorkTransaction.cs`, refuses more than 1,000 requests, the constant `MaxRequests`, which no column fixes |
 | **Why** | One command's size, and the locks that one statement takes in the caller's transaction, a bound the claim shares |
 | **Kept small by** | A caller splits a longer list into several calls in the same transaction |
 | **Approved** | By the owner, 8 December 2026, with the plan of Epic 4 |
 | **Since** | Epic 4, S3 |
 | **Until** | Permanent |
+
+## Approved, not in force yet
+
+None.
 
 ## Ended
 

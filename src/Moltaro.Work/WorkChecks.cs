@@ -2,7 +2,9 @@ namespace Moltaro.Work;
 
 // The rules that several public members share, so that each rule lives once. The schemas of the providers rely on the
 // rules of names, keys, scopes, payloads and reasons: their column lengths, their binary collations and their text
-// without U+0000. The queue and the worker share the checks of options. Each check reports the ParamName it is given.
+// without U+0000. The queue and the worker share the checks of options. Each check reports the ParamName it is given;
+// a check of an enqueue's argument starts its message with the messageStart it is given, by which a batch enqueue
+// names the request.
 internal static class WorkChecks
 {
     private const int MaxQueueNameLength = 100;
@@ -30,7 +32,7 @@ internal static class WorkChecks
     }
 
     // A key and a scope share one rule. The trailing space is refused because SQL Server ignores it when it compares.
-    internal static void CheckKeyOrScope(string value, string paramName)
+    internal static void CheckKeyOrScope(string value, string paramName, string messageStart = "")
     {
         bool fits = value.Length is > 0 and <= MaxKeyLength
             && value[^1] != ' '
@@ -40,16 +42,16 @@ internal static class WorkChecks
         if (!fits)
         {
             throw new ArgumentException(
-                $"A key or a scope is 1 to {MaxKeyLength} characters, with no control character and no unpaired surrogate, and does not end with a space.",
+                $"{messageStart}A key or a scope is 1 to {MaxKeyLength} characters, with no control character and no unpaired surrogate, and does not end with a space.",
                 paramName);
         }
     }
 
-    internal static void CheckPayload(string payload, string paramName)
+    internal static void CheckPayload(string payload, string paramName, string messageStart = "")
     {
         if (!IsStorableText(payload))
         {
-            throw new ArgumentException("A payload contains no U+0000 and no unpaired surrogate.", paramName);
+            throw new ArgumentException($"{messageStart}A payload contains no U+0000 and no unpaired surrogate.", paramName);
         }
     }
 
@@ -99,11 +101,11 @@ internal static class WorkChecks
 
     // The delay of an enqueue and of a defer, counted from the database's now: zero, at once, to the longest queue
     // time.
-    internal static void CheckDelay(TimeSpan delay, string paramName)
+    internal static void CheckDelay(TimeSpan delay, string paramName, string messageStart = "")
     {
         if (delay < TimeSpan.Zero || delay > LongestQueueTime)
         {
-            throw new ArgumentOutOfRangeException(paramName, delay, "A delay is zero to 3650 days.");
+            throw new ArgumentOutOfRangeException(paramName, delay, $"{messageStart}A delay is zero to 3650 days.");
         }
     }
 

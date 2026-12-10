@@ -30,8 +30,8 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
     // Guards _storeDataSources and _listener, which the cases of the run reach at once.
     private readonly Lock _storeLock = new();
 
-    // The data sources of the stores made for one case, which count their statements or reach no server, disposed with
-    // the run.
+    // The data sources of the stores and the connections made for one case, which count their statements or reach no
+    // server, disposed with the run.
     private readonly List<NpgsqlDataSource> _storeDataSources = [];
 
     // Listens to Npgsql's ActivitySource, without which Npgsql runs no filter of its tracing; created with the first
@@ -115,23 +115,14 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
         return new PostgreSqlWorkStore(DataSource);
     }
 
-    // Npgsql calls the filters of a data source's tracing once for each command and each batch it executes, and for
-    // nothing it sends by itself, such as BEGIN and COMMIT. They count and return false, so that nothing is traced.
     public override IWorkStore CreateStore(StatementCount statements)
     {
-        var builder = new NpgsqlDataSourceBuilder(ConnectionString);
-        builder.ConfigureTracing(tracing => tracing
-            .ConfigureCommandFilter(_ => Count(statements))
-            .ConfigureBatchFilter(_ => Count(statements)));
-        NpgsqlDataSource dataSource = builder.Build();
+        return new PostgreSqlWorkStore(CreateCountingDataSource(statements));
+    }
 
-        lock (_storeLock)
-        {
-            _storeDataSources.Add(dataSource);
-            _listener ??= ListenToNpgsql();
-        }
-
-        return new PostgreSqlWorkStore(dataSource);
+    public override async Task<DbConnection> OpenConnectionAsync(StatementCount statements, CancellationToken cancellationToken)
+    {
+        return await CreateCountingDataSource(statements).OpenConnectionAsync(cancellationToken);
     }
 
     // The run's server, but on port 1 of the loopback address, where no server listens: every connection is refused.
@@ -151,6 +142,25 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
     public override async Task<DbConnection> OpenConnectionAsync(CancellationToken cancellationToken)
     {
         return await DataSource.OpenConnectionAsync(cancellationToken);
+    }
+
+    // Npgsql calls the filters of a data source's tracing once for each command and each batch it executes, and for
+    // nothing it sends by itself, such as BEGIN and COMMIT. They count and return false, so that nothing is traced.
+    private NpgsqlDataSource CreateCountingDataSource(StatementCount statements)
+    {
+        var builder = new NpgsqlDataSourceBuilder(ConnectionString);
+        builder.ConfigureTracing(tracing => tracing
+            .ConfigureCommandFilter(_ => Count(statements))
+            .ConfigureBatchFilter(_ => Count(statements)));
+        NpgsqlDataSource dataSource = builder.Build();
+
+        lock (_storeLock)
+        {
+            _storeDataSources.Add(dataSource);
+            _listener ??= ListenToNpgsql();
+        }
+
+        return dataSource;
     }
 
     // pg_terminate_backend with a timeout waits until the backend has exited, or fails the case after Deadline.

@@ -48,7 +48,9 @@ namespace Moltaro.Work.MySql;
 /// <para>
 /// Its own operations pass ids from one statement to the next through a temporary table of the session, so the
 /// database user of its data source needs the right CREATE TEMPORARY TABLES besides its rights on the tables; without
-/// it they fail with error 1044.
+/// it they fail with error 1044. <see cref="EnqueueManyAsync"/> passes its requests the same way through a temporary
+/// table of the caller's session, which stays in the session until the connection is reset or closed, so the database
+/// user of the caller's connection needs that right too; a single enqueue does not.
 /// </para>
 /// <para>
 /// When a claim that inserted the row of a scope rolls back while two other claims of the queue wait for that row,
@@ -206,6 +208,28 @@ public sealed class MySqlWorkStore : IWorkStore
         ];
 
         return EnqueueInTransactionAsync(connection, mySqlTransaction, queue.Shape, key is not null, parameters, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public Task<IReadOnlyList<WorkEnqueueResult>> EnqueueManyAsync(
+        DbTransaction transaction,
+        IReadOnlyList<WorkEnqueueRequest> requests,
+        CancellationToken cancellationToken)
+    {
+        // Checked by the call, as EnqueueAsync checks it.
+        if (transaction is not MySqlTransaction mySqlTransaction || transaction.Connection is not MySqlConnection connection)
+        {
+            throw new ArgumentException(
+                "The transaction's connection is not one of MySqlConnector: the MySQL store enqueues only on MySQL.",
+                nameof(transaction));
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<IReadOnlyList<WorkEnqueueResult>>(cancellationToken);
+        }
+
+        return EnqueueBatchAsync(connection, mySqlTransaction, requests, cancellationToken);
     }
 
     /// <inheritdoc/>
@@ -686,6 +710,164 @@ public sealed class MySqlWorkStore : IWorkStore
         {NewItemWithPayload};
         SELECT ROW_COUNT(), CAST(LAST_INSERT_ID() AS SIGNED);
         """;
+
+    // The temporary table of the session through which a batch enqueue passes its requests, and their results, from one
+    // statement to the next, as Step passes the items of the store's own operations; it is created on the caller's
+    // connection, so the caller's database user needs the right CREATE TEMPORARY TABLES. lock_order numbers the requests
+    // in the order in which the batch writes them; position is a request's place in the call, from 1; lead_position is
+    // the position of the first request of its key, which writes for every request of its key, or its own without a key;
+    // delay is the delay that the lead writes; id and state record what the lead's enqueue added or found. The DELETE
+    // names every row by a range of lock_order because the caller's session may have sql_safe_updates on, which refuses
+    // an UPDATE or a DELETE whose WHERE uses no key (1175).
+    private const string BatchRequestsTable =
+        """
+        CREATE TEMPORARY TABLE IF NOT EXISTS moltaro_work_request (
+            lock_order    bigint       NOT NULL,
+            position      bigint       NOT NULL,
+            lead_position bigint       NOT NULL,
+            queue         varchar(100) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+            item_key      varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
+            scope         varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
+            payload       longtext     CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin NULL,
+            delay         bigint       NOT NULL,
+            id            bigint       NULL,
+            state         tinyint      NULL,
+            PRIMARY KEY (lock_order)
+        );
+        DELETE FROM moltaro_work_request WHERE lock_order > 0;
+        """;
+
+    // The due time of a request of the temporary table: the database's now plus its delay.
+    private const string RequestDue = "UTC_TIMESTAMP(6) + INTERVAL request.delay MICROSECOND";
+
+    // A batch enqueue, in one command in the caller's transaction, at its isolation. The JSON of RequestsJson carries
+    // one request per element, which JSON_TABLE numbers from 1 as its position: its queue's name, and its key, scope
+    // and payload, each null where it has none, and its delay in microseconds; a value that does not fit its column
+    // fails the command instead of becoming NULL.
+    //
+    // The insert records the requests in the temporary table, numbered in the lock order: the order of the queue and the
+    // key under the binary collations of the primary key of moltaro_work_active_key, the requests of one key in request
+    // order and the requests without a key first in their queue. The requests of one key fold into the write of the
+    // first, its lead, as single enqueues in request order would leave the item: the lead decides whether an item is
+    // added, with its scope and its payload, and a later request only enqueues into that item. For a coalescing key that
+    // is the earliest due time, so the lead writes the shortest delay of its key; for a log or run key a later request
+    // changes nothing. A request without a key is its own lead. A coalescing request carries no payload and a log or run
+    // request always one, as the core passes them.
+    //
+    // Then each request in the lock order takes the statements of LeadSql, which enqueue a lead as EnqueueKeyedSql
+    // enqueues one key, and a request without a key as EnqueueWithoutKeySql adds its item: the key's row, the row that
+    // names its item and the item's row, locked in that order, or the new item and the row that names it, and no other
+    // record. So the rows of the batch are locked in key order, no statement touches a row twice, and every new item
+    // gets its id from an insert of its own, which LAST_INSERT_ID() then names; no consecutive ids are assumed. A
+    // request that is not a lead changes nothing.
+    //
+    // The update then changes each coalescing item that a lead found, which its lead locked, as Coalesce says, by the
+    // state recorded before the write: MySQL assigns the columns of an update of several tables in no promised order, so
+    // every assignment reads the item's state from the temporary table, and none reads a column that another changes
+    // for that state. The one result set comes last, as in EnqueueKeyedSql: a row per request, by its position, with the
+    // id of the item that its lead added or found, and whether the request added it, which only a lead does, by a new
+    // item or by reviving a dead coalescing one.
+    private static string EnqueueBatchSql(int count)
+    {
+        var leads = new StringBuilder();
+
+        for (int lockOrder = 1; lockOrder <= count; lockOrder++)
+        {
+            leads.Append(LeadSql(lockOrder));
+        }
+
+        return $"""
+            {BatchRequestsTable}
+            INSERT INTO moltaro_work_request (lock_order, position, lead_position, queue, item_key, scope, payload, delay)
+            SELECT
+                ROW_NUMBER() OVER (ORDER BY request.queue, request.item_key, request.position),
+                request.position,
+                CASE WHEN request.item_key IS NULL THEN request.position ELSE MIN(request.position) OVER key_requests END,
+                request.queue,
+                request.item_key,
+                request.scope,
+                request.payload,
+                CASE WHEN request.payload IS NULL THEN MIN(request.delay) OVER key_requests ELSE request.delay END
+            FROM JSON_TABLE(
+                @requests,
+                '$[*]' COLUMNS (
+                    position FOR ORDINALITY,
+                    queue varchar(100) CHARACTER SET ascii COLLATE ascii_bin PATH '$[0]' ERROR ON EMPTY ERROR ON ERROR,
+                    item_key varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin PATH '$[1]' ERROR ON EMPTY ERROR ON ERROR,
+                    scope varchar(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin PATH '$[2]' ERROR ON EMPTY ERROR ON ERROR,
+                    payload longtext CHARACTER SET utf8mb4 COLLATE utf8mb4_0900_bin PATH '$[3]' ERROR ON EMPTY ERROR ON ERROR,
+                    delay bigint PATH '$[4]' ERROR ON EMPTY ERROR ON ERROR)
+            ) AS request
+            WINDOW key_requests AS (PARTITION BY request.queue, request.item_key);
+            {leads}
+            UPDATE moltaro_work_request AS request
+            STRAIGHT_JOIN moltaro_work_item AS item FORCE INDEX (PRIMARY) ON item.id = request.id
+            SET item.due_at = CASE
+                    WHEN request.state = 4 THEN {RequestDue}
+                    WHEN request.state = 1 AND item.attempts = 0 AND {RequestDue} < item.due_at THEN {RequestDue}
+                    ELSE item.due_at
+                END,
+                item.again_due_at = CASE
+                    WHEN request.state = 2 AND (item.again_due_at IS NULL OR {RequestDue} < item.again_due_at) THEN {RequestDue}
+                    ELSE item.again_due_at
+                END,
+                item.attempts = CASE WHEN request.state = 4 THEN 0 ELSE item.attempts END,
+                item.finished_at = CASE WHEN request.state = 4 THEN NULL ELSE item.finished_at END,
+                item.state = CASE WHEN request.state = 4 THEN 1 ELSE item.state END
+            WHERE request.payload IS NULL AND request.state IS NOT NULL;
+
+            SELECT
+                position,
+                CASE WHEN item_key IS NULL THEN id ELSE FIRST_VALUE(id) OVER key_requests END,
+                position = lead_position AND (state IS NULL OR state = 4)
+            FROM moltaro_work_request
+            WINDOW key_requests AS (PARTITION BY queue, item_key ORDER BY position);
+            """;
+    }
+
+    // The statements of the request at lockOrder in the temporary table, each of which changes nothing unless the
+    // request is a lead. They are those of EnqueueKeyedSql, with the queue and the key of the lead, and LAST_INSERT_ID()
+    // carries what each found to the next, as it says; a lead without a key skips the key's rows and adds its item. The
+    // last records in the temporary table what the lead added or found: the id of the item, and the state that a found
+    // item had, NULL for a new item. ROW_COUNT() is that of the insert of the row that names a new item, 1 for a new item
+    // of a key, and LAST_INSERT_ID() is the new item's id, or ten times the found item's id plus its state.
+    private static string LeadSql(int lockOrder)
+    {
+        return $"""
+            DO LAST_INSERT_ID(0);
+            INSERT INTO moltaro_work_active_key (queue, item_key)
+            SELECT queue, item_key
+            FROM moltaro_work_request
+            WHERE lock_order = {lockOrder} AND position = lead_position AND item_key IS NOT NULL
+            ON DUPLICATE KEY UPDATE queue = IF(LAST_INSERT_ID({KeyFound}) > 0, moltaro_work_active_key.queue, '');
+
+            UPDATE moltaro_work_request AS request
+            STRAIGHT_JOIN moltaro_work_key_item AS key_item FORCE INDEX (PRIMARY)
+                ON key_item.queue = request.queue AND key_item.item_key = request.item_key
+            SET key_item.item_id = LAST_INSERT_ID(key_item.item_id)
+            WHERE LAST_INSERT_ID() = {KeyFound} AND request.lock_order = {lockOrder};
+
+            UPDATE moltaro_work_item
+            SET fence = IF(LAST_INSERT_ID(id * 10 + state) > 0, fence, 0)
+            WHERE LAST_INSERT_ID() NOT IN (0, {KeyFound}) AND id = LAST_INSERT_ID();
+
+            INSERT INTO moltaro_work_item (queue, state, item_key, scope, payload, due_at, enqueued_at)
+            SELECT request.queue, 1, request.item_key, request.scope, request.payload, {RequestDue}, UTC_TIMESTAMP(6)
+            FROM moltaro_work_request AS request
+            WHERE LAST_INSERT_ID() IN (0, {KeyFound}) AND request.lock_order = {lockOrder} AND request.position = request.lead_position;
+
+            INSERT INTO moltaro_work_key_item (queue, item_key, item_id)
+            SELECT queue, item_key, LAST_INSERT_ID()
+            FROM moltaro_work_request
+            WHERE ROW_COUNT() = 1 AND lock_order = {lockOrder} AND item_key IS NOT NULL;
+
+            UPDATE moltaro_work_request
+            SET id = IF(item_key IS NULL OR ROW_COUNT() = 1, LAST_INSERT_ID(), LAST_INSERT_ID() DIV 10),
+                state = IF(item_key IS NULL OR ROW_COUNT() = 1, NULL, LAST_INSERT_ID() % 10)
+            WHERE lock_order = {lockOrder} AND position = lead_position;
+
+            """;
+    }
 
     // The candidates of an unscoped claim, locked in one statement: first the held items whose lease ended, by
     // lease_until, so that an item whose holder died is taken by the next claim, then the waiting items that are due,
@@ -1559,6 +1741,54 @@ public sealed class MySqlWorkStore : IWorkStore
         }
     }
 
+    // The batch enqueue, in one command in the caller's transaction, at its isolation, as EnqueueBatchSql says. A
+    // database error that ends the command reaches the caller as MySqlConnector raises it, and neither the command nor
+    // the transaction is retried. Each row names its request by its position, so the results never depend on the order
+    // in which the rows come back. It keeps the cancellation rule as InOwnTransactionAsync does.
+    private static async Task<IReadOnlyList<WorkEnqueueResult>> EnqueueBatchAsync(
+        MySqlConnection connection,
+        MySqlTransaction transaction,
+        IReadOnlyList<WorkEnqueueRequest> requests,
+        CancellationToken cancellationToken)
+    {
+        await using var enqueue = new MySqlCommand(EnqueueBatchSql(requests.Count), connection, transaction);
+        enqueue.Parameters.Add(new MySqlParameter("@requests", MySqlDbType.JSON) { Value = RequestsJson(requests) });
+
+        try
+        {
+            await using MySqlDataReader reader = await enqueue.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            var results = new WorkEnqueueResult[requests.Count];
+
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                // FOR ORDINALITY counts from 1.
+                int position = (int)reader.GetInt64(0) - 1;
+                WorkEnqueueStatusEnum status;
+
+                if (reader.GetInt64(2) == 1)
+                {
+                    status = WorkEnqueueStatusEnum.Added;
+                }
+                else if (requests[position].Queue.Shape == WorkShapeEnum.Coalescing)
+                {
+                    status = WorkEnqueueStatusEnum.Coalesced;
+                }
+                else
+                {
+                    status = WorkEnqueueStatusEnum.KeyActive;
+                }
+
+                results[position] = new WorkEnqueueResult(status, reader.GetInt64(1));
+            }
+
+            return results;
+        }
+        catch (MySqlException exception) when (cancellationToken.IsCancellationRequested)
+        {
+            throw Cancelled(exception, cancellationToken);
+        }
+    }
+
     // The status of an enqueue into the item of its key, by the state the item had: a dead coalescing item was revived,
     // and so added.
     private static WorkEnqueueStatusEnum FoundStatus(bool coalescing, int state)
@@ -1939,6 +2169,35 @@ public sealed class MySqlWorkStore : IWorkStore
                     writer.WriteStringValue(outcome.Reason);
                 }
 
+                writer.WriteEndArray();
+            }
+
+            writer.WriteEndArray();
+        }
+
+        return Encoding.UTF8.GetString(buffer.WrittenSpan);
+    }
+
+    // The requests of a batch enqueue as the one JSON parameter of EnqueueBatchSql, which reads it with JSON_TABLE: an
+    // array per request of its queue's name, its key, its scope and its payload, each null where it has none, and its
+    // delay in microseconds. Utf8JsonWriter escapes every character outside ASCII, so a text of any character, U+0001
+    // and U+FFFF among them, comes back whole, as in OutcomesJson.
+    private static string RequestsJson(IReadOnlyList<WorkEnqueueRequest> requests)
+    {
+        var buffer = new ArrayBufferWriter<byte>();
+
+        using (var writer = new Utf8JsonWriter(buffer))
+        {
+            writer.WriteStartArray();
+
+            foreach (WorkEnqueueRequest request in requests)
+            {
+                writer.WriteStartArray();
+                writer.WriteStringValue(request.Queue.Name);
+                writer.WriteStringValue(request.Key);
+                writer.WriteStringValue(request.Scope);
+                writer.WriteStringValue(request.Payload);
+                writer.WriteNumberValue(ToMicroseconds(request.Delay ?? TimeSpan.Zero));
                 writer.WriteEndArray();
             }
 

@@ -17,11 +17,11 @@ namespace Moltaro.Work;
 /// <para>
 /// Every method may be called concurrently. The core calls it only with arguments it has checked, so an
 /// implementation checks only what the core cannot, such as the type of the transaction's connection
-/// (<see cref="ArgumentException"/>). <see cref="EnqueueAsync"/> runs on the connection of the caller's transaction,
-/// inside it; a fenced write that ends a hold runs in the transaction it is given, as a paragraph below says, or in one
-/// of its own; <see cref="BeginTransactionAsync"/> begins a transaction that the caller owns;
-/// <see cref="ApplySchemaAsync"/> applies the schema as its provider states; every other method runs on a connection
-/// and in a transaction of its own, at the isolation the provider names.
+/// (<see cref="ArgumentException"/>). <see cref="EnqueueAsync"/> and <see cref="EnqueueManyAsync"/> run on the
+/// connection of the caller's transaction, inside it; a fenced write that ends a hold runs in the transaction it is
+/// given, as a paragraph below says, or in one of its own; <see cref="BeginTransactionAsync"/> begins a transaction
+/// that the caller owns; <see cref="ApplySchemaAsync"/> applies the schema as its provider states; every other method
+/// runs on a connection and in a transaction of its own, at the isolation the provider names.
 /// </para>
 /// <para>
 /// A token that is already cancelled when a method is called gives a cancelled task, and nothing is written. A
@@ -157,6 +157,59 @@ public interface IWorkStore
         string? scope,
         string? payload,
         TimeSpan? delay,
+        CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Enqueues a batch of items through the caller's transaction in one command, with the effects of their single
+    /// enqueues, <see cref="EnqueueAsync"/>, one after another in request order.
+    /// </summary>
+    /// <param name="transaction">
+    /// The caller's open transaction; the command runs on its connection, inside it, at its isolation.
+    /// </param>
+    /// <param name="requests">
+    /// The requests, of any queues and shapes: at least 1 and at most 1,000, each checked by the core as it checks the
+    /// arguments of <see cref="EnqueueAsync"/>. The core never passes an empty list or a <see langword="null"/>
+    /// request.
+    /// </param>
+    /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
+    /// <returns>
+    /// One result per request, in the order of <paramref name="requests"/>: the result that <see cref="EnqueueAsync"/>
+    /// would give that request if the requests were enqueued one after another in their order in the transaction.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// The effects are those of the single enqueues of the requests in request order. A later request of a key
+    /// enqueues into the item that an earlier request of that key added or found: for a coalescing key it changes the
+    /// item as a second single enqueue would, its result <see cref="WorkEnqueueStatusEnum.Coalesced"/>; for a log or
+    /// run key its result is <see cref="WorkEnqueueStatusEnum.KeyActive"/>, and its payload is dropped. An item keeps
+    /// the scope of the request that added it, and a dead coalescing item is revived as a single enqueue revives it,
+    /// its result <see cref="WorkEnqueueStatusEnum.Added"/>. The command carries every value a single enqueue accepts,
+    /// and handles inside it what a single enqueue handles inside its statement, such as the duplicate key of a
+    /// concurrent enqueue that committed.
+    /// </para>
+    /// <para>
+    /// It writes the rows that may be locked in key order, the order of the queue and the key under the provider's
+    /// index of the active keys and its binary collation, computed by its SQL and never by the order of
+    /// <paramref name="requests"/>; the requests of one key in request order. So the ids of new items, and the order in
+    /// which they are claimed, need not follow the request order. Two batch enqueues of shared keys, and a batch
+    /// enqueue and a batch outcome, <see cref="WriteOutcomesAsync"/>, over the same keys, thus never wait for each other
+    /// in a cycle, though on MySQL at REPEATABLE READ or SERIALIZABLE gap locks can still end one of them as a deadlock
+    /// victim, which the caller retries. A caller's transaction that locks the same keys in another order, such as by
+    /// single enqueues out of key order, can deadlock with it, as with another transaction's single enqueues.
+    /// </para>
+    /// <para>
+    /// A database error that ends the command reaches the caller through the task, as the driver's
+    /// <see cref="DbException"/>, and the transaction is as its database leaves it, as for <see cref="EnqueueAsync"/>:
+    /// rolled back, aborted, or with the failed statement alone undone, so that the command's other writes stand until
+    /// the caller rolls the transaction back. The provider retries neither the command nor the transaction.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentException">
+    /// Thrown by the call: the transaction's connection is not one of the provider's database; nothing is written.
+    /// </exception>
+    Task<IReadOnlyList<WorkEnqueueResult>> EnqueueManyAsync(
+        DbTransaction transaction,
+        IReadOnlyList<WorkEnqueueRequest> requests,
         CancellationToken cancellationToken);
 
     /// <summary>

@@ -3,9 +3,10 @@ using System.Data.Common;
 namespace Moltaro.Work.Tests.Doubles;
 
 // The provider of the tests that reach no operation of the store but the enqueue and the requeue: it records its
-// enqueues and answers each with EnqueueResult, or throws EnqueueException by the call, and records its requeues and
-// answers each with RequeueResult. Every other operation throws, because none of those tests reaches one; the tests of
-// a running worker use HandOutWorkStore.
+// enqueues and answers each with EnqueueResult, or throws EnqueueException by the call; it records its batch enqueues
+// and answers each request of one as added, its id its position plus one, or returns EnqueueManyResult when that is
+// set, or throws EnqueueException by the call; and it records its requeues and answers each with RequeueResult. Every
+// other operation throws, because none of those tests reaches one; the tests of a running worker use HandOutWorkStore.
 internal sealed class RecordingWorkStore : IWorkStore
 {
     public List<EnqueueCall> EnqueueCalls { get; } = [];
@@ -20,8 +21,14 @@ internal sealed class RecordingWorkStore : IWorkStore
     public Task<WorkEnqueueResult> EnqueueResult { get; set; } =
         Task.FromResult(new WorkEnqueueResult(WorkEnqueueStatusEnum.Added, 1));
 
-    // When set, what every enqueue throws by the call, after recording it, instead of returning a task.
+    // When set, what every enqueue and every batch enqueue throws by the call, after recording it, instead of returning
+    // a task.
     public Exception? EnqueueException { get; set; }
+
+    public List<EnqueueManyCall> EnqueueManyCalls { get; } = [];
+
+    // When set, the task every batch enqueue returns instead of its answer: a faulted or cancelled task.
+    public Task<IReadOnlyList<WorkEnqueueResult>>? EnqueueManyResult { get; set; }
 
     public Task<WorkEnqueueResult> EnqueueAsync(
         DbTransaction transaction,
@@ -40,6 +47,31 @@ internal sealed class RecordingWorkStore : IWorkStore
         }
 
         return EnqueueResult;
+    }
+
+    public Task<IReadOnlyList<WorkEnqueueResult>> EnqueueManyAsync(
+        DbTransaction transaction,
+        IReadOnlyList<WorkEnqueueRequest> requests,
+        CancellationToken cancellationToken)
+    {
+        EnqueueManyCalls.Add(new EnqueueManyCall(transaction, requests, cancellationToken));
+
+        if (EnqueueException is not null)
+        {
+            throw EnqueueException;
+        }
+
+        if (EnqueueManyResult is not null)
+        {
+            return EnqueueManyResult;
+        }
+
+        WorkEnqueueResult[] results =
+        [
+            .. requests.Select((_, position) => new WorkEnqueueResult(WorkEnqueueStatusEnum.Added, position + 1)),
+        ];
+
+        return Task.FromResult<IReadOnlyList<WorkEnqueueResult>>(results);
     }
 
     public Task ApplySchemaAsync(CancellationToken cancellationToken)

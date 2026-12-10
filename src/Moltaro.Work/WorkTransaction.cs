@@ -38,12 +38,17 @@ namespace Moltaro.Work;
 /// </para>
 /// <para>
 /// An argument error and <see cref="InvalidOperationException"/> for a misuse are thrown by the call, before anything
-/// happens, except a transaction that has ended and that only its driver refuses, as <see cref="EnqueueAsync"/> says;
+/// happens, except a transaction that has ended and that only its driver refuses, as
+/// <see cref="EnqueueAsync(WorkQueue, string, string, string, TimeSpan?, CancellationToken)"/> says;
 /// a failure of the operation is reported by the returned task.
 /// </para>
 /// </remarks>
 public sealed class WorkTransaction
 {
+    // The most requests of one batch enqueue: one command's size, and the locks that one statement takes in the
+    // caller's transaction. A constant that no column fixes, recorded as X6 in docs/work/exceptions.md.
+    private const int MaxRequests = 1000;
+
     // The client that joined the transaction: its store enqueues, its signals wake the workers.
     private readonly WorkClient _client;
 
@@ -176,64 +181,9 @@ public sealed class WorkTransaction
     {
         ArgumentNullException.ThrowIfNull(queue);
 
-        if (EnqueueFailure is not null)
-        {
-            throw new InvalidOperationException(
-                "An earlier enqueue of this transaction failed: roll the transaction back and retry it.");
-        }
+        CheckTransaction();
 
-        // Another connection than the joined one means that the transaction has ended: Microsoft.Data.SqlClient and
-        // MySqlConnector set it to null, and Npgsql may hand a recycled transaction object to a transaction of another
-        // connection. Reading the connection of a disposed transaction may throw ObjectDisposedException, as Npgsql
-        // does: that is the call's own exception.
-        if (!ReferenceEquals(DbTransaction.Connection, Connection))
-        {
-            throw new InvalidOperationException("The transaction has ended: its connection is not the one it was joined with.");
-        }
-
-        if (queue.Shape == WorkShapeEnum.Coalescing)
-        {
-            if (key is null)
-            {
-                throw new ArgumentException("An item of a coalescing queue has a key.", nameof(key));
-            }
-
-            if (payload is not null)
-            {
-                throw new ArgumentException("An item of a coalescing queue carries no payload.", nameof(payload));
-            }
-        }
-        else if (payload is null)
-        {
-            throw new ArgumentException(
-                "An item of a log or run queue carries a payload: pass \"\" for an item without data.",
-                nameof(payload));
-        }
-
-        if (key is not null)
-        {
-            WorkChecks.CheckKeyOrScope(key, nameof(key));
-        }
-
-        if (scope is not null)
-        {
-            WorkChecks.CheckKeyOrScope(scope, nameof(scope));
-
-            if (!queue.Scoped)
-            {
-                throw new ArgumentException($"The queue {queue.Name} is not scoped: its items carry no scope.", nameof(scope));
-            }
-        }
-
-        if (payload is not null)
-        {
-            WorkChecks.CheckPayload(payload, nameof(payload));
-        }
-
-        if (delay is { } wait)
-        {
-            WorkChecks.CheckDelay(wait, nameof(delay));
-        }
+        CheckItem(queue, key, scope, payload, delay, index: null);
 
         if (cancellationToken.IsCancellationRequested)
         {
@@ -257,6 +207,129 @@ public sealed class WorkTransaction
     }
 
     /// <summary>
+    /// Enqueues a batch of items in the transaction, in one command: each exists only if the transaction commits.
+    /// </summary>
+    /// <param name="requests">
+    /// The items, of any queues and shapes, each with the arguments of a single enqueue,
+    /// <see cref="EnqueueAsync(WorkQueue, string, string, string, TimeSpan?, CancellationToken)"/>, and checked as it
+    /// checks them. At most 1,000; an empty list sends nothing and returns an empty list.
+    /// </param>
+    /// <param name="cancellationToken">
+    /// Ends the wait for the database. A token that is already cancelled gives a cancelled task, and nothing is
+    /// written.
+    /// </param>
+    /// <returns>
+    /// One result per request, in the order of <paramref name="requests"/>: the result that its single enqueue would
+    /// give if the requests were enqueued one after another in that order, as the single enqueue describes its results.
+    /// </returns>
+    /// <remarks>
+    /// <para>
+    /// After its checks the call hands the requests to <see cref="IWorkStore.EnqueueManyAsync"/>, which writes them in
+    /// one command on the transaction's connection at the transaction's isolation, and remembers each of their queues,
+    /// so that <see cref="WakeAsync"/> sets the signal of each queue once after the commit.
+    /// </para>
+    /// <para>
+    /// The effects are those of the single enqueues of the requests in request order: a later request of a coalescing
+    /// key changes the item of an earlier one as a second single enqueue would; a log or run key whose item an earlier
+    /// request added gives <see cref="WorkEnqueueStatusEnum.KeyActive"/>, and that request's payload is dropped; an item
+    /// keeps the scope of the request that added it; a dead coalescing item is revived as a single enqueue revives it.
+    /// The ids of new items, and so the order in which they are claimed, need not follow the request order: the
+    /// provider writes the rows that may be locked in the order of their queues and keys, among the requests of one
+    /// call, so that two batch enqueues of shared keys never wait for each other in a cycle, though on MySQL at
+    /// REPEATABLE READ or SERIALIZABLE gap locks can still end one of them as a deadlock victim, which the caller
+    /// retries.
+    /// </para>
+    /// <para>
+    /// Every request is checked before anything is written: an invalid request writes nothing and leaves the
+    /// transaction open, as an invalid single enqueue does. A database error reaches the caller through the task, as
+    /// for a single enqueue, and the transaction is as its database leaves it: rolled back, aborted, or with the failed
+    /// statement alone undone, so that the call's other writes stand until the caller rolls the transaction back.
+    /// Once the task failed or was cancelled, the transaction takes no more enqueues, and the caller rolls it back and
+    /// retries it.
+    /// </para>
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">
+    /// Thrown by the call: <paramref name="requests"/> is <see langword="null"/>; or a request, or its queue, is
+    /// <see langword="null"/>, with the <see cref="ArgumentException.ParamName"/> <c>requests</c> and a message that
+    /// names the request's index.
+    /// </exception>
+    /// <exception cref="InvalidOperationException">
+    /// Thrown by the call, or reported by the task, as by the single enqueue.
+    /// </exception>
+    /// <exception cref="ObjectDisposedException">Thrown by the call, as by the single enqueue.</exception>
+    /// <exception cref="ArgumentException">
+    /// Thrown by the call: a request breaks a check of the single enqueue, with the
+    /// <see cref="ArgumentException.ParamName"/> <c>requests</c> and a message that names the request's index and its
+    /// argument. The requests are checked in their order, each by the single enqueue's checks in its order, after the
+    /// checks of the list and of the transaction. After the checks of every request, the provider refuses a transaction
+    /// whose connection is not one of its database, with the <see cref="ArgumentException.ParamName"/>
+    /// <c>transaction</c>. An argument error writes nothing and leaves the transaction open.
+    /// </exception>
+    /// <exception cref="ArgumentOutOfRangeException">
+    /// Thrown by the call: <paramref name="requests"/> holds more than 1,000 requests; or a request's delay is negative
+    /// or above 3650 days, with the <see cref="ArgumentException.ParamName"/> <c>requests</c> and a message that names
+    /// the request's index. It writes nothing and leaves the transaction open.
+    /// </exception>
+    /// <exception cref="DbException">Reported by the task: the database failed; the driver's exception.</exception>
+    /// <exception cref="OperationCanceledException">
+    /// Reported by the task: <paramref name="cancellationToken"/> was cancelled.
+    /// </exception>
+    public Task<IReadOnlyList<WorkEnqueueResult>> EnqueueAsync(
+        IReadOnlyList<WorkEnqueueRequest> requests,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(requests);
+
+        if (requests.Count > MaxRequests)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(requests),
+                requests.Count,
+                $"A batch enqueue takes at most {MaxRequests} requests: split a longer list.");
+        }
+
+        CheckTransaction();
+
+        // A copy, so that the store gets the requests that were checked even if the caller's list changes later.
+        WorkEnqueueRequest[] batch = [.. requests];
+
+        for (int index = 0; index < batch.Length; index++)
+        {
+            WorkEnqueueRequest? request = batch[index];
+
+            if (request is null)
+            {
+                throw new ArgumentNullException(nameof(requests), $"Request {index} is null.");
+            }
+
+            if (request.Queue is null)
+            {
+                throw new ArgumentNullException(nameof(requests), $"Request {index} has no queue.");
+            }
+
+            CheckItem(request.Queue, request.Key, request.Scope, request.Payload, request.Delay, index);
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<IReadOnlyList<WorkEnqueueResult>>(cancellationToken);
+        }
+
+        if (batch.Length == 0)
+        {
+            return Task.FromResult<IReadOnlyList<WorkEnqueueResult>>([]);
+        }
+
+        // As for a single enqueue, what the store throws by the call wrote nothing and leaves the transaction open.
+        Task<IReadOnlyList<WorkEnqueueResult>> enqueue = _client.Store.EnqueueManyAsync(
+            DbTransaction,
+            batch,
+            cancellationToken);
+
+        return RememberAsync(enqueue, batch);
+    }
+
+    /// <summary>
     /// Wakes the workers after the application committed the transaction: sets the signal of every queue that a
     /// successful enqueue of this transaction reached.
     /// </summary>
@@ -276,7 +349,9 @@ public sealed class WorkTransaction
     /// The library cannot tell from the transaction whether it was committed. A call before the commit wakes workers
     /// that do not see the item yet, and the item then waits at most their idle bound. After a rollback the application
     /// does not call it, because it would wake the workers for nothing. After a failed enqueue the application rolls
-    /// the transaction back and retries it, as <see cref="EnqueueAsync"/> says, so it does not call it either.
+    /// the transaction back and retries it, as
+    /// <see cref="EnqueueAsync(WorkQueue, string, string, string, TimeSpan?, CancellationToken)"/> says, so it does not
+    /// call it either.
     /// </para>
     /// </remarks>
     /// <exception cref="ObjectDisposedException">
@@ -294,6 +369,95 @@ public sealed class WorkTransaction
         }
 
         return SetSignalsAsync(cancellationToken);
+    }
+
+    // The checks of the transaction that both enqueues make before the checks of their arguments.
+    private void CheckTransaction()
+    {
+        if (EnqueueFailure is not null)
+        {
+            throw new InvalidOperationException(
+                "An earlier enqueue of this transaction failed: roll the transaction back and retry it.");
+        }
+
+        // Another connection than the joined one means that the transaction has ended: Microsoft.Data.SqlClient and
+        // MySqlConnector set it to null, and Npgsql may hand a recycled transaction object to a transaction of another
+        // connection. Reading the connection of a disposed transaction may throw ObjectDisposedException, as Npgsql
+        // does: that is the call's own exception.
+        if (!ReferenceEquals(DbTransaction.Connection, Connection))
+        {
+            throw new InvalidOperationException("The transaction has ended: its connection is not the one it was joined with.");
+        }
+    }
+
+    // The checks of one item's arguments, in the single enqueue's order. The single enqueue passes no index, and each
+    // exception names the argument; the batch enqueue passes the request's index, and each exception names the list,
+    // its message the request and the argument.
+    private static void CheckItem(WorkQueue queue, string? key, string? scope, string? payload, TimeSpan? delay, int? index)
+    {
+        if (queue.Shape == WorkShapeEnum.Coalescing)
+        {
+            if (key is null)
+            {
+                throw new ArgumentException(
+                    MessageStart(index, nameof(key)) + "An item of a coalescing queue has a key.",
+                    ParamName(index, nameof(key)));
+            }
+
+            if (payload is not null)
+            {
+                throw new ArgumentException(
+                    MessageStart(index, nameof(payload)) + "An item of a coalescing queue carries no payload.",
+                    ParamName(index, nameof(payload)));
+            }
+        }
+        else if (payload is null)
+        {
+            throw new ArgumentException(
+                MessageStart(index, nameof(payload))
+                + "An item of a log or run queue carries a payload: pass \"\" for an item without data.",
+                ParamName(index, nameof(payload)));
+        }
+
+        if (key is not null)
+        {
+            WorkChecks.CheckKeyOrScope(key, ParamName(index, nameof(key)), MessageStart(index, nameof(key)));
+        }
+
+        if (scope is not null)
+        {
+            WorkChecks.CheckKeyOrScope(scope, ParamName(index, nameof(scope)), MessageStart(index, nameof(scope)));
+
+            if (!queue.Scoped)
+            {
+                throw new ArgumentException(
+                    MessageStart(index, nameof(scope)) + $"The queue {queue.Name} is not scoped: its items carry no scope.",
+                    ParamName(index, nameof(scope)));
+            }
+        }
+
+        if (payload is not null)
+        {
+            WorkChecks.CheckPayload(payload, ParamName(index, nameof(payload)), MessageStart(index, nameof(payload)));
+        }
+
+        if (delay is { } wait)
+        {
+            WorkChecks.CheckDelay(wait, ParamName(index, nameof(delay)), MessageStart(index, nameof(delay)));
+        }
+    }
+
+    // The ParamName of a check of an item's argument: the argument's own in a single enqueue, the list's in a batch.
+    private static string ParamName(int? index, string argument)
+    {
+        return index is null ? argument : "requests";
+    }
+
+    // The start of the message of a check of an item's argument: nothing in a single enqueue, the request and the
+    // argument in a batch.
+    private static string MessageStart(int? index, string argument)
+    {
+        return index is null ? "" : $"Request {index}, its {argument}: ";
     }
 
     // Awaits the store's enqueue; a success remembers the queue for WakeAsync, a failure or a cancellation closes the
@@ -315,6 +479,32 @@ public sealed class WorkTransaction
         _signalKeys.Add(queue.SignalKey);
 
         return result;
+    }
+
+    // Awaits the store's batch enqueue, as RememberAsync awaits a single one: a success remembers every queue of the
+    // batch.
+    private async Task<IReadOnlyList<WorkEnqueueResult>> RememberAsync(
+        Task<IReadOnlyList<WorkEnqueueResult>> enqueue,
+        WorkEnqueueRequest[] batch)
+    {
+        IReadOnlyList<WorkEnqueueResult> results;
+
+        try
+        {
+            results = await enqueue.ConfigureAwait(false);
+        }
+        catch (Exception exception)
+        {
+            EnqueueFailure = exception;
+            throw;
+        }
+
+        foreach (WorkEnqueueRequest request in batch)
+        {
+            _signalKeys.Add(request.Queue.SignalKey);
+        }
+
+        return results;
     }
 
     // Sets each queue's key once, one after the other. The result of a set is not read: a set that the host did not

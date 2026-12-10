@@ -4,8 +4,8 @@ The documents of Moltaro.Work, in the order to read them:
 
 1. [README.md](../README.md): what the library is and why, how mature it is, the install,
    the quick start, the shapes, the samples and the figures.
-2. [The guide](guide.md): what each database needs, the options and their defaults, the
-   handler's rules, deployment, the log lines, the metrics and every limitation.
+2. [The guide](guide.md): what each database needs, the options and their defaults,
+   enqueueing, the handler's rules, deployment, the log lines, the metrics and every limitation.
 3. [The three shapes](explanations/shapes.md): what an item of each shape means, what a
    second enqueue does and what remains after success.
 4. [How an item is claimed, leased and fenced](explanations/claim-lease-fence.md).
@@ -13,7 +13,8 @@ The documents of Moltaro.Work, in the order to read them:
 6. [How a handler's writes commit with its item](explanations/handler-transaction.md): one
    transaction for the handler's writes and the outcome of its attempt.
 7. [How a worker runs a batch](explanations/batches.md): one claim, one call of a batch
-   handler per lane and one fenced command for the outcomes of its items.
+   handler per lane and one fenced command for the outcomes of its items, and how a batch
+   enqueue writes many items in one command.
 8. [How the library is built](explanations/architecture.md): the packages and what each
    depends on.
 9. [Storage](storage.md): the provider contract, what the schemas of PostgreSQL, SQL Server

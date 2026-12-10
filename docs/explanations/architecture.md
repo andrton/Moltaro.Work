@@ -48,9 +48,9 @@ provider and, in a generic host, on the hosting package; nothing of the library 
 ## Inside the core
 
 - **The public contract.** The queue declaration, `WorkQueue`; the client, `WorkClient`, and
-  the transaction it joins, `WorkTransaction`, for enqueues and the wake; the handlers,
-  `IWorkHandler` for one item per call and `IWorkBatchHandler` for a batch of items, and their
-  result; the options and the results; and the provider contract, `IWorkStore`.
+  the transaction it joins, `WorkTransaction`, for enqueues, one or a batch, and the wake; the
+  handlers, `IWorkHandler` for one item per call and `IWorkBatchHandler` for a batch of items, and
+  their result; the options and the results; and the provider contract, `IWorkStore`.
 - **The worker.** `WorkWorker` claims, runs handlers on its lanes, keeps their leases, writes
   their outcomes, takes the reports of dead items and runs them on its lanes too, deletes expired
   items and waits for its queue's signal. In a queue whose `HandleInTransaction` is on, it begins a
@@ -65,7 +65,8 @@ provider and, in a generic host, on the hosting package; nothing of the library 
 
 ## The boundary between the core and a provider
 
-`IWorkStore` is the provider contract: enqueue, claim, heartbeat, the begin of a handler's
+`IWorkStore` is the provider contract: enqueue, one item or a batch in one command
+(`EnqueueManyAsync`), claim, heartbeat, the begin of a handler's
 transaction, the fenced writes, in that transaction or in one of the store's own, the outcomes of
 a batch in one command, requeue, the
 look, the delete of expired items, the take and the completion of the reports of dead items, and

@@ -188,6 +188,28 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
+    public Task<IReadOnlyList<WorkEnqueueResult>> EnqueueManyAsync(
+        DbTransaction transaction,
+        IReadOnlyList<WorkEnqueueRequest> requests,
+        CancellationToken cancellationToken)
+    {
+        // Checked by the call, as EnqueueAsync checks it.
+        if (transaction is not NpgsqlTransaction npgsqlTransaction || transaction.Connection is not NpgsqlConnection connection)
+        {
+            throw new ArgumentException(
+                "The transaction's connection is not one of Npgsql: the PostgreSQL store enqueues only on PostgreSQL.",
+                nameof(transaction));
+        }
+
+        if (cancellationToken.IsCancellationRequested)
+        {
+            return Task.FromCanceled<IReadOnlyList<WorkEnqueueResult>>(cancellationToken);
+        }
+
+        return EnqueueBatchAsync(connection, npgsqlTransaction, requests, cancellationToken);
+    }
+
+    /// <inheritdoc/>
     public Task<WorkClaimResult> ClaimAsync(
         WorkQueue queue,
         int count,
@@ -675,6 +697,165 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         WorkEnqueueStatusEnum status = reader.GetBoolean(1) ? WorkEnqueueStatusEnum.Added : WorkEnqueueStatusEnum.KeyActive;
 
         return new WorkEnqueueResult(status, id);
+    }
+
+    // The requests of a batch enqueue, from the arrays of EnqueueBatchAsync, one element per request, which unnest ...
+    // WITH ORDINALITY numbers from 1 as their position. The requests of one key fold into the write of the first, its
+    // lead, as single enqueues in request order would leave the item: the lead decides whether an item is added, with
+    // its scope and its payload, and a later request only enqueues into that item. For a coalescing key that is the
+    // earliest due time, so the lead writes the shortest delay of its key; for a log or run key a later request
+    // changes nothing. A request without a key is its own lead. A coalescing request carries no payload and a log or
+    // run request always one, as the core passes them. Queues and keys take the collation "C" of their columns, so that
+    // they are grouped, and sorted, as the index of the active keys holds them.
+    private const string BatchRequests =
+        """
+        WITH listed AS (
+            SELECT queue COLLATE "C" AS queue, item_key COLLATE "C" AS item_key, scope, payload, delay, position
+            FROM unnest(@queues, @keys, @scopes, @payloads, @delays)
+                WITH ORDINALITY AS listed (queue, item_key, scope, payload, delay, position)
+        ),
+        request AS (
+            SELECT position, queue, item_key, scope, payload,
+                CASE WHEN item_key IS NULL THEN position ELSE min(position) OVER key_requests END AS lead_position,
+                CASE WHEN payload IS NULL THEN min(delay) OVER key_requests ELSE delay END AS delay
+            FROM listed
+            WINDOW key_requests AS (PARTITION BY queue, item_key)
+        )
+        """;
+
+    // The first statement of a batch enqueue: the upsert of every lead in one INSERT, as the single enqueue of its
+    // shape upserts it, UpsertCoalescingSql or UpsertWithPayloadSql. Its rows are inserted, and its conflicting rows
+    // locked, in the order of the queue and the key, the order of the index of the active keys, which ORDER BY gives
+    // the insert; the requests without a key come last in their queue and conflict with nothing. One INSERT affects each
+    // row once, and the leads have one row per key, so the statement never meets a row twice. A coalescing lead changes
+    // the item of its key while it waits or is held; a log or run lead sets nothing on the active item of its key but
+    // locks it and returns it; a dead coalescing item is locked and not returned, for the second statement to revive.
+    // Each lead's id is drawn first, so that the item it added is the one that comes back with that id.
+    //
+    // It returns a row per request, by its position: the id of the item that its lead added or found, null for a
+    // request of a dead coalescing key, and whether the request added the item, which only a lead does.
+    private const string EnqueueBatchSql =
+        $"""
+        {BatchRequests},
+        candidate AS (
+            SELECT nextval(pg_get_serial_sequence('moltaro_work_item', 'id')) AS id, position, queue, item_key, scope, payload, delay
+            FROM request
+            WHERE position = lead_position
+        ),
+        written AS (
+            INSERT INTO moltaro_work_item AS item (id, queue, state, item_key, active_key, scope, payload, due_at, enqueued_at)
+            OVERRIDING SYSTEM VALUE
+            SELECT
+                id,
+                queue,
+                1,
+                item_key,
+                item_key,
+                scope,
+                payload,
+                statement_timestamp() + delay * interval '1 microsecond',
+                statement_timestamp()
+            FROM candidate
+            ORDER BY queue, item_key
+            ON CONFLICT (queue, active_key) WHERE active_key IS NOT NULL
+            DO UPDATE SET
+                due_at = CASE
+                    WHEN excluded.payload IS NULL AND item.state = 1 AND item.attempts = 0 THEN least(item.due_at, excluded.due_at)
+                    ELSE item.due_at
+                END,
+                again_due_at = CASE
+                    WHEN excluded.payload IS NULL AND item.state = 2 THEN least(item.again_due_at, excluded.due_at)
+                    ELSE item.again_due_at
+                END
+            WHERE item.state IN (1, 2)
+            RETURNING item.id, item.queue, item.active_key
+        )
+        SELECT request.position, coalesce(added.id, found.id), added.id IS NOT NULL AND request.position = request.lead_position
+        FROM request
+        JOIN candidate ON candidate.position = request.lead_position
+        LEFT JOIN written AS added ON added.id = candidate.id
+        LEFT JOIN written AS found ON found.queue = candidate.queue AND found.active_key = candidate.item_key;
+        """;
+
+    // The second statement of a batch enqueue, sent where a request is coalescing: it revives the dead items of the
+    // coalescing keys, which the first statement locked, as ReviveCoalescingSql revives one, at the lead's delay. It
+    // returns a row per request of each revived key: the item's id, and whether the request revived it, which only the
+    // lead does. A coalescing item that is neither waiting nor held is dead, and an item that the first statement
+    // added is waiting.
+    private const string ReviveBatchSql =
+        $"""
+        {BatchRequests},
+        revived AS (
+            UPDATE moltaro_work_item AS item
+            SET state = 1,
+                due_at = statement_timestamp() + request.delay * interval '1 microsecond',
+                attempts = 0,
+                finished_at = NULL
+            FROM request
+            WHERE request.position = request.lead_position AND request.payload IS NULL
+                AND item.queue = request.queue AND item.active_key = request.item_key AND item.state NOT IN (1, 2)
+            RETURNING item.id, request.position
+        )
+        SELECT request.position, revived.id, request.position = revived.position
+        FROM request
+        JOIN revived ON revived.position = request.lead_position;
+        """;
+
+    // The batch enqueue, in one command of one or two statements in the caller's transaction, at its isolation, as
+    // EnqueueBatchSql and ReviveBatchSql say. A database error that ends either reaches the caller as Npgsql raises it,
+    // and neither the command nor the transaction is retried. Each row names its request by its position, so the
+    // results never depend on the order in which the rows come back.
+    private static async Task<IReadOnlyList<WorkEnqueueResult>> EnqueueBatchAsync(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
+        IReadOnlyList<WorkEnqueueRequest> requests,
+        CancellationToken cancellationToken)
+    {
+        bool anyCoalescing = requests.Any(request => request.Queue.Shape == WorkShapeEnum.Coalescing);
+        string sql = anyCoalescing ? EnqueueBatchSql + ReviveBatchSql : EnqueueBatchSql;
+
+        await using var enqueue = new NpgsqlCommand(sql, connection, transaction);
+        enqueue.Parameters.Add(new NpgsqlParameter<string[]>("queues", [.. requests.Select(request => request.Queue.Name)]));
+        enqueue.Parameters.Add(new NpgsqlParameter<string?[]>("keys", [.. requests.Select(request => request.Key)]));
+        enqueue.Parameters.Add(new NpgsqlParameter<string?[]>("scopes", [.. requests.Select(request => request.Scope)]));
+        enqueue.Parameters.Add(new NpgsqlParameter<string?[]>("payloads", [.. requests.Select(request => request.Payload)]));
+        enqueue.Parameters.Add(new NpgsqlParameter<long[]>("delays", [.. requests.Select(request => ToMicroseconds(request.Delay ?? TimeSpan.Zero))]));
+
+        await using NpgsqlDataReader reader = await enqueue.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var results = new WorkEnqueueResult[requests.Count];
+
+        do
+        {
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                // A request of a dead coalescing key has no id from the first statement; the second reports it.
+                if (reader.IsDBNull(1))
+                {
+                    continue;
+                }
+
+                // WITH ORDINALITY counts from 1.
+                int position = (int)reader.GetInt64(0) - 1;
+                results[position] = new WorkEnqueueResult(
+                    BatchStatus(requests[position].Queue.Shape, reader.GetBoolean(2)),
+                    reader.GetInt64(1));
+            }
+        }
+        while (await reader.NextResultAsync(cancellationToken).ConfigureAwait(false));
+
+        return results;
+    }
+
+    // The status of a request of a batch enqueue: added where it added or revived the item, and otherwise coalesced or
+    // dropped beside the active item of its key, by the shape of its queue.
+    private static WorkEnqueueStatusEnum BatchStatus(WorkShapeEnum shape, bool added)
+    {
+        if (added)
+        {
+            return WorkEnqueueStatusEnum.Added;
+        }
+
+        return shape == WorkShapeEnum.Coalescing ? WorkEnqueueStatusEnum.Coalesced : WorkEnqueueStatusEnum.KeyActive;
     }
 
     // The claim of an unscoped queue, in one statement. Each source of claimable items is read in its own order through
