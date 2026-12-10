@@ -333,9 +333,8 @@ at every look, besides the look at each idle bound:
   its free lanes;
 - after every batch of a delete pass.
 
-At a queue that keeps 20,000 dead items and nothing waiting, a look took 4.2 ms on PostgreSQL,
-6.7 ms on SQL Server and 4.5 ms on MySQL. At an empty queue it took 1.6, 3.5 and 3.1 ms. Both ran
-on the machine of [Performance](../README.md#performance).
+[README's Performance](../README.md#performance) gives the time of this look at a queue that keeps
+20,000 dead items, and at an empty queue.
 
 ### A fenced write in a given transaction
 

@@ -11,8 +11,9 @@ namespace Moltaro.Work.Measurements;
 // The times of concept section 9 on one provider, written as one block: a head that names the machine, the server and
 // the driver, then one line per figure, then the outcome of the owner's rule on the index of scoped queues, then the
 // cost of the handler's transaction, which HandlerTransactionMeasurement measures, and what a batch handler saves,
-// which BatchHandlerMeasurement measures. The times count no statement: the conformance suite asserts each count. Everything goes through the public API, as an application does it, on a
-// database of the program's own, and a worker waits on an in-process SignalHost, as sample 03 does.
+// which BatchHandlerMeasurement measures. The times count no statement: the conformance suite asserts each count.
+// Everything goes through the public API, as an application does it, on a database of the program's own, and a worker
+// waits on an in-process SignalHost, as sample 03 does.
 internal sealed class ProviderMeasurement
 {
     // The items of each figure of a time: each is measured alone, against an idle worker.
@@ -282,8 +283,8 @@ internal sealed class ProviderMeasurement
     }
 
     // Writes a backlog of BacklogItems as WriteBacklogAsync does, by the same Writers transactions at once, each
-    // enqueuing its share in batch enqueues of RequestsPerEnqueue requests instead of one enqueue per item: its 5,000
-    // items are five full calls. Returns the enqueues per second.
+    // enqueuing its share in batch enqueues of RequestsPerEnqueue requests instead of one enqueue per item, the last one
+    // with what is left. Returns the enqueues per second.
     private async Task<double> WriteBatchBacklogAsync(WorkQueue queue, CancellationToken cancellationToken)
     {
         long startedAt = Stopwatch.GetTimestamp();
@@ -304,6 +305,11 @@ internal sealed class ProviderMeasurement
                     await work.EnqueueAsync(requests, cancellationToken);
                     requests = [];
                 }
+            }
+
+            if (requests.Count > 0)
+            {
+                await work.EnqueueAsync(requests, cancellationToken);
             }
 
             await transaction.CommitAsync(cancellationToken);

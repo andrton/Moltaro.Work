@@ -17,7 +17,7 @@ What is new, on all three databases:
 
 Fixed:
 
-- On SQL Server, an enqueue whose wait for a lock passes the caller's `LOCK_TIMEOUT` now fails with error 1222. Since 0.1.0, its loop went round again instead, for as long as the other transaction held the lock.
+- On SQL Server, an enqueue of a key whose item another transaction locks now fails with error 1222 once its wait passes the caller's `LOCK_TIMEOUT`. Since 0.1.0, its loop went round again instead, for as long as that transaction held the item.
 
 Changes of the public contract that an application of 0.4 may meet:
 

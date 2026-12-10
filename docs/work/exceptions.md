@@ -75,7 +75,7 @@ An entry is a table:
 | **Why** | One command's size, and the locks that one statement takes in the caller's transaction, a bound the claim shares |
 | **Kept small by** | A caller splits a longer list into several calls in the same transaction |
 | **Approved** | By the owner, 8 December 2026, with the contract of the batch enqueue |
-| **Since** | Release 0.5.0 |
+| **Since** | Epic 4, S3 |
 | **Until** | Permanent |
 
 ## Approved, not in force yet

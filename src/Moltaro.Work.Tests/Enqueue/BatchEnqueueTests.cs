@@ -4,11 +4,11 @@ using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.Tests.Enqueue;
 
-// The batch enqueue, WorkTransaction.EnqueueAsync of a list (the guide's A batch enqueue): the checks of the list, of the transaction
-// and of each request, in that order, each request checked as a single enqueue checks its arguments and named by its
-// index, so that an invalid request writes nothing; the requests in one call of the store, their results in their
-// order; and the wake after the commit, once per queue. As in EnqueueTests, a test of a check breaks the check it names
-// and every later one, and the store shows that nothing reached it.
+// The batch enqueue, WorkTransaction.EnqueueAsync of a list (the guide's A batch enqueue): the checks of the list, of
+// the transaction and of each request, in that order, each request checked as a single enqueue checks its arguments
+// and named by its index, so that an invalid request writes nothing; the requests in one call of the store, their
+// results in their order; and the wake after the commit, once per queue. As in EnqueueTests, a test of a check breaks
+// the check it names and every later one, and the store shows that nothing reached it.
 public sealed class BatchEnqueueTests : IAsyncDisposable
 {
     private static readonly WorkQueue Balances = new("balances", WorkShapeEnum.Coalescing);

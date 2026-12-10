@@ -48,6 +48,8 @@ settings do not fit. The guide's
 say what else each database needs. A database of 0.1 is brought to schema version 2, by
 `ApplySchemaAsync` or by the script of version 2, before the workers of 0.2 or later start: see
 [Upgrading from 0.1](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/docs/guide.md#upgrading-from-01).
+An upgrade updates every Moltaro.Work package of a process together, as the guide's
+[Upgrading](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/docs/guide.md#upgrading) says.
 
 ## Use
 

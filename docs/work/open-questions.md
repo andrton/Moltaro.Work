@@ -62,7 +62,7 @@ No question is open.
 | **Question** | When the stop, or a claim that the heartbeat refused before the attempt timeout, cancels a batch's call, does the batch write each item as a stopping worker writes an attempt today, a returned `Completed` completed and a `Defer` deferred and every other claim still held released with its attempt given back, or does it release every claim still held, whatever the results? |
 | **Until answered** | – |
 | **Decides** | The owner |
-| **Answered** | 8 December 2026, by the owner: as a stopping worker writes an attempt today, per item. The rule lives in the remarks of `IWorkBatchHandler` and in the guide's "When the call is cancelled". |
+| **Answered** | 8 December 2026, by the owner: as a stopping worker writes an attempt today, per item. The rule lives in the documentation of `IWorkBatchHandler.HandleAsync` and of `WorkWorker.RunAsync`, and in the guide's "When the call is cancelled". |
 
 ### Q12. A due time that a busy worker alone knows
 

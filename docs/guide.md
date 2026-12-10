@@ -1013,15 +1013,22 @@ up. The changelog's section of each version lists the changes of its public cont
   two new members of `IWorkStore`. It fails with a `TypeLoadException` where the process first
   creates its store, and the message names a member that has no implementation.
 - **Side by side, and back.** Processes of 0.4 and 0.5 work side by side on version 2:
-  - a worker of 0.5 claims, renews and writes single outcomes with the statements of 0.4;
+  - a worker of 0.5 claims, renews and writes single outcomes as a worker of 0.4 does: the same
+    rows, locked in the same order;
   - the outcome command of a batch writes the rows that the single writes write;
   - a batch enqueue writes the rows of single enqueues, which a worker of 0.4 runs.
 
   A rollback to 0.4 needs nothing of the database.
 - **Moving a queue to a batch handler.** Replace the queue's `AddWorkWorker` with
-  `AddWorkBatchWorker`, because a container takes one worker per queue. During the rollout, the
-  processes of 0.4 keep their single-item workers of the queue beside the batch workers of 0.5. A
-  queue whose `HandleInTransaction` is on has no batch worker.
+  `AddWorkBatchWorker`, because a container takes one worker per queue:
+  - its handler implements `IWorkBatchHandler`;
+  - its options set `BatchSize`, which is 1 by default, so a worker that leaves it gets one item
+    per call;
+  - `Lanes` × `BatchSize` is at most 1,000, or the start fails.
+
+  [Batch handlers](#batch-handlers) says more. During the rollout, the processes of 0.4 keep their
+  single-item workers of the queue beside the batch workers of 0.5. A queue whose
+  `HandleInTransaction` is on has no batch worker.
 - **A class that implements `IWorkStore`**, such as a store, a decorator or a test double,
   implements `WriteOutcomesAsync` and `EnqueueManyAsync`. Both are required and have no default.
   Built against 0.4 and not rebuilt, it fails with the same `TypeLoadException`.
