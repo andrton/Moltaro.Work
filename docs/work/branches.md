@@ -102,7 +102,10 @@ only documents: a required check that does not run would block the pull request.
   version of local builds, to the next patch with `-dev`, for example `0.1.2-dev` for
   0.1.1, so that a local build never sorts below a release, and adds the version's section
   to [`CHANGELOG.md`](../../CHANGELOG.md): what changed for a user and which versions are
-  supported. Then, with `main` green, tag the commit and push the tag. The
+  supported. The same pull request moves the links of
+  [`src/PackageReadme.md`](../../src/PackageReadme.md) to the version's tag, so that the
+  package page on nuget.org shows the documents of its version. Then, with `main` green, tag
+  the commit and push the tag. The
   [Publish](../../.github/workflows/publish.yml) workflow builds, tests and packs that commit
   with the version of the tag and pushes the packages to nuget.org; it refuses a tag that is
   not on `main`, and one whose version has no section in the changelog. There is no stored
