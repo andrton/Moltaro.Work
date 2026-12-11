@@ -205,6 +205,9 @@ request, with the effects and results of the single enqueues.
 On MySQL that command still runs seven statements per request. It passes the requests through a
 temporary table, for which the user needs the right CREATE TEMPORARY TABLES.
 
+On SQL Server that command enqueues the requests one at a time, in a loop inside the command. It
+saves the round trips of single enqueues, not their statements.
+
 [README's Performance](../README.md#performance) shows the enqueues per second of batch enqueues of
 1,000 requests on each database, beside single enqueues.
 
