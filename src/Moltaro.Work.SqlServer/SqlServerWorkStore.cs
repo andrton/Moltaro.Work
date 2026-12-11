@@ -574,14 +574,18 @@ public sealed class SqlServerWorkStore : IWorkStore
     // row would deadlock with a write that holds the row and changes the entry. A delete locks the row and the entry
     // WITH (READPAST) and waits for neither; a requeue locks a dead item's row, for which no transaction that holds an
     // entry waits. The index seek is forced, because a scan would lock and wait for the rows of other keys and queues,
-    // and its filter is repeated, so that the index serves the parameter of the key. The read locks the key's entry and
-    // never a page of the index (ROWLOCK). SQL Server may lock pages for a read whose plan expects many rows, and a plan
-    // compiled for a key that it does not know expects every item of the queue, because the optimizer does not take a
-    // filtered index as unique: the plan of a batch enqueue, whose loop reads variables of its batch, and that of any
-    // enqueue under PARAMETER_SNIFFING OFF. In a large queue such a read waits for every transaction that added an entry
-    // on its page, and they wait for the entries it added on theirs: concurrent enqueues of distinct keys deadlock.
-    // Under SNAPSHOT an item added after the transaction's snapshot is not the update's to see, so an update that finds
-    // no row is made again WITH (READCOMMITTEDLOCK); an item that changed after it fails with an update conflict (3960).
+    // and its filter is repeated, so that the index serves the parameter of the key. Under SNAPSHOT an item added after
+    // the transaction's snapshot is not the update's to see, so an update that finds no row is made again WITH
+    // (READCOMMITTEDLOCK); an item that changed after it fails with an update conflict (3960).
+    //
+    // Every read that locks a key's entry in the index of the active keys and may wait for it locks that entry and
+    // never a page of the index (ROWLOCK): the enqueue's read here, and the read WITH (UPDLOCK) of a write of the
+    // holder, in LockKeyEntry and in the loop of WriteOutcomesSql. SQL Server may lock pages for a read whose plan
+    // expects many rows, and a plan compiled for a key that it does not know expects every item of the queue, because
+    // the optimizer does not take a filtered index as unique: the plan of each of these reads that takes the key from a
+    // variable of its batch, all but the single enqueue's, and of any of them under PARAMETER_SNIFFING OFF. In a large
+    // queue such a page lock waits for every transaction that added or locked an entry on that page, while they wait
+    // for the entries it locked on theirs: concurrent enqueues and writes of distinct keys deadlock.
     //
     // Two transactions that both found no item race to add one: the insert of the second waits for the first one's key
     // in the unique index and, once that committed, fails with a duplicate key, which the batch catches, and the loop
@@ -1234,13 +1238,13 @@ public sealed class SqlServerWorkStore : IWorkStore
     // identity in the order of its ORDER BY. An item that is gone has no row to record, and its outcome is refused.
     //
     // The loop then locks the recorded items one at a time, in that order, as a single write locks its item: the entry
-    // of the key in the unique index of the active keys WITH (UPDLOCK), as LockKeyEntry does, then the item's row WITH
-    // (UPDLOCK), which waits for a transaction that locks it, such as a caller's enqueue of the key, and judges its
-    // latest committed version. held marks an item still held with the claim's fence, and again_due_at records the mark
-    // that the row has then, so that a mark that an enqueue committed meanwhile is the one kept or applied, and the
-    // current holder is never refused for the lock. One statement that locked every row would lock them in the order of
-    // its plan, which no ORDER BY fixes; the loop fixes it. Every item is locked before an item, a report or a scope row
-    // is written, and the locks are kept until the commit.
+    // of the key in the unique index of the active keys WITH (UPDLOCK, ROWLOCK), as LockKeyEntry does, then the item's
+    // row WITH (UPDLOCK), which waits for a transaction that locks it, such as a caller's enqueue of the key, and
+    // judges its latest committed version. held marks an item still held with the claim's fence, and again_due_at
+    // records the mark that the row has then, so that a mark that an enqueue committed meanwhile is the one kept or
+    // applied, and the current holder is never refused for the lock. One statement that locked every row would lock
+    // them in the order of its plan, which no ORDER BY fixes; the loop fixes it. Every item is locked before an item, a
+    // report or a scope row is written, and the locks are kept until the commit.
     //
     // The writes then touch only the locked rows. The delete removes a completed log item and a completed coalescing
     // item without a mark; the update writes every other held outcome, each column as the single write of its kind
@@ -1295,7 +1299,7 @@ public sealed class SqlServerWorkStore : IWorkStore
             SELECT @lock_key = active_key FROM @outcome WHERE lock_order = @next;
 
             SELECT @entry_id = id
-            FROM moltaro_work_item WITH (UPDLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
+            FROM moltaro_work_item WITH (UPDLOCK, ROWLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
             WHERE queue = @queue AND active_key = @lock_key AND active_key IS NOT NULL;
 
             UPDATE outcome
@@ -2088,8 +2092,8 @@ public sealed class SqlServerWorkStore : IWorkStore
     // Locks the entry of the key of the held item @id in the unique index of the active keys WITH (UPDLOCK), before the
     // batch locks the item's row, as the lock order of the enqueue's comment says. The item's queue and key come from
     // the statement's snapshot, which waits for no lock: a held item's key does not change while it is held. A read of
-    // the index alone, which holds the item's id, locks the entry and no row; an item without a key has no entry, and
-    // nothing is locked.
+    // the index alone, which holds the item's id, locks the entry and no row, and never a page, by the enqueue's rule
+    // (ROWLOCK); an item without a key has no entry, and nothing is locked.
     private const string LockKeyEntry =
         """
         DECLARE @entry_queue varchar(100);
@@ -2101,7 +2105,7 @@ public sealed class SqlServerWorkStore : IWorkStore
         WHERE id = @id;
 
         SELECT @entry_id = id
-        FROM moltaro_work_item WITH (UPDLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
+        FROM moltaro_work_item WITH (UPDLOCK, ROWLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
         WHERE queue = @entry_queue AND active_key = @entry_key AND active_key IS NOT NULL;
         """;
 
