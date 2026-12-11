@@ -205,6 +205,9 @@ request, with the effects and results of the single enqueues.
 On MySQL that command still runs seven statements per request. It passes the requests through a
 temporary table, for which the user needs the right CREATE TEMPORARY TABLES.
 
+[README's Performance](../README.md#performance) shows the enqueues per second of batch enqueues of
+1,000 requests on each database, beside single enqueues.
+
 What a batch enqueue gives up is the order of the ids. The ids of new items, and so the order in
 which workers claim them, need not follow the request order.
 
@@ -677,7 +680,8 @@ Without a generic host, the application creates a `WorkWorker` over the batch ha
 
 A batch of any size costs one claim and one outcome command. One heartbeat per heartbeat interval
 renews the leases of every item the worker holds. A worker of `BatchSize` 1 sends as many
-statements as a worker on `IWorkHandler`.
+statements as a worker on `IWorkHandler`. [README's Performance](../README.md#batch-handlers) shows
+the statements per item and the items per second at `BatchSize` 1, 10 and 50 on each database.
 
 [How a worker runs a batch](explanations/batches.md) follows a batch step by step.
 
