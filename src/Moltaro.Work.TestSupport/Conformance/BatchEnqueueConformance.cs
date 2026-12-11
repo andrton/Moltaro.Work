@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using System.Globalization;
 using Moltaro.Work.TestSupport.Doubles;
@@ -526,6 +527,52 @@ public abstract class BatchEnqueueConformance
         }));
 
         Assert.Equal(items, (await store.GetNextDueAsync(queue, cancellationToken)).Depth);
+    }
+
+    // Transactions at once at READ COMMITTED, each enqueuing its share of new keys in one full batch, the keys of each
+    // interleaved with the others': transaction t takes invoice-t, invoice-(t + 20) and so on. The items that they add sit
+    // side by side in every index of the items, but no two share a key, so no batch enqueue waits for another's writes,
+    // and all commit. A batch enqueue that locked more than its own keys, such as a whole page of an index, would wait
+    // for the other transactions' new items on that page while they waited for its own: a deadlock. A database may lock
+    // coarser the more items it expects a statement to read, so the case has a database of its own, whose one queue
+    // holds a backlog of committed items first, as in an application with one busy queue.
+    [Fact]
+    public async Task Batch_enqueues_of_interleaved_new_keys_in_concurrent_transactions_at_read_committed_all_commit()
+    {
+        const int backlog = 10_000;
+        const int transactions = 20;
+        const int batchSize = 1000;
+        CancellationToken cancellationToken = TestContext.Current.CancellationToken;
+        await using ConformanceDatabase database = await _database.CreateEmptyDatabaseAsync(cancellationToken);
+        IWorkStore store = database.CreateStore();
+        await store.ApplySchemaAsync(cancellationToken);
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+
+        foreach (int[] numbers in Enumerable.Range(0, backlog).Chunk(batchSize))
+        {
+            await using DbConnection connection = await database.OpenConnectionAsync(cancellationToken);
+            await using DbTransaction enqueuing = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+            await store.EnqueueManyAsync(enqueuing, [.. numbers.Select(number => new WorkEnqueueRequest(queue, Key: $"backlog-{number}"))], cancellationToken);
+            await enqueuing.CommitAsync(cancellationToken);
+        }
+
+        await Task.WhenAll(Enumerable.Range(0, transactions).Select(async transaction =>
+        {
+            await using DbConnection connection = await database.OpenConnectionAsync(cancellationToken);
+            await using DbTransaction enqueuing = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+            WorkEnqueueRequest[] requests =
+            [
+                .. Enumerable.Range(0, batchSize)
+                    .Select(position => new WorkEnqueueRequest(queue, Key: $"invoice-{transaction + (position * transactions)}")),
+            ];
+
+            IReadOnlyList<WorkEnqueueResult> enqueued = await store.EnqueueManyAsync(enqueuing, requests, cancellationToken);
+            await enqueuing.CommitAsync(cancellationToken);
+
+            Assert.All(enqueued, result => Assert.Equal(WorkEnqueueStatusEnum.Added, result.Status));
+        }));
+
+        Assert.Equal(backlog + (transactions * batchSize), (await store.GetNextDueAsync(queue, cancellationToken)).Depth);
     }
 
     // The batch enqueue of a key that another transaction's uncommitted enqueue added waits for that transaction. Its
