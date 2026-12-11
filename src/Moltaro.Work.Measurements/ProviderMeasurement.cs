@@ -10,9 +10,10 @@ namespace Moltaro.Work.Measurements;
 
 // The times of concept section 9 on one provider, written as one block: a head that names the machine, the server and
 // the driver, then one line per figure, then the outcome of the owner's rule on the index of scoped queues, then the
-// cost of the handler's transaction, which HandlerTransactionMeasurement measures. The times count no statement: the
-// conformance suite asserts each count. Everything goes through the public API, as an application does it, on a
-// database of the program's own, and a worker waits on an in-process SignalHost, as sample 03 does.
+// cost of the handler's transaction, which HandlerTransactionMeasurement measures, and what a batch handler saves,
+// which BatchHandlerMeasurement measures. The times count no statement: the conformance suite asserts each count.
+// Everything goes through the public API, as an application does it, on a database of the program's own, and a worker
+// waits on an in-process SignalHost, as sample 03 does.
 internal sealed class ProviderMeasurement
 {
     // The items of each figure of a time: each is measured alone, against an idle worker.
@@ -27,12 +28,14 @@ internal sealed class ProviderMeasurement
     private static readonly TimeSpan DeadIdleBound = TimeSpan.FromSeconds(10);
 
     // Each backlog: 100,000 items of new keys, written by 20 transactions at once, 5,000 each; the scoped one in 1,000
-    // scopes of 100 items.
+    // scopes of 100 items; one more in batch enqueues of 1,000 requests, the most that one call takes.
     private const int BacklogItems = 100_000;
 
     private const int Writers = 20;
 
     private const int Scopes = 1000;
+
+    private const int RequestsPerEnqueue = 1000;
 
     // The looks over the unscoped backlog, after one more that is not timed.
     private const int Looks = 10;
@@ -96,6 +99,7 @@ internal sealed class ProviderMeasurement
 
         await measurement.MeasureAsync(cancellationToken);
         await HandlerTransactionMeasurement.RunAsync(database, signals, cancellationToken);
+        await BatchHandlerMeasurement.RunAsync(database, signals, cancellationToken);
         Console.WriteLine();
     }
 
@@ -119,6 +123,13 @@ internal sealed class ProviderMeasurement
         var unscoped = new WorkQueue(NewQueueName("unscoped"), WorkShapeEnum.Coalescing);
         double unscopedRate = await WriteBacklogAsync(unscoped, BacklogItems, cancellationToken);
         Write($"Enqueues per second, {Count(BacklogItems)} items without a scope", Count(unscopedRate));
+
+        // A backlog of its own queue, which no later figure reads.
+        var batchEnqueued = new WorkQueue(NewQueueName("batch-enqueued"), WorkShapeEnum.Coalescing);
+        double batchRate = await WriteBatchBacklogAsync(batchEnqueued, cancellationToken);
+        Write(
+            $"Enqueues per second, {Count(BacklogItems)} items without a scope, in batch enqueues of {Count(RequestsPerEnqueue)} requests",
+            Count(batchRate));
 
         TimeSpan look = await MeasureLookAsync(unscoped, cancellationToken);
         Write($"A look over {Count(BacklogItems)} waiting items, the mean of {Looks}", Milliseconds(look));
@@ -269,6 +280,43 @@ internal sealed class ProviderMeasurement
         })).WaitAsync(Bound, cancellationToken);
 
         return items / Stopwatch.GetElapsedTime(startedAt).TotalSeconds;
+    }
+
+    // Writes a backlog of BacklogItems as WriteBacklogAsync does, by the same Writers transactions at once, each
+    // enqueuing its share in batch enqueues of RequestsPerEnqueue requests instead of one enqueue per item, the last one
+    // with what is left. Returns the enqueues per second.
+    private async Task<double> WriteBatchBacklogAsync(WorkQueue queue, CancellationToken cancellationToken)
+    {
+        long startedAt = Stopwatch.GetTimestamp();
+
+        await Task.WhenAll(Enumerable.Range(0, Writers).Select(async writer =>
+        {
+            await using DbConnection connection = await _database.DataSource.OpenConnectionAsync(cancellationToken);
+            await using DbTransaction transaction = await connection.BeginTransactionAsync(cancellationToken);
+            WorkTransaction work = _client.Join(transaction);
+            var requests = new List<WorkEnqueueRequest>();
+
+            for (int invoice = writer; invoice < BacklogItems; invoice += Writers)
+            {
+                requests.Add(new WorkEnqueueRequest(queue, Key: $"invoice-{invoice}"));
+
+                if (requests.Count == RequestsPerEnqueue)
+                {
+                    await work.EnqueueAsync(requests, cancellationToken);
+                    requests = [];
+                }
+            }
+
+            if (requests.Count > 0)
+            {
+                await work.EnqueueAsync(requests, cancellationToken);
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+            await work.WakeAsync(cancellationToken);
+        })).WaitAsync(Bound, cancellationToken);
+
+        return BacklogItems / Stopwatch.GetElapsedTime(startedAt).TotalSeconds;
     }
 
     // The mean of Looks looks at the backlog, after one that warms the connection and checks that every item waits.

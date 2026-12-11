@@ -7,7 +7,7 @@ using Moltaro.Work.TestSupport.Doubles;
 
 namespace Moltaro.Work.TestSupport.Conformance;
 
-// The worker over a batch handler on a real database (R4, R7 and R8 of Epic 4, and the remarks of WorkWorker.RunAsync):
+// The worker over a batch handler on a real database (D18 and the remarks of WorkWorker.RunAsync):
 // a batch of any size and any mix of results costs the claim of a single item and one outcome command, and one
 // heartbeat command per interval; a claim of the batch that another store took cancels the call, and the worker
 // writes a completion and releases the batch's other claims, their attempts given back; a stop releases the batch and

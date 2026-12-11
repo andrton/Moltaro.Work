@@ -213,7 +213,9 @@ it:
 - it is never refused with the current fence.
 
 A command that fails writes none of them, and the worker leaves every item of the batch to its
-lease.
+lease. The store does not retry the command, as it retries no single fenced write. The lock order
+below keeps the library's own writes from deadlocking each other. A deadlock comes from a caller's
+transaction, as the guide's [Lock order](guide.md#lock-order) says.
 
 **The batch enqueue.** `EnqueueManyAsync` writes up to 1,000 requests in one command, in the
 caller's transaction. Its effects are those of their single enqueues in request order, and it
@@ -331,9 +333,8 @@ at every look, besides the look at each idle bound:
   its free lanes;
 - after every batch of a delete pass.
 
-At a queue that keeps 20,000 dead items and nothing waiting, a look took 4.2 ms on PostgreSQL,
-6.7 ms on SQL Server and 4.5 ms on MySQL. At an empty queue it took 1.6, 3.5 and 3.1 ms. Both ran
-on the machine of [Performance](../README.md#performance).
+[README's Performance](../README.md#performance) gives the time of this look at a queue that keeps
+20,000 dead items, and at an empty queue.
 
 ### A fenced write in a given transaction
 

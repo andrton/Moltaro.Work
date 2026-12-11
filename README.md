@@ -17,9 +17,8 @@ TCP whose host runs in one of your processes.
 
 ## Status
 
-Version 0.4.0; the [changelog](CHANGELOG.md) says what changed in each version. The batch
-handler and the batch enqueue, below, are on `main` and come with the next version. Versions
-stay 0.x until a first production adopter runs on the library, so the API may still change.
+Version 0.5.0; the [changelog](CHANGELOG.md) says what changed in each version. Versions stay
+0.x until a first production adopter runs on the library, so the API may still change.
 
 It runs on .NET 10 with one of three databases:
 
@@ -301,31 +300,37 @@ Tests assert the exact counts on every database:
 
 - a claim of 10 items for a handler of one item costs one statement for its claim, one for its
   heartbeat and one for each completion;
+- a batch of a batch handler, of any size and with any mix of results, costs one statement for its
+  claim and one for its outcomes;
+- one heartbeat statement per heartbeat interval renews the leases of every batch a worker holds;
+- a batch enqueue of any size is one command. On MySQL that command runs seven statements per
+  request, as the [guide](docs/guide.md#a-batch-enqueue) says;
 - an idle worker sends one statement per idle bound and none in between.
 
 Times depend on the machine. The program in `src/Moltaro.Work.Measurements` measures them:
 
 | | PostgreSQL | SQL Server | MySQL |
 | --- | --- | --- | --- |
-| From a due time to the handler's start, median | 21.7 ms | 28.0 ms | 25.0 ms |
-| From a due time to the handler's start, largest | 36.8 ms | 41.2 ms | 39.8 ms |
-| From a commit and its wake to the handler's start, median | 3.7 ms | 7.5 ms | 9.6 ms |
-| From a commit and its wake to the handler's start, largest | 14.5 ms | 9.7 ms | 13.6 ms |
-| From the lease end of a dead holder to the handler's start | 8.01 s | 8.02 s | 8.03 s |
-| A worker's question for its next due time, 100,000 items waiting | 25.1 ms | 12.6 ms | 20.8 ms |
-| A worker's question for its next due time, 20,000 dead items kept | 4.2 ms | 6.7 ms | 4.5 ms |
-| The same question, of an empty queue, in turn with it | 1.6 ms | 3.5 ms | 3.1 ms |
-| Enqueues per second, without a scope | 13,527 | 2,107 | 7,245 |
-| Enqueues per second, in 1,000 scopes | 10,540 | 2,056 | 7,262 |
-| One claim of 20 from a scoped backlog of 100,000 | 5.3 ms | 10.6 ms | 11.6 ms |
-| Items per second that one worker drains, without a scope | 219 | 116 | 83 |
-| Items per second that one worker drains, in 1,000 scopes | 232 | 102 | 80 |
+| From a due time to the handler's start, median | 21.3 ms | 25.6 ms | 28.9 ms |
+| From a due time to the handler's start, largest | 42.9 ms | 141.5 ms | 42.1 ms |
+| From a commit and its wake to the handler's start, median | 3.6 ms | 11.4 ms | 9.2 ms |
+| From a commit and its wake to the handler's start, largest | 5.1 ms | 16.9 ms | 11.4 ms |
+| From the lease end of a dead holder to the handler's start | 8.00 s | 8.02 s | 8.01 s |
+| A worker's question for its next due time, 100,000 items waiting | 22.7 ms | 13.2 ms | 16.8 ms |
+| A worker's question for its next due time, 20,000 dead items kept | 4.2 ms | 4.4 ms | 4.6 ms |
+| The same question, of an empty queue, in turn with it | 1.8 ms | 2.7 ms | 3.2 ms |
+| Enqueues per second, without a scope | 13,885 | 1,634 | 7,441 |
+| Enqueues per second, without a scope, in batch enqueues of 1,000 | 109,784 | 1,980 | 8,776 |
+| Enqueues per second, in 1,000 scopes | 12,969 | 1,537 | 7,007 |
+| One claim of 20 from a scoped backlog of 100,000 | 5.3 ms | 10.4 ms | 10.9 ms |
+| Items per second that one worker drains, without a scope | 231 | 105 | 88 |
+| Items per second that one worker drains, in 1,000 scopes | 199 | 95 | 77 |
 
 Measured:
 
-- on 6 December 2026, and the question over dead items on 8 December;
+- on 11 December 2026, in one run, with nothing else running on the machine;
 - on an Intel Core i9-13900H with 20 logical processors;
-- on Windows 10.0.26300 and .NET 10.0.15;
+- on Windows 10.0.26300 and .NET 10.0.16;
 - with PostgreSQL 15.20, SQL Server 2019 CU32-GDR (15.0.4510.2) and MySQL 8.4.13, in Docker on
   the same machine;
 - through Npgsql 10.0.0, Microsoft.Data.SqlClient 6.1.1 and MySqlConnector 2.6.1.
@@ -359,6 +364,11 @@ What each row measures:
 - **Enqueues per second:** 20 transactions at once, each enqueuing 5,000 new keys, without a
   scope and in 1,000 scopes. On SQL Server concurrent enqueues wait for each other in tempdb,
   as [storage](docs/storage.md#sql-server) says.
+- **Enqueues per second in batch enqueues:** the same 20 transactions, each enqueuing its 5,000
+  keys in five batch enqueues of 1,000 requests. On SQL Server and MySQL that is a little faster
+  than single enqueues, 1,980 against 1,634 and 8,776 against 7,441 per second, because the
+  command still runs each request's statements: on SQL Server one request at a time in a loop,
+  on MySQL seven statements per request.
 - **One claim of 20:** from a scoped queue with 100,000 due items in 1,000 scopes; the median
   of 10. It reads the due items in the order of their due times until it has its items, so it
   stays small as the backlog grows. Where many items of one scope fall due before those of
@@ -366,8 +376,8 @@ What each row measures:
   [storage](docs/storage.md#the-provider-contract) says.
 - **Drains:** one worker of 20 lanes, whose handler completes at once, takes 20,000 items from
   a backlog of 100,000. Items per second is 20,000 divided by the seconds the drain took. The
-  drains took 91.2 s and 86.1 s on PostgreSQL, 172.9 s and 196.8 s on SQL Server, and 240.1 s
-  and 250.5 s on MySQL. A drain by more than one worker is not measured.
+  drains took 86.6 s and 100.5 s on PostgreSQL, 191.3 s and 211.6 s on SQL Server, and 228.2 s
+  and 261.0 s on MySQL. A drain by more than one worker is not measured.
 
 To measure on another machine, run `dotnet run --project Moltaro.Work.Measurements -c Release`
 from `src`, with the variables of [Building](#building).
@@ -381,12 +391,12 @@ worker's. Counted on the client, per item; the round trips follow from the count
 
 | | Connections | Begins | Commits | Statements | Round trips | Items per second |
 | --- | --- | --- | --- | --- | --- | --- |
-| PostgreSQL, off | 3.00 | 3.00 | 3.00 | 3.00 | 6.00 | 247 |
-| PostgreSQL, on | 2.00 | 2.00 | 2.00 | 3.00 | 5.00 | 305 |
-| SQL Server, off | 3.00 | 3.00 | 3.00 | 3.00 | 9.00 | 122 |
-| SQL Server, on | 2.00 | 2.00 | 2.00 | 3.00 | 7.00 | 118 |
-| MySQL, off | 3.00 | 3.00 | 3.00 | 3.00 | 12.01 | 74 |
-| MySQL, on | 2.00 | 2.00 | 2.00 | 3.00 | 9.01 | 99 |
+| PostgreSQL, off | 3.00 | 3.00 | 3.00 | 3.00 | 6.00 | 104 |
+| PostgreSQL, on | 2.00 | 2.00 | 2.00 | 3.00 | 5.00 | 233 |
+| SQL Server, off | 3.00 | 3.00 | 3.00 | 3.00 | 9.00 | 116 |
+| SQL Server, on | 2.00 | 2.00 | 2.00 | 3.00 | 7.00 | 112 |
+| MySQL, off | 3.00 | 3.00 | 3.00 | 3.00 | 12.01 | 73 |
+| MySQL, on | 2.00 | 2.00 | 2.00 | 3.00 | 9.01 | 78 |
 
 - **Connections, begins and commits** are those of the claim, of the handler's own transaction
   and of the completion. With the option on, the last two are one: the attempt's transaction.
@@ -403,10 +413,39 @@ worker's. Counted on the client, per item; the round trips follow from the count
     3 + 3 + 3 + 3 = 12. Npgsql and SqlClient send that reset with the connection's next request.
 
   The hundredths are the worker's few other operations.
-- **Items per second** is 5,000 divided by the seconds the drain took, in the run of 6 December
-  2026 named above. With the option on, PostgreSQL drains 305 items per second against 247 and
-  MySQL 99 against 74. On SQL Server the rate stays about the same in this run, 118 against
-  122, although the option saves a connection, two round trips and a commit per item.
+- **Items per second** is 5,000 divided by the seconds the drain took, in the run named above.
+  A drain's rate varies from run to run, so the counts, not the rates, show what the option
+  saves: per item a connection, a begin and a commit, and one round trip on PostgreSQL, two on
+  SQL Server and three on MySQL.
+
+### Batch handlers
+
+What a batch handler saves: a coalescing queue with a backlog of 10,000 items, drained by one
+worker of 20 lanes whose batch handler returns `Completed` for every item and does nothing else,
+at `BatchSize` 1, 10 and 50. Counted on the client, per item, as above:
+
+| | Statements | Commits | Round trips | Items per second |
+| --- | --- | --- | --- | --- |
+| PostgreSQL, `BatchSize` 1 | 2.001 | 2.001 | 4.002 | 180 |
+| PostgreSQL, `BatchSize` 10 | 0.201 | 0.200 | 0.401 | 1,777 |
+| PostgreSQL, `BatchSize` 50 | 0.041 | 0.040 | 0.081 | 9,073 |
+| SQL Server, `BatchSize` 1 | 2.001 | 2.001 | 6.004 | 105 |
+| SQL Server, `BatchSize` 10 | 0.200 | 0.200 | 0.601 | 1,031 |
+| SQL Server, `BatchSize` 50 | 0.040 | 0.040 | 0.121 | 4,151 |
+| MySQL, `BatchSize` 1 | 2.002 | 2.002 | 8.007 | 78 |
+| MySQL, `BatchSize` 10 | 0.201 | 0.200 | 0.801 | 885 |
+| MySQL, `BatchSize` 50 | 0.040 | 0.040 | 0.161 | 3,438 |
+
+One row is one drain, in the run named above. Each batch costs a claim and an outcome command,
+each in a connection and a transaction of the store's own. So the statements, begins, commits
+and connections per item fall as `BatchSize` grows.
+
+The round trips follow from those counts by the drivers' rules above. At `BatchSize` 1 that is
+2 statements and 2 commits per item, so 4 round trips on PostgreSQL, 6 on SQL Server with its 2
+begins, and 8 on MySQL with its 2 begins and 2 connection resets. The thousandths are the
+worker's few other operations.
+
+Items per second is 10,000 divided by the seconds the drain took.
 
 ## Limitations
 

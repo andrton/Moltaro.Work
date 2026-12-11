@@ -3,6 +3,44 @@
 
 What changed for a user in each version of Moltaro.Work, newest first.
 
+## 0.5.0
+
+What is new, on all three databases:
+
+- A batch handler gets up to `BatchSize` items in one call and returns one result per item. It implements the new `IWorkBatchHandler`, and the new `AddWorkBatchWorker` registers its worker. See [Batch handlers](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/docs/guide.md#batch-handlers).
+- The new option `WorkWorkerOptions.BatchSize` is 1 to 1,000, 1 by default, and `Lanes` × `BatchSize` is at most 1,000.
+- A batch of any size costs one claim and one outcome command. Each item keeps its own lease, fence and result.
+- A throw, or a list of results that does not fit the items, fails every item of the batch, each as a failed attempt of its own.
+- A batch enqueue, the new overload of `WorkTransaction.EnqueueAsync`, takes a list of up to 1,000 `WorkEnqueueRequest`. It writes them in one command of the caller's transaction, into any queues and shapes, with the results of the single enqueues in request order. See [A batch enqueue](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/docs/guide.md#a-batch-enqueue).
+- The explanation [How a worker runs a batch](https://andrton.github.io/Moltaro.Work/explanations/batches.html) follows a batch and a batch enqueue step by step, animated.
+- Samples 16 and 17 show a batch handler and a batch enqueue.
+
+Fixed:
+
+- On SQL Server, an enqueue of a key whose item another transaction locks now fails with error 1222 once its wait passes the caller's `LOCK_TIMEOUT`. Since 0.1.0, its loop went round again instead, for as long as that transaction held the item.
+- On SQL Server, batch enqueues of distinct keys in concurrent transactions no longer deadlock in a large queue, because every read that locks a key's entry locks the entry, never a page of the index. Up to 0.4, a single enqueue took such page locks on a database with `PARAMETER_SNIFFING = OFF`, which is not SQL Server's default.
+
+Changes of the public contract that an application of 0.4 may meet:
+
+- New types: `IWorkBatchHandler`, `WorkEnqueueRequest`, `WorkOutcome` and `WorkOutcomeKindEnum`.
+- New members: the `WorkWorker` constructor over an `IWorkBatchHandler`, `WorkWorkerOptions.BatchSize`, the list overload of `WorkTransaction.EnqueueAsync`, and `AddWorkBatchWorker`.
+- `IWorkStore` has two new required members, `WriteOutcomesAsync` and `EnqueueManyAsync`, with no default. A class that implements it, such as a provider outside this repository, a decorator or a test double, no longer compiles until it has them. Built against 0.4 and not rebuilt, it fails with a `TypeLoadException`.
+- The `WorkWorker` constructor over an `IWorkHandler` refuses a `BatchSize` above 1 with an `ArgumentException`.
+- `WorkAttemptOutcomeEnum.Released` also covers an item released because a heartbeat refused the claim of another item of its batch.
+
+The schema stays at version 2. There is no migration, and a rollback to 0.4 needs nothing in the database.
+
+On MySQL, a batch enqueue needs the right CREATE TEMPORARY TABLES for the database user through which the application enqueues.
+
+Every Moltaro.Work package of a process is updated together, as [Upgrading from 0.4](https://github.com/andrton/Moltaro.Work/blob/v0.5.0/docs/guide.md#upgrading-from-04) says.
+
+The supported versions are those of 0.4.0, unchanged:
+
+- .NET 10;
+- PostgreSQL 15, SQL Server 2019 or Azure SQL Database, and MySQL 8.4, or later, tested on the images `postgres:15`, `mcr.microsoft.com/mssql/server:2019-latest` and `mysql:8.4`;
+- Npgsql 10.0.0, Microsoft.Data.SqlClient 6.1.1 with System.Security.Cryptography.Pkcs 10.0.13, MySqlConnector 2.6.1 and the Microsoft.Extensions abstractions 10.0.0, or later;
+- in a generic host, Moltaro.Signals.Hosting 0.1.0, which needs Microsoft.Extensions.Hosting.Abstractions 10.0.15.
+
 ## 0.4.0
 
 What is new, on all three databases:

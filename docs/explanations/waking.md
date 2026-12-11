@@ -299,7 +299,8 @@ second worker of the same queue. Times are by worker 1's clock.
 12. **The report of a give-up.** At 10:09:00 the handler of `invoice-9` gives it up. The give-up
     that worker 1 writes also writes the item's pending report, due at once (the transition
     `ReportDue`). So the lane that the attempt freed takes the report before it claims, and runs
-    the handler's `HandleDeadAsync`.
+    the handler's `HandleDeadAsync`. That take fills its lanes, so it leaves the report time
+    (`ReportsTaken`).
 
     What a take does with the report time (`ReportsTaken`):
     - A take that took fewer than its free lanes spends only a report time it has reached.

@@ -392,7 +392,7 @@
         </details>
       </li>
       <li>
-        <p class="cap"><b>The report of a give-up.</b> At 10:09:00 the handler of <code>invoice-9</code> gives it up. The give-up that worker 1 writes also writes the item's pending report, due at once (the transition <code>ReportDue</code>). So the lane that the attempt freed takes the report before it claims, and runs the handler's <code>HandleDeadAsync</code>.</p>
+        <p class="cap"><b>The report of a give-up.</b> At 10:09:00 the handler of <code>invoice-9</code> gives it up. The give-up that worker 1 writes also writes the item's pending report, due at once (the transition <code>ReportDue</code>). So the lane that the attempt freed takes the report before it claims, and runs the handler's <code>HandleDeadAsync</code>. That take fills its lanes, so it leaves the report time (<code>ReportsTaken</code>).</p>
         <p>What a take does with the report time (<code>ReportsTaken</code>):</p>
         <ul>
           <li>A take that took fewer than its free lanes spends only a report time it has reached.</li>
