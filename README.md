@@ -365,9 +365,10 @@ What each row measures:
   scope and in 1,000 scopes. On SQL Server concurrent enqueues wait for each other in tempdb,
   as [storage](docs/storage.md#sql-server) says.
 - **Enqueues per second in batch enqueues:** the same 20 transactions, each enqueuing its 5,000
-  keys in five batch enqueues of 1,000 requests. On SQL Server that is about as fast as single
-  enqueues, 1,980 against 1,634 per second, because its command enqueues one request at a time
-  in a loop.
+  keys in five batch enqueues of 1,000 requests. On SQL Server and MySQL that is a little faster
+  than single enqueues, 1,980 against 1,634 and 8,776 against 7,441 per second, because the
+  command still runs each request's statements: on SQL Server one request at a time in a loop,
+  on MySQL seven statements per request.
 - **One claim of 20:** from a scoped queue with 100,000 due items in 1,000 scopes; the median
   of 10. It reads the due items in the order of their due times until it has its items, so it
   stays small as the backlog grows. Where many items of one scope fall due before those of
@@ -413,15 +414,15 @@ worker's. Counted on the client, per item; the round trips follow from the count
 
   The hundredths are the worker's few other operations.
 - **Items per second** is 5,000 divided by the seconds the drain took, in the run named above.
-  With the option on, PostgreSQL drains 233 items per second against 104, and MySQL 78 against
-  73. On SQL Server the rate stays about the same, 112 against 116, although the option saves a
-  connection, two round trips and a commit per item.
+  A drain's rate varies from run to run, so the counts, not the rates, show what the option
+  saves: per item a connection, a begin and a commit, and one round trip on PostgreSQL, two on
+  SQL Server and three on MySQL.
 
 ### Batch handlers
 
 What a batch handler saves: a coalescing queue with a backlog of 10,000 items, drained by one
-worker of 20 lanes whose batch handler completes every item at once, at `BatchSize` 1, 10 and
-50. Counted on the client, per item, as above:
+worker of 20 lanes whose batch handler returns `Completed` for every item and does nothing else,
+at `BatchSize` 1, 10 and 50. Counted on the client, per item, as above:
 
 | | Statements | Commits | Round trips | Items per second |
 | --- | --- | --- | --- | --- |
@@ -436,10 +437,15 @@ worker of 20 lanes whose batch handler completes every item at once, at `BatchSi
 | MySQL, `BatchSize` 50 | 0.040 | 0.040 | 0.161 | 3,438 |
 
 One row is one drain, in the run named above. Each batch costs a claim and an outcome command,
-each in a transaction of the store's own, so the statements and the commits per item fall as
-`BatchSize` grows. The round trips follow from the counts by the drivers' rules above, and the
-thousandths are the worker's few other operations. Items per second is 10,000 divided by the
-seconds the drain took.
+each in a connection and a transaction of the store's own. So the statements, begins, commits
+and connections per item fall as `BatchSize` grows.
+
+The round trips follow from those counts by the drivers' rules above. At `BatchSize` 1 that is
+2 statements and 2 commits per item, so 4 round trips on PostgreSQL, 6 on SQL Server with its 2
+begins, and 8 on MySQL with its 2 begins and 2 connection resets. The thousandths are the
+worker's few other operations.
+
+Items per second is 10,000 divided by the seconds the drain took.
 
 ## Limitations
 

@@ -18,7 +18,7 @@ What is new, on all three databases:
 Fixed:
 
 - On SQL Server, an enqueue of a key whose item another transaction locks now fails with error 1222 once its wait passes the caller's `LOCK_TIMEOUT`. Since 0.1.0, its loop went round again instead, for as long as that transaction held the item.
-- On SQL Server, enqueues in concurrent transactions no longer deadlock in a large queue: every read that locks a key's entry or an item's row now locks rows, never a page of an index. Up to 0.4, a single enqueue took such page locks on a database with `PARAMETER_SNIFFING = OFF`.
+- On SQL Server, batch enqueues of distinct keys in concurrent transactions no longer deadlock in a large queue, because every read that locks a key's entry locks the entry, never a page of the index. Up to 0.4, a single enqueue took such page locks on a database with `PARAMETER_SNIFFING = OFF`, which is not SQL Server's default.
 
 Changes of the public contract that an application of 0.4 may meet:
 
