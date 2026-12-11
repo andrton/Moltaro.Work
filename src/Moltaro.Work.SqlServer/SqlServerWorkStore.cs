@@ -578,6 +578,16 @@ public sealed class SqlServerWorkStore : IWorkStore
     // the transaction's snapshot is not the update's to see, so an update that finds no row is made again WITH
     // (READCOMMITTEDLOCK); an item that changed after it fails with an update conflict (3960).
     //
+    // Every read of the store that locks items and whose plan may expect more than one row locks rows (ROWLOCK), never
+    // a page: the enqueue's read here, the read WITH (UPDLOCK) of a key's entry in LockKeyEntry and in the loop of
+    // WriteOutcomesSql, and the delete's read of a dead item's entry. A seek by the primary key, such as a claim's lock
+    // of one row, expects one row and needs no hint. SQL Server may lock pages for a read whose plan expects many rows,
+    // and a read through the index of the active keys expects every item of the queue when its plan does not know the
+    // key, as for all of these but the single enqueue's, and for any of them under PARAMETER_SNIFFING OFF: the
+    // optimizer does not take a filtered index as unique. In a large queue such a page lock holds back every
+    // transaction that adds or locks another entry on that page, and two transactions that each wait for a page on
+    // which the other locked an entry deadlock: concurrent enqueues and writes of distinct keys did.
+    //
     // Two transactions that both found no item race to add one: the insert of the second waits for the first one's key
     // in the unique index and, once that committed, fails with a duplicate key, which the batch catches, and the loop
     // finds and updates the item the first one added. The failed insert keeps its lock on that entry until the caller's
@@ -617,7 +627,7 @@ public sealed class SqlServerWorkStore : IWorkStore
                 BEGIN TRY
                     SET @id = (
                         SELECT id
-                        FROM moltaro_work_item WITH (READCOMMITTEDLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
+                        FROM moltaro_work_item WITH (READCOMMITTEDLOCK, ROWLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
                         WHERE queue = @queue AND active_key = @key AND active_key IS NOT NULL);
 
                     IF @id IS NULL
@@ -1229,13 +1239,13 @@ public sealed class SqlServerWorkStore : IWorkStore
     // identity in the order of its ORDER BY. An item that is gone has no row to record, and its outcome is refused.
     //
     // The loop then locks the recorded items one at a time, in that order, as a single write locks its item: the entry
-    // of the key in the unique index of the active keys WITH (UPDLOCK), as LockKeyEntry does, then the item's row WITH
-    // (UPDLOCK), which waits for a transaction that locks it, such as a caller's enqueue of the key, and judges its
-    // latest committed version. held marks an item still held with the claim's fence, and again_due_at records the mark
-    // that the row has then, so that a mark that an enqueue committed meanwhile is the one kept or applied, and the
-    // current holder is never refused for the lock. One statement that locked every row would lock them in the order of
-    // its plan, which no ORDER BY fixes; the loop fixes it. Every item is locked before an item, a report or a scope row
-    // is written, and the locks are kept until the commit.
+    // of the key in the unique index of the active keys WITH (UPDLOCK, ROWLOCK), as LockKeyEntry does, then the item's
+    // row WITH (UPDLOCK), which waits for a transaction that locks it, such as a caller's enqueue of the key, and
+    // judges its latest committed version. held marks an item still held with the claim's fence, and again_due_at
+    // records the mark that the row has then, so that a mark that an enqueue committed meanwhile is the one kept or
+    // applied, and the current holder is never refused for the lock. One statement that locked every row would lock
+    // them in the order of its plan, which no ORDER BY fixes; the loop fixes it. Every item is locked before an item, a
+    // report or a scope row is written, and the locks are kept until the commit.
     //
     // The writes then touch only the locked rows. The delete removes a completed log item and a completed coalescing
     // item without a mark; the update writes every other held outcome, each column as the single write of its kind
@@ -1290,7 +1300,7 @@ public sealed class SqlServerWorkStore : IWorkStore
             SELECT @lock_key = active_key FROM @outcome WHERE lock_order = @next;
 
             SELECT @entry_id = id
-            FROM moltaro_work_item WITH (UPDLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
+            FROM moltaro_work_item WITH (UPDLOCK, ROWLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
             WHERE queue = @queue AND active_key = @lock_key AND active_key IS NOT NULL;
 
             UPDATE outcome
@@ -1395,9 +1405,10 @@ public sealed class SqlServerWorkStore : IWorkStore
     // is skipped, so that the delete waits for no transaction and deletes nothing that one may change, and a row that a
     // transaction changed and committed after the snapshot is judged by its state and finished_at as they are then. A
     // dead coalescing item keeps its key, whose entry in the index of the active keys the delete removes; it locks that
-    // entry as well, WITH (UPDLOCK, READPAST), and skips the item while another transaction locks the entry, so that it
-    // never waits for the entry. The oldest of both states together are deleted, at most the count; the other rows it
-    // locked stay locked until its transaction ends, a moment later.
+    // entry as well, WITH (UPDLOCK, READPAST), and never a page, by the rule over the enqueue (ROWLOCK), and skips the
+    // item while another transaction locks the entry, so that it never waits for the entry. The oldest of both states
+    // together are deleted, at most the count; the other rows it locked stay locked until its transaction ends, a
+    // moment later.
     private static readonly string DeleteExpiredSql =
         $"""
         SET NOCOUNT ON;
@@ -1430,7 +1441,7 @@ public sealed class SqlServerWorkStore : IWorkStore
                     item.active_key IS NULL
                     OR EXISTS (
                         SELECT 1
-                        FROM moltaro_work_item AS keyed WITH (UPDLOCK, READPAST, INDEX (moltaro_work_item_active_key), FORCESEEK)
+                        FROM moltaro_work_item AS keyed WITH (UPDLOCK, READPAST, ROWLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
                         WHERE keyed.queue = item.queue AND keyed.active_key = item.active_key AND keyed.active_key IS NOT NULL))
         ) AS locked
         WHERE ended.queue = @queue AND ended.state = 4 AND ended.finished_at <= @dead_before
@@ -2083,8 +2094,8 @@ public sealed class SqlServerWorkStore : IWorkStore
     // Locks the entry of the key of the held item @id in the unique index of the active keys WITH (UPDLOCK), before the
     // batch locks the item's row, as the lock order of the enqueue's comment says. The item's queue and key come from
     // the statement's snapshot, which waits for no lock: a held item's key does not change while it is held. A read of
-    // the index alone, which holds the item's id, locks the entry and no row; an item without a key has no entry, and
-    // nothing is locked.
+    // the index alone, which holds the item's id, locks the entry and no row, and never a page, by the rule over the
+    // enqueue (ROWLOCK); an item without a key has no entry, and nothing is locked.
     private const string LockKeyEntry =
         """
         DECLARE @entry_queue varchar(100);
@@ -2096,7 +2107,7 @@ public sealed class SqlServerWorkStore : IWorkStore
         WHERE id = @id;
 
         SELECT @entry_id = id
-        FROM moltaro_work_item WITH (UPDLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
+        FROM moltaro_work_item WITH (UPDLOCK, ROWLOCK, INDEX (moltaro_work_item_active_key), FORCESEEK)
         WHERE queue = @entry_queue AND active_key = @entry_key AND active_key IS NOT NULL;
         """;
 
