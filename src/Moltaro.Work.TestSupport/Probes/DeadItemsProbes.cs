@@ -294,6 +294,7 @@ public abstract class DeadItemsProbes
     // queue sends; one more death, a requeue and a delete of 1,000 expired items leave it there, and the other queue reads
     // 10,001 too.
     [Fact]
+    [Trait("Category", "Scale")]
     public async Task A_look_over_100000_dead_items_reads_more_than_10000_within_the_bound_of_a_look_in_the_statement_it_already_sends()
     {
         const int burst = 100000;
@@ -383,6 +384,7 @@ public abstract class DeadItemsProbes
     // Three dead runs of the queue beside 1,000,000 dead runs of another queue, in a database of its own: the look counts
     // the queue's three within the bound of the suite for a look, because its cost grows with the queue's own dead items.
     [Fact]
+    [Trait("Category", "Scale")]
     public async Task A_look_at_a_queue_with_three_dead_items_beside_a_million_of_another_queue_counts_three_within_the_bound()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

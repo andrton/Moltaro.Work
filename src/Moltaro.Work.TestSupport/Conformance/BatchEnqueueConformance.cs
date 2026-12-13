@@ -497,12 +497,14 @@ public abstract class BatchEnqueueConformance
     // Transactions at once, each at the isolation its connection gives it, enqueue new keys in batches and commit; the
     // keys of the transactions sort among each other. As for single enqueues, no two wait for each other in a cycle,
     // also not through the gap locks of MySQL at REPEATABLE READ.
-    [Fact]
-    public async Task Many_new_keys_that_concurrent_transactions_enqueue_in_batches_at_the_default_isolation_all_commit()
+    [Theory]
+    [InlineData(4, 120, 10)]
+    [InlineData(20, 7500, 125, Traits = ["Category", "Scale"])]
+    public async Task Many_new_keys_that_concurrent_transactions_enqueue_in_batches_at_the_default_isolation_all_commit(
+        int transactions,
+        int items,
+        int batchSize)
     {
-        const int transactions = 20;
-        const int items = 7500;
-        const int batchSize = 125;
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();
@@ -529,19 +531,21 @@ public abstract class BatchEnqueueConformance
         Assert.Equal(items, (await store.GetNextDueAsync(queue, cancellationToken)).Depth);
     }
 
-    // Transactions at once at READ COMMITTED, each enqueuing its share of new keys in one full batch, the keys of each
-    // interleaved with the others': transaction t takes invoice-t, invoice-(t + 20) and so on. The items that they add sit
+    // Transactions at once at READ COMMITTED, each enqueuing its share of new keys in one batch, the keys of each
+    // interleaved with the others'. Each transaction takes every nth key, where n is the transaction count. The items sit
     // side by side in every index of the items, but no two share a key, so no batch enqueue waits for another's writes,
     // and all commit. A batch enqueue that locked more than its own keys, such as a whole page of an index, would wait
     // for the other transactions' new items on that page while they waited for its own: a deadlock. A database may lock
     // coarser the more items it expects a statement to read, so the case has a database of its own, whose one queue
     // holds a backlog of committed items first, as in an application with one busy queue.
-    [Fact]
-    public async Task Batch_enqueues_of_interleaved_new_keys_in_concurrent_transactions_at_read_committed_all_commit()
+    [Theory]
+    [InlineData(100, 4, 25)]
+    [InlineData(10_000, 20, 1000, Traits = ["Category", "Scale"])]
+    public async Task Batch_enqueues_of_interleaved_new_keys_in_concurrent_transactions_at_read_committed_all_commit(
+        int backlog,
+        int transactions,
+        int batchSize)
     {
-        const int backlog = 10_000;
-        const int transactions = 20;
-        const int batchSize = 1000;
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         await using ConformanceDatabase database = await _database.CreateEmptyDatabaseAsync(cancellationToken);
         IWorkStore store = database.CreateStore();

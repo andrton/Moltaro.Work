@@ -120,11 +120,13 @@ public abstract class EnqueueConformance
     // waiting. On MySQL that isolation is REPEATABLE READ, at which InnoDB copies an explicit lock of a row that the
     // transaction inserted as a gap lock when a page of the key tables splits: an enqueue of a new key that updated a row
     // it inserted would have these transactions wait for each other and deadlock (1213).
-    [Fact]
-    public async Task Many_new_keys_that_concurrent_transactions_enqueue_at_the_default_isolation_all_commit()
+    [Theory]
+    [InlineData(4, 120)]
+    [InlineData(20, 7500, Traits = ["Category", "Scale"])]
+    public async Task Many_new_keys_that_concurrent_transactions_enqueue_at_the_default_isolation_all_commit(
+        int transactions,
+        int items)
     {
-        const int transactions = 20;
-        const int items = 7500;
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
         IWorkStore store = _database.CreateStore();

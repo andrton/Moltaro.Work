@@ -93,6 +93,21 @@ switches the ruleset off in the repository settings, and on again afterwards.
 CI runs on every pull request and on every push to `main`, also for a change that touches
 only documents: a required check that does not run would block the pull request.
 
+CI and Publish exclude tests marked `Category=Scale`. Use that trait for timing checks on
+large queues and for stress tests. Keep the functional cases, including counter limits,
+concurrency and database request counts, in the regular suite.
+[Large database tests](../../.github/workflows/scale.yml) runs the scale cases on Sundays
+at 03:17 UTC and on demand from GitHub Actions. It uses the same database containers
+as CI and runs one provider at a time. Its result does not gate merges or releases.
+
+From `src`, `dotnet test` runs both groups. To run them separately, use the regular filter
+or select a provider for the large cases, for example on SQL Server.
+
+```bash
+dotnet test -- --filter-not-trait "Category=Scale"
+dotnet test --project Moltaro.Work.SqlServer.Tests -- --filter-trait "Category=Scale"
+```
+
 ## Releases
 
 - **Versions** follow semantic versioning. From 1.0, incompatible public contract changes
