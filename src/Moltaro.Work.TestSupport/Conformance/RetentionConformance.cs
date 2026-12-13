@@ -614,14 +614,8 @@ public abstract class RetentionConformance
     }
 
     // An open transaction revives the expired dead item and keeps its row locked, and 20
-    // items, each committed and woken after the one before ended, run on the worker's two lanes. Each costs its claim, the
-    // look after it, its completion and the look after that, and no delete: the next delete is due an idle bound after
-    // the look that followed the delete that took nothing, and the case moves no clock. Each item is committed once the
-    // look that followed the completion before it has returned, as the depth that the look measured shows; committed
-    // while that look runs, it could be found by it and claimed at once, and its wake, still pending, would cost a claim
-    // and a look for nothing. The statement count shows only that the look was sent, and after the first wait the timer
-    // of the worker's wait for its idle bound shows nothing: the worker's subscription to its signal keeps that timer
-    // armed from one wait to the next.
+    // items run between idle bounds. Each costs its claim and completion only. Neither a delete
+    // nor a new measurement of depth is due until the idle bound.
     [Fact]
     public async Task A_locked_expired_item_while_woken_items_run_costs_no_delete_between_idle_bounds()
     {
@@ -656,13 +650,12 @@ public abstract class RetentionConformance
             await _database.CommitAndWakeAsync(client, queue, $"invoice-{invoice}", cancellationToken);
             Assert.Equal(WorkAttemptOutcomeEnum.Completed, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
 
-            // The item's second look, the one after its completion, has returned once it measured the depth.
-            await measurements.WaitForCountAsync("moltaro.work.depth", looks + (invoice * 2), cancellationToken);
         }
 
         int sent = statements.Value - before;
 
-        Assert.Equal(items * 4, sent);
+        Assert.Equal(items * 2, sent);
+        Assert.Equal(looks, measurements.Count("moltaro.work.depth"));
         Assert.Equal(4, await ReadStateAsync(dead.ItemId, cancellationToken));
     }
 

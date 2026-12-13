@@ -463,7 +463,7 @@ public sealed class StaleStatisticsTests : IClassFixture<MySqlDatabase>
             """
             SELECT ROWS_EXAMINED
             FROM performance_schema.events_statements_history
-            WHERE SQL_TEXT LIKE CONCAT('%', @queue, '%') AND SQL_TEXT LIKE CONCAT('%', 'COUNT', '(*)%')
+            WHERE SQL_TEXT LIKE CONCAT('%', @queue, '%') AND SQL_TEXT LIKE CONCAT('%', 'COUNT', '(flag) AS found%')
             ORDER BY EVENT_ID DESC
             LIMIT 1
             """;

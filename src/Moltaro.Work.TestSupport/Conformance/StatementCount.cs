@@ -14,6 +14,17 @@ public sealed class StatementCount
 
     private int _value;
 
+    // Driver transaction control sent separately from the counted commands. A SQL batch
+    // containing its own BEGIN and COMMIT is one request. Pool resets are outside this count.
+    private int _transactionRequests;
+
+    public int Requests => Value + Volatile.Read(ref _transactionRequests);
+
+    public void AddTransactionRequests(int count)
+    {
+        Interlocked.Add(ref _transactionRequests, count);
+    }
+
     public int Value
     {
         get

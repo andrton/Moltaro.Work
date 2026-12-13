@@ -456,11 +456,9 @@ public abstract class DeadItemsProbes
         Assert.Equal(2, measurements.Count(DepthGauge));
     }
 
-    // Two items died before the worker started. The completion of the first attempt applies the mark of an enqueue
-    // while it ran, so the look after the attempt's end returns zero and the claim follows at once: that look reports
-    // the dead items before the second attempt starts.
+    // The outcome itself reports the marked item. Reclaiming it must not resample the gauges.
     [Fact]
-    public async Task A_look_that_finds_an_item_claimable_at_once_reports_the_dead_items_before_the_claim_that_follows_it()
+    public async Task A_marked_item_runs_again_without_another_dead_item_count()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
@@ -469,7 +467,6 @@ public abstract class DeadItemsProbes
         await _database.EnqueueDeadAsync(store, queue, "invoice-dead-1", cancellationToken);
         await _database.EnqueueDeadAsync(store, queue, "invoice-dead-2", cancellationToken);
         await _database.CompleteReportsAsync(queue, cancellationToken);
-        await _database.EnqueueCommittedAsync(store, queue, "invoice-7", null, cancellationToken);
         var clock = new FakeClock();
         await using SignalHost signals = LoopbackSignalHost.Create(clock);
         var client = new WorkClient(store, signals, clock);
@@ -494,6 +491,8 @@ public abstract class DeadItemsProbes
 
         try
         {
+            await clock.WaitForTimersAsync(1, clock.GetUtcNow() + new WorkWorkerOptions().IdleBound, cancellationToken);
+            await _database.CommitAndWakeAsync(client, queue, "invoice-7", cancellationToken);
             await firstRuns.Task.WaitAsync(cancellationToken);
             int before = measurements.Count(DeadItemsGauge);
 
@@ -502,7 +501,7 @@ public abstract class DeadItemsProbes
             release.SetResult(WorkHandlerResult.Completed);
 
             await secondRuns.Task.WaitAsync(cancellationToken);
-            Assert.True(measurements.Count(DeadItemsGauge) > before, "No look reported the dead items between the attempts.");
+            Assert.Equal(before, measurements.Count(DeadItemsGauge));
             Assert.Equal(2, measurements.Last(DeadItemsGauge));
             Assert.Equal(measurements.Count(DepthGauge), measurements.Count(DeadItemsGauge));
         }
@@ -535,6 +534,8 @@ public abstract class DeadItemsProbes
 
         Assert.Equal(WorkAttemptOutcomeEnum.Dead, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
         await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
+        clock.Advance(options.IdleBound);
+        await clock.WaitForTimersAsync(1, start + (options.IdleBound * 2), cancellationToken);
         await worker.StopAsync();
 
         Assert.Equal(1, measurements.Last(DeadItemsGauge));

@@ -26,6 +26,87 @@ public abstract class WorkerConformance
         _database = database;
     }
 
+    // Positive control: an explicit begin and commit must be visible to the request counter.
+    [Fact]
+    public async Task The_request_counter_includes_separate_transaction_commands()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        var statements = new StatementCount();
+        IWorkStore store = _database.CreateStore(statements);
+        DbTransaction transaction = await store.BeginTransactionAsync(token);
+        await using DbConnection connection = transaction.Connection!;
+        await using (transaction)
+        {
+            await transaction.CommitAsync(token);
+        }
+
+        Assert.Equal(_database.TransactionRequests, statements.Requests - statements.Value);
+    }
+
+    [Fact]
+    public async Task A_spare_lane_at_startup_samples_expiry_once_even_when_an_attempt_runs()
+    {
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
+        CancellationToken token = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        await _database.EnqueueCommittedAsync(_database.CreateStore(), queue, "invoice", null, token);
+        var statements = new StatementCount();
+        var clock = new FakeClock();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        var client = new WorkClient(_database.CreateStore(statements), signals, clock);
+        var options = new WorkWorkerOptions { Lanes = 2 };
+        var handler = new DelegateHandler((_, _) => Task.FromResult(WorkHandlerResult.Completed));
+
+        await using var worker = ConformanceWorker.Start(client, queue, handler, options);
+        Assert.Equal(WorkAttemptOutcomeEnum.Completed, (await worker.NextAttemptEndedAsync(token)).Outcome);
+        await clock.WaitForTimersAsync(1, clock.GetUtcNow() + options.IdleBound, token);
+        // Database check, claim, initial retention snapshot, outcome.
+        Assert.Equal(4, statements.Requests);
+    }
+
+    // Wait for the worker to return to its idle wait after a short claim. Counting only up to
+    // AttemptEnded would miss a redundant look after the outcome.
+    [Theory]
+    [InlineData(1)]
+    [InlineData(50)]
+    public async Task An_isolated_item_or_batch_costs_only_its_claim_and_outcomes(int count)
+    {
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
+        CancellationToken token = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        var statements = new StatementCount();
+        var clock = new FakeClock();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        var client = new WorkClient(_database.CreateStore(statements), signals, clock);
+        var options = new WorkWorkerOptions { Lanes = 2, BatchSize = count };
+        DateTimeOffset idle = clock.GetUtcNow() + options.IdleBound;
+        var single = new DelegateHandler((_, _) => Task.FromResult(WorkHandlerResult.Completed));
+        var batch = new DelegateBatchHandler((items, _) =>
+            Task.FromResult<IReadOnlyList<WorkHandlerResult>>([.. items.Select(_ => WorkHandlerResult.Completed)]));
+        await using ConformanceWorker worker = count == 1
+            ? ConformanceWorker.Start(client, queue, single, options)
+            : ConformanceWorker.Start(client, queue, batch, options);
+        await clock.WaitForTimersAsync(1, idle, token);
+        int before = statements.Requests;
+
+        IWorkStore producer = _database.CreateStore();
+
+        for (int index = 0; index < count; index++)
+        {
+            await _database.EnqueueCommittedAsync(producer, queue, $"invoice-{index}", null, token);
+        }
+
+        await client.WakeAsync(queue, token);
+
+        for (int index = 0; index < count; index++)
+        {
+            Assert.Equal(WorkAttemptOutcomeEnum.Completed, (await worker.NextAttemptEndedAsync(token)).Outcome);
+        }
+
+        await clock.WaitForTimersAsync(1, idle, token);
+        Assert.Equal(2, statements.Requests - before);
+    }
+
     [Fact]
     public async Task A_completed_attempt_is_reported_as_Completed_after_the_item_was_completed()
     {
@@ -571,8 +652,7 @@ public abstract class WorkerConformance
         Assert.Equal(beforeStop, sets.Value);
     }
 
-    // The enqueue while the item is held commits without a wake, so only the worker's own look after its
-    // completion finds the item waiting again.
+    // The enqueue while the item is held commits without a wake, so the outcome command itself finds the item waiting again.
     [Fact]
     public async Task A_completion_that_applies_a_mark_starts_the_item_again_without_a_signal()
     {
@@ -616,7 +696,7 @@ public abstract class WorkerConformance
     }
 
     // The worker waits for the earlier item, which another store claims first. Its claim at that deadline takes
-    // nothing, and the look after it finds the later item, which starts at its own due time.
+    // nothing and returns the deadline of the later item, which starts at its own due time.
     [Fact]
     public async Task An_item_that_another_store_claimed_first_keeps_no_later_item_from_starting_at_its_own_due_time()
     {
@@ -649,7 +729,7 @@ public abstract class WorkerConformance
     }
 
     // An open transaction enqueues the key of the due item and keeps its row locked. The worker's claims skip the
-    // row, and after a second look that returns zero it waits for its signal or its idle bound, with no timer that would
+    // row, and the worker waits for its signal or its idle bound, with no timer that would
     // wake it sooner, so it sends no statement; the commit and its wake start the item, at the cost of its claim alone.
     [Fact]
     public async Task A_due_item_locked_by_an_open_transaction_costs_no_statement_until_that_transaction_ends()
