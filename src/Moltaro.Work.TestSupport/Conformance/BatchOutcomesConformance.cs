@@ -78,6 +78,62 @@ public abstract class BatchOutcomesConformance
         Assert.InRange(result.UntilDue!.Value, TimeSpan.FromTicks(1), delay);
     }
 
+    [Theory]
+    [InlineData(WorkShapeEnum.Coalescing)]
+    [InlineData(WorkShapeEnum.Log)]
+    [InlineData(WorkShapeEnum.Run)]
+    public async Task One_completion_returns_the_work_it_unblocked_only_if_its_fence_holds(WorkShapeEnum shape)
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(shape, new WorkQueueOptions { Scoped = true });
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "first", "scope", token);
+        WorkClaim old = Assert.Single(await ConformanceDatabase.ClaimBatchAsync(store, queue, 1, token));
+        await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), token);
+        WorkClaim current = Assert.Single(await ConformanceDatabase.ClaimBatchAsync(store, queue, 1, token));
+        await _database.EnqueueCommittedAsync(store, queue, "next", "scope", token);
+        await _database.EnqueueDeadAsync(store, queue, "dead", token);
+
+        var requests = new StatementCount();
+        IWorkStore writer = _database.CreateStore(requests);
+        WorkOutcomeResult refused = await writer.WriteOutcomesAsync([new WorkOutcome(old, WorkOutcomeKindEnum.Complete)], token);
+        Assert.Equal([false], refused.Written);
+        Assert.Null(refused.UntilDue);
+        Assert.True(refused.ReportDue);
+        Assert.Equal(1, requests.Requests);
+
+        WorkOutcomeResult applied = await writer.WriteOutcomesAsync([new WorkOutcome(current, WorkOutcomeKindEnum.Complete)], token);
+        Assert.Equal([true], applied.Written);
+        Assert.Equal(TimeSpan.Zero, applied.UntilDue);
+        Assert.True(applied.ReportDue);
+        Assert.Equal(2, requests.Requests);
+    }
+
+    [Theory]
+    [InlineData(WorkShapeEnum.Log)]
+    [InlineData(WorkShapeEnum.Run)]
+    public async Task A_single_completion_without_a_key_is_fenced_and_leaves_no_waiting_item(WorkShapeEnum shape)
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(shape);
+        IWorkStore store = _database.CreateStore();
+        await using (DbConnection connection = await _database.OpenConnectionAsync(token))
+        {
+            await using DbTransaction transaction = await connection.BeginTransactionAsync(token);
+            await store.EnqueueAsync(transaction, queue, null, null, "{}", null, token);
+            await transaction.CommitAsync(token);
+        }
+
+        WorkClaim claim = Assert.Single(await ConformanceDatabase.ClaimBatchAsync(store, queue, 1, token));
+        var outcome = new WorkOutcome(claim, WorkOutcomeKindEnum.Complete);
+        WorkOutcomeResult result = await store.WriteOutcomesAsync([outcome], token);
+
+        Assert.Equal([true], result.Written);
+        Assert.Null(result.UntilDue);
+        Assert.False(result.ReportDue);
+        Assert.Equal([false], (await store.WriteOutcomesAsync([outcome], token)).Written);
+    }
+
     // The kinds of the outcomes take turns, so that a batch of 10 or 50 holds every kind.
     [Theory]
     [InlineData(1)]

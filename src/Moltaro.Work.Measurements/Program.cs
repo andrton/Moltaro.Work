@@ -6,6 +6,13 @@ using Moltaro.Work.Measurements.Databases;
 // at the end, also after a failure or Ctrl+C. A provider without its variable is named and left out. Each block is
 // plain text. Most of the run is the backlogs, and the drains where they run, whose time follows the time each
 // database takes to commit.
+if (args is not ([] or ["--single"]))
+{
+    Console.Error.WriteLine("Usage: dotnet run -c Release [-- --single]");
+
+    return 1;
+}
+
 using var cancellation = new CancellationTokenSource();
 
 Console.CancelKeyPress += (_, pressed) =>
@@ -38,7 +45,7 @@ foreach ((string provider, string variable, Func<string, CancellationToken, Task
     try
     {
         await using MeasuredDatabase database = await create(serverConnectionString, cancellation.Token);
-        await ProviderMeasurement.RunAsync(provider, database, cancellation.Token);
+        await ProviderMeasurement.RunAsync(provider, database, args.Length > 0, cancellation.Token);
     }
     catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
     {

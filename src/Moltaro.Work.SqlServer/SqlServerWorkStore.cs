@@ -380,29 +380,59 @@ public sealed class SqlServerWorkStore : IWorkStore
         return WriteHeldAsync(transaction, ReleaseSql, claim, DurationParameters("delay", delay), cancellationToken);
     }
 
+    private static void AddFenceParameters(SqlCommand write, WorkClaim claim)
+    {
+        write.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = claim.Item.Id });
+        write.Parameters.Add(new SqlParameter("@fence", SqlDbType.BigInt) { Value = claim.Fence });
+    }
+
     /// <inheritdoc/>
     public Task<WorkOutcomeResult> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
     {
         return OnConnectionAsync(
             async connection =>
             {
-                // The claims of one batch are of one queue, so of one shape.
-                WorkQueue queue = outcomes[0].Claim.Item.Queue;
+                WorkClaim claim = outcomes[0].Claim;
+                WorkQueue queue = claim.Item.Queue;
+                bool completingOne = outcomes.Count == 1 && outcomes[0].Kind == WorkOutcomeKindEnum.Complete;
+                await using var write = new SqlCommand { Connection = connection };
 
-                await using var write = new SqlCommand(WriteOutcomesSql, connection);
-                write.Parameters.Add(new SqlParameter("@outcomes", SqlDbType.Xml) { Value = OutcomesXml(outcomes) });
+                // Reuse the single fenced write, including its lock order, without encoding a batch.
+                if (completingOne)
+                {
+                    write.CommandText = queue.Shape switch
+                    {
+                        WorkShapeEnum.Coalescing => CompleteCoalescingWithDeadlineSql,
+                        WorkShapeEnum.Log => DeleteLogWithDeadlineSql,
+                        _ => FinishRunWithDeadlineSql,
+                    };
+                    AddFenceParameters(write, claim);
+                }
+                else
+                {
+                    write.CommandText = WriteOutcomesSql;
+                    write.Parameters.Add(new SqlParameter("@outcomes", SqlDbType.Xml) { Value = OutcomesXml(outcomes) });
+                    write.Parameters.Add(new SqlParameter("@coalescing", SqlDbType.Bit) { Value = queue.Shape == WorkShapeEnum.Coalescing });
+                    write.Parameters.Add(new SqlParameter("@run", SqlDbType.Bit) { Value = queue.Shape == WorkShapeEnum.Run });
+                }
+
                 write.Parameters.Add(QueueParameter(queue));
-                write.Parameters.Add(new SqlParameter("@coalescing", SqlDbType.Bit) { Value = queue.Shape == WorkShapeEnum.Coalescing });
-                write.Parameters.Add(new SqlParameter("@run", SqlDbType.Bit) { Value = queue.Shape == WorkShapeEnum.Run });
-
                 write.Parameters.Add(new SqlParameter("@scoped", SqlDbType.Bit) { Value = queue.Scoped });
 
                 await using SqlDataReader reader = await write.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                 var written = new bool[outcomes.Count];
 
-                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                if (completingOne)
                 {
-                    written[reader.GetInt32(0)] = true;
+                    await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                    written[0] = reader.GetBoolean(0);
+                }
+                else
+                {
+                    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        written[reader.GetInt32(0)] = true;
+                    }
                 }
 
                 await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
@@ -1390,7 +1420,11 @@ public sealed class SqlServerWorkStore : IWorkStore
         WHERE outcome.held = 1;
 
         SELECT position FROM @outcome WHERE held = 1;
+        """ + OutcomeDeadlineSql);
 
+    // Read after the write so a released scope or a mark is visible in the same request.
+    private const string OutcomeDeadlineSql =
+        """
         SELECT DATEDIFF_BIG(microsecond, @now, (
             SELECT TOP (1) due_at FROM moltaro_work_item AS item
             WHERE queue = @queue AND state = 1
@@ -1399,7 +1433,16 @@ public sealed class SqlServerWorkStore : IWorkStore
             ORDER BY due_at
         )),
             CAST(CASE WHEN EXISTS (SELECT 1 FROM moltaro_work_report WHERE queue = @queue AND due_at <= @now) THEN 1 ELSE 0 END AS bit);
-        """);
+        """;
+
+    private static readonly string CompleteCoalescingWithDeadlineSql =
+        Atomic(Now + "\n" + CompleteCoalescingSql + OutcomeDeadlineSql);
+
+    private static readonly string DeleteLogWithDeadlineSql =
+        Atomic(DeleteLogSql + OutcomeDeadlineSql);
+
+    private static readonly string FinishRunWithDeadlineSql =
+        Atomic(FinishRunSql + OutcomeDeadlineSql);
 
     // A requeued item is waiting at once, with its attempts at zero and its reason kept. A log or run item takes
     // its key back: where an active item of the queue has that key, the unique index on queue and active_key refuses
@@ -1711,8 +1754,7 @@ public sealed class SqlServerWorkStore : IWorkStore
         {
             cancellationToken.ThrowIfCancellationRequested();
             await using var write = new SqlCommand(given is null ? Atomic(sql) : sql, connection, given);
-            write.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = claim.Item.Id });
-            write.Parameters.Add(new SqlParameter("@fence", SqlDbType.BigInt) { Value = claim.Fence });
+            AddFenceParameters(write, claim);
             write.Parameters.AddRange(parameters);
 
             await using SqlDataReader reader = await write.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);

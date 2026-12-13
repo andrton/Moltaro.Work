@@ -399,30 +399,61 @@ public sealed class MySqlWorkStore : IWorkStore
         return WriteHeldAsync(transaction, Release, claim, parameters, cancellationToken);
     }
 
+    private static void AddFenceParameters(MySqlCommand command, WorkClaim claim)
+    {
+        command.Parameters.Add(new MySqlParameter("@key", MySqlDbType.VarChar) { Value = (object?)claim.Item.Key ?? DBNull.Value });
+        command.Parameters.Add(new MySqlParameter("@id", MySqlDbType.Int64) { Value = claim.Item.Id });
+        command.Parameters.Add(new MySqlParameter("@fence", MySqlDbType.Int64) { Value = claim.Fence });
+    }
+
     /// <inheritdoc/>
     public Task<WorkOutcomeResult> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
     {
         return OnConnectionAsync(
             async connection =>
             {
-                // The claims of one batch are of one queue, so of one shape.
-                WorkQueue queue = outcomes[0].Claim.Item.Queue;
+                WorkClaim claim = outcomes[0].Claim;
+                WorkQueue queue = claim.Item.Queue;
+                bool completingOne = outcomes.Count == 1 && outcomes[0].Kind == WorkOutcomeKindEnum.Complete;
+                await using var write = new MySqlCommand { Connection = connection };
 
-                await using var write = new MySqlCommand(WriteOutcomesSql, connection);
-                write.Parameters.Add(new MySqlParameter("@outcomes", MySqlDbType.JSON) { Value = OutcomesJson(outcomes) });
+                // Reuse the single fenced write, including its lock order, without encoding a batch.
+                if (completingOne)
+                {
+                    write.CommandText = queue.Shape switch
+                    {
+                        WorkShapeEnum.Coalescing => CompleteCoalescingWithDeadlineSql,
+                        WorkShapeEnum.Log => claim.Item.Key is null ? DeleteLogWithoutKeySql : DeleteLogWithKeySql,
+                        _ => claim.Item.Key is null ? FinishRunWithoutKeySql : FinishRunWithKeySql,
+                    };
+                    AddFenceParameters(write, claim);
+                }
+                else
+                {
+                    write.CommandText = WriteOutcomesSql;
+                    write.Parameters.Add(new MySqlParameter("@outcomes", MySqlDbType.JSON) { Value = OutcomesJson(outcomes) });
+                    write.Parameters.Add(new MySqlParameter("@coalescing", MySqlDbType.Bool) { Value = queue.Shape == WorkShapeEnum.Coalescing });
+                    write.Parameters.Add(new MySqlParameter("@run", MySqlDbType.Bool) { Value = queue.Shape == WorkShapeEnum.Run });
+                }
+
                 write.Parameters.Add(QueueParameter(queue));
-                write.Parameters.Add(new MySqlParameter("@coalescing", MySqlDbType.Bool) { Value = queue.Shape == WorkShapeEnum.Coalescing });
-                write.Parameters.Add(new MySqlParameter("@run", MySqlDbType.Bool) { Value = queue.Shape == WorkShapeEnum.Run });
-
                 write.Parameters.Add(new MySqlParameter("@scoped", MySqlDbType.Bool) { Value = queue.Scoped });
 
                 await using MySqlDataReader reader = await write.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                 var written = new bool[outcomes.Count];
 
-                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                if (completingOne)
                 {
-                    // FOR ORDINALITY counts from 1.
-                    written[(int)reader.GetInt64(0) - 1] = true;
+                    await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                    written[0] = reader.GetInt64(0) == 1;
+                }
+                else
+                {
+                    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        // FOR ORDINALITY counts from 1.
+                        written[(int)reader.GetInt64(0) - 1] = true;
+                    }
                 }
 
                 await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
@@ -1420,7 +1451,11 @@ public sealed class MySqlWorkStore : IWorkStore
         WHERE step.flag = 2;
 
         SELECT position FROM moltaro_work_step WHERE flag = 2;
+        """ + OutcomeDeadlineSql);
 
+    // Read after the write so a released scope or a mark is visible in the same request.
+    private const string OutcomeDeadlineSql =
+        """
         SELECT TIMESTAMPDIFF(microsecond, UTC_TIMESTAMP(6), (
             SELECT due_at FROM moltaro_work_item AS item FORCE INDEX (moltaro_work_item_waiting)
             WHERE queue = @queue AND state = 1
@@ -1429,7 +1464,23 @@ public sealed class MySqlWorkStore : IWorkStore
             ORDER BY due_at LIMIT 1
         )),
             EXISTS (SELECT 1 FROM moltaro_work_report WHERE queue = @queue AND due_at <= UTC_TIMESTAMP(6));
-        """);
+        """;
+
+    // Build the two lock paths once. A coalescing item always has a key.
+    private static readonly string CompleteCoalescingWithDeadlineSql = CompleteWithDeadline(LockHeldThroughKeySql, CompleteCoalescing);
+
+    private static readonly string DeleteLogWithKeySql = CompleteWithDeadline(LockHeldThroughKeySql, DeleteLog);
+
+    private static readonly string DeleteLogWithoutKeySql = CompleteWithDeadline(LockHeldSql, DeleteLog);
+
+    private static readonly string FinishRunWithKeySql = CompleteWithDeadline(LockHeldThroughKeySql, FinishRun);
+
+    private static readonly string FinishRunWithoutKeySql = CompleteWithDeadline(LockHeldSql, FinishRun);
+
+    private static string CompleteWithDeadline(string lockHeld, string write)
+    {
+        return Atomic(EndingHold(lockHeld, write) + OutcomeDeadlineSql);
+    }
 
     // A requeued item is waiting at once, with its attempts at zero and its reason kept, in one command. The dead
     // item's row is locked through the primary key and recorded first, so that a delete skips the item while the requeue
@@ -1891,9 +1942,7 @@ public sealed class MySqlWorkStore : IWorkStore
             cancellationToken.ThrowIfCancellationRequested();
             await using var command = new MySqlCommand(given is null ? Atomic(sql) : sql, connection, given);
             command.Parameters.Add(QueueParameter(claim.Item.Queue));
-            command.Parameters.Add(new MySqlParameter("@key", MySqlDbType.VarChar) { Value = (object?)claim.Item.Key ?? DBNull.Value });
-            command.Parameters.Add(new MySqlParameter("@id", MySqlDbType.Int64) { Value = claim.Item.Id });
-            command.Parameters.Add(new MySqlParameter("@fence", MySqlDbType.Int64) { Value = claim.Fence });
+            AddFenceParameters(command, claim);
             command.Parameters.AddRange(parameters);
 
             await using MySqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
@@ -1939,9 +1988,8 @@ public sealed class MySqlWorkStore : IWorkStore
         """;
 
     // Makes a fenced write that ends a hold into one command: the lock of the held item, the write, the delete of the
-    // scope row that names the item, which comes after the write locked and changed the item's row, and the number of
-    // items it wrote, 1 or 0. An item without a scope has no row, and a write that the fence refused recorded no item,
-    // so it deletes nothing.
+    // scope row that names the item, which comes after the write locked and changed the item's row, and whether the
+    // fence held. Both lock paths select at most one item by id. Check for its presence without counting the table.
     private static string EndingHold(string lockHeld, string write)
     {
         return $"""
@@ -1954,7 +2002,7 @@ public sealed class MySqlWorkStore : IWorkStore
             STRAIGHT_JOIN moltaro_work_scope AS hold FORCE INDEX (PRIMARY)
                 ON hold.queue = @queue AND hold.scope = step.scope AND hold.item_id = step.id;
 
-            SELECT COUNT(*) FROM moltaro_work_step;
+            SELECT EXISTS (SELECT 1 FROM moltaro_work_step);
             """;
     }
 
