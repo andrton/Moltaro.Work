@@ -2,7 +2,7 @@ namespace Moltaro.Work;
 
 /// <summary>
 /// The outcome of a claim: the claims it took, whether it found more to claim, when the queue's next waiting item
-/// falls due, and whether a report of a dead item was due.
+/// falls due, and when the next report of a dead item is due.
 /// </summary>
 /// <param name="Claims">
 /// The claims of the items it took, at most the count asked for; empty when nothing was claimable.
@@ -23,10 +23,9 @@ namespace Moltaro.Work;
 /// the time may come before that item can be claimed. It is read without a lock and waits for no transaction, and
 /// another claim or write may change the queue at once.
 /// </param>
-/// <param name="ReportDue">
-/// Whether a pending report of a dead item of the queue was due at the database's now of the claim, a stale one and
-/// one that another transaction locks included, as a <see cref="WorkNextDue.UntilReport"/> of zero says. A report due
-/// later, such as one whose take's lease has not ended, is not counted. It is read without a lock.
+/// <param name="UntilReport">
+/// Time until the earliest pending report, including stale or locked reports. Zero if due now and
+/// null if none. The worker needs this deadline when another report overtakes a failed one.
 /// </param>
 /// <remarks>
 /// A <see langword="default"/> value has no list, which no claim returns.
@@ -35,4 +34,8 @@ public readonly record struct WorkClaimResult(
     IReadOnlyList<WorkClaim> Claims,
     bool MoreClaimable,
     TimeSpan? UntilDue,
-    bool ReportDue);
+    TimeSpan? UntilReport)
+{
+    /// <summary>Whether a report was due on the database clock at the claim.</summary>
+    public bool ReportDue => UntilReport == TimeSpan.Zero;
+}
