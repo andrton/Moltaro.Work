@@ -719,10 +719,16 @@ public abstract class ClaimsConformance
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
         WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Run);
-        IWorkStore store = _database.CreateStore();
         await _database.InsertDeadAsync(queue, dead, cancellationToken);
+        await _database.EnqueueCommittedAsync(_database.CreateStore(), queue, "import-later", null, TimeSpan.FromHours(1), cancellationToken);
+        var statements = new StatementCount();
+        IWorkStore store = _database.CreateStore(statements);
 
-        Assert.Equal(counted, (await store.GetNextDueAsync(queue, cancellationToken)).DeadItems);
+        WorkNextDue next = await store.GetNextDueAsync(queue, cancellationToken);
+
+        Assert.Equal(counted, next.DeadItems);
+        Assert.Equal(1, next.Depth);
+        Assert.Equal(1, statements.Requests);
     }
 
     // The contract of IWorkStore: a token that is already cancelled gives a cancelled task, and nothing is written. The

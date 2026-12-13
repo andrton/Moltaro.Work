@@ -40,6 +40,7 @@ public sealed class StaleStatisticsTests : IClassFixture<MySqlDatabase>
     // 5,000 due items over 20 scopes, and another transaction locks the first item of each scope, as concurrent claims
     // do: the claim skips them and takes nothing, without scanning the burst once per item.
     [Fact]
+    [Trait("Category", "Scale")]
     public async Task A_scoped_claim_after_a_burst_that_the_statistics_predate_ends_within_a_second()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -101,6 +102,7 @@ public sealed class StaleStatisticsTests : IClassFixture<MySqlDatabase>
     // it passes over. The burst is half the other providers' because the walk reads two index entries per item, and the
     // forced index rules out the plan that their size guards against.
     [Fact]
+    [Trait("Category", "Scale")]
     public async Task A_scoped_claim_after_a_burst_of_scopes_due_in_blocks_that_the_statistics_predate_takes_one_item_of_each_scope_within_a_second()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -137,6 +139,7 @@ public sealed class StaleStatisticsTests : IClassFixture<MySqlDatabase>
     // statistics were taken while it was empty: the look finds no claimable item, and a claim of 20 takes nothing and
     // reports no more claimable work, neither scanning the scope rows once per item.
     [Fact]
+    [Trait("Category", "Scale")]
     public async Task A_look_at_a_scoped_queue_behind_many_held_scopes_that_the_statistics_predate_ends_within_a_second()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -193,6 +196,7 @@ public sealed class StaleStatisticsTests : IClassFixture<MySqlDatabase>
     // 100,000 waiting items of a queue that is not scoped, due from an hour on, which the statistics do not know: the
     // look ends within a second, a plain bound that a look reading every waiting item meets as well.
     [Fact]
+    [Trait("Category", "Scale")]
     public async Task A_look_at_a_queue_that_is_not_scoped_after_a_burst_that_the_statistics_predate_ends_within_a_second()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -225,6 +229,7 @@ public sealed class StaleStatisticsTests : IClassFixture<MySqlDatabase>
     // its range, and ends within a second, a plain bound that a look reading every entry of both ranges meets as well.
     // The next expiry is the finished one, under the default retention of 7 days.
     [Fact]
+    [Trait("Category", "Scale")]
     public async Task A_look_at_a_queue_after_a_burst_of_finished_and_dead_items_that_the_statistics_predate_ends_within_a_second()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -258,6 +263,7 @@ public sealed class StaleStatisticsTests : IClassFixture<MySqlDatabase>
     // examines a few rows; a plan that walks either burst, or sorts the later items, examines 100,000 or more, and
     // still ends within a second, so the rows that statement examined, from performance_schema, bound it.
     [Fact]
+    [Trait("Category", "Scale")]
     public async Task A_claim_behind_a_burst_of_due_items_that_the_statistics_predate_reads_its_next_due_time_from_its_now()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;
@@ -306,6 +312,7 @@ public sealed class StaleStatisticsTests : IClassFixture<MySqlDatabase>
     // while it was empty. The claim of 20 takes nothing, and its next due time is that of the free scope's item, read
     // past every later item of a held scope without scanning the scope rows once per item.
     [Fact]
+    [Trait("Category", "Scale")]
     public async Task A_scoped_claim_behind_many_later_items_of_held_scopes_that_the_statistics_predate_ends_within_a_second()
     {
         CancellationToken cancellationToken = TestContext.Current.CancellationToken;

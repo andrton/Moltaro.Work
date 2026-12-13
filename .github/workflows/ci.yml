@@ -7,6 +7,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_call:
+    inputs:
+      scale:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -15,8 +20,7 @@ defaults:
   run:
     working-directory: src
 
-# A test that hangs instead of failing ends its job after 15 minutes instead of GitHub's
-# default of six hours. The "build" job runs the tests of each provider on its database,
+# The "build" job runs the tests of each provider on its database,
 # a service container; the connection strings of those containers, with throwaway
 # passwords, are named here and in publish.yml only (exception X1 of
 # docs/work/exceptions.md). GitHub's Windows runners cannot run service containers, so
@@ -24,7 +28,7 @@ defaults:
 jobs:
   build:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: ${{ inputs.scale && 45 || 15 }}
     services:
       postgres:
         image: postgres:15
@@ -73,14 +77,27 @@ jobs:
         with:
           global-json-file: src/global.json
       - run: dotnet build --configuration Release
-      - run: dotnet format --verify-no-changes
-      - run: dotnet test --configuration Release --no-build
+      - if: ${{ !inputs.scale }}
+        run: dotnet format --verify-no-changes
+      - if: ${{ !inputs.scale }}
+        run: dotnet test --configuration Release --no-build -- --filter-not-trait "Category=Scale"
+      - name: Run large database tests one provider at a time
+        if: inputs.scale
+        shell: bash
+        run: |
+          status=0
+          for provider in PostgreSql SqlServer MySql; do
+            dotnet test --configuration Release --no-build --project "Moltaro.Work.$provider.Tests" -- --filter-trait "Category=Scale" || status=1
+          done
+          exit "$status"
       # The samples run to the end on the PostgreSQL container.
-      - run: dotnet run --project Moltaro.Work.Samples -c Release --no-build
+      - if: ${{ !inputs.scale }}
+        run: dotnet run --project Moltaro.Work.Samples -c Release --no-build
 
   # The same lane on Windows, with the tests that need no database. Only "build" is a
   # required check of main.
   windows:
+    if: ${{ !inputs.scale }}
     runs-on: windows-latest
     timeout-minutes: 15
     steps:

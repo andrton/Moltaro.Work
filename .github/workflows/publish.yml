@@ -86,7 +86,7 @@ jobs:
           version="$PACKAGE_VERSION"
           awk -v heading="## $version" '$0 == heading { found = 1; next } found && /^## / { exit } found' ../CHANGELOG.md | grep -q '[^[:space:]]'
       - run: dotnet build --configuration Release -p:Version=$PACKAGE_VERSION
-      - run: dotnet test --configuration Release --no-build
+      - run: dotnet test --configuration Release --no-build -- --filter-not-trait "Category=Scale"
       - run: dotnet pack --configuration Release --no-build -p:Version=$PACKAGE_VERSION --output ../artifacts
       # Right before the push: the key it returns lives for a short time only.
       - name: Sign in to nuget.org
