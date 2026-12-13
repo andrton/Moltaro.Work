@@ -57,14 +57,30 @@ builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
 builder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
 ```
 
-For repeated commands, try [Npgsql automatic preparation](https://www.npgsql.org/doc/prepare.html)
-on the application's data source. For example, append
-`Max Auto Prepare=50;Auto Prepare Min Usages=3` to its connection string before creating
-the data source. Each physical connection can keep up to 50 prepared statements and
-Npgsql starts preparing a statement after repeated use. The settings affect all commands
-on that data source. Keep connection reset enabled. Compare warmed-up runs with the
-same pool size, queue depths and key distribution, including large and small queues
-that share a pool. The store leaves these settings to the application.
+#### Prepared statements for PostgreSQL
+
+For workers that repeatedly claim and complete short items, we recommend enabling
+[Npgsql automatic preparation](https://www.npgsql.org/doc/prepare.html). It lets
+PostgreSQL reuse prepared statements across calls on the same physical connection.
+Npgsql disables automatic preparation by default. Updating Moltaro.Work alone does
+not enable it.
+
+Start with these settings in the connection string used to create the worker's
+`NpgsqlDataSource`. Separate them from existing settings with a semicolon.
+
+```text
+Max Auto Prepare=50;Auto Prepare Min Usages=3
+```
+
+Each physical connection can keep up to 50 automatically prepared statements.
+The preparation threshold is three uses on that connection. Keep the data source
+long-lived and leave connection reset enabled. No schema change or manual call to
+`PrepareAsync` is needed.
+
+The settings apply to every command on that data source. Compare warmed-up runs
+with the same pool size, queue depths and key distribution. Measure median and p95
+latency for both worker completions and application queries sharing the pool. To
+turn automatic preparation off, set `Max Auto Prepare=0` and recreate the data source.
 
 The details are in [storage, PostgreSQL](storage.md#postgresql).
 

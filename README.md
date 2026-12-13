@@ -17,7 +17,7 @@ TCP whose host runs in one of your processes.
 
 ## Status
 
-Version 1.0.0. See the [changelog](CHANGELOG.md) and [upgrading from 0.5](docs/guide.md#upgrading-from-05).
+Version 1.0.1. See the [changelog](CHANGELOG.md) and [upgrading from 0.5](docs/guide.md#upgrading-from-05).
 
 It runs on .NET 10 with one of three databases:
 
@@ -316,7 +316,10 @@ items and reports p50, p95 and p99 for 200 items. One worker with one lane compl
 one coalescing item at a time. The program measures from the return of the producer's
 commit to the handler start and to the observed completion. A separate series measures
 the claim and the completion write directly. These series cannot be added together.
-For PostgreSQL, compare the default pool with [automatic preparation](docs/guide.md#postgresql).
+
+For frequent short jobs on PostgreSQL, we recommend [Npgsql automatic preparation](docs/guide.md#prepared-statements-for-postgresql).
+Start with `Max Auto Prepare=50;Auto Prepare Min Usages=3` on the worker's data source
+and compare latency after the pool warms up.
 
 ### Measurements on 0.5.0
 
