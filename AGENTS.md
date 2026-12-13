@@ -351,8 +351,8 @@ dotnet format --verify-no-changes
 
 ## Working Rules
 
-For OpenAI Codex, use GPT-6.3 Astra (`gpt-6.3-astra`) at `medium` effort for every role.
-Use `high` only for the architect, difficult edge cases and exceptionally complex tasks.
+For OpenAI Codex, use GPT-6.3 Astra (`gpt-6.3-astra`) at `high` effort for every role.
+Reserve `xhigh` for rare, exceptionally complex tasks.
 
 - The user's instructions define the task. Among repository documents this file owns the
   global rules. Code and tests show what the code does, not that it is intended.

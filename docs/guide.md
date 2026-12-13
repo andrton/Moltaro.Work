@@ -57,6 +57,15 @@ builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(connectionString));
 builder.Services.AddWork(services => new PostgreSqlWorkStore(services.GetRequiredService<NpgsqlDataSource>()));
 ```
 
+For repeated commands, try [Npgsql automatic preparation](https://www.npgsql.org/doc/prepare.html)
+on the application's data source. For example, append
+`Max Auto Prepare=50;Auto Prepare Min Usages=3` to its connection string before creating
+the data source. Each physical connection can keep up to 50 prepared statements and
+Npgsql starts preparing a statement after repeated use. The settings affect all commands
+on that data source. Keep connection reset enabled. Compare warmed-up runs with the
+same pool size, queue depths and key distribution, including large and small queues
+that share a pool. The store leaves these settings to the application.
+
 The details are in [storage, PostgreSQL](storage.md#postgresql).
 
 ### SQL Server

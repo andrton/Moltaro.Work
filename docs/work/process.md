@@ -78,8 +78,8 @@ question and the obstacle. The owner's word covers that question alone.
 #### Codex
 
 Use GPT-6.3 Astra (`model = "gpt-6.3-astra"`) for every role. Set
-`model_reasoning_effort` to `medium` by default. Use `high` only for the architect,
-difficult edge cases and exceptionally complex tasks, as specified in
+`model_reasoning_effort` to `high` by default, including for the architect. Reserve
+`xhigh` for rare, exceptionally complex tasks, as specified in
 [Working Rules](../../AGENTS.md#working-rules).
 
 For either runtime, the planner names the effort of the implementer in each sprint brief

@@ -376,29 +376,52 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         return WriteHeldAsync(transaction, ReleaseSql, claim, parameters, cancellationToken);
     }
 
+    private static void AddFenceParameters(NpgsqlCommand write, WorkClaim claim)
+    {
+        write.Parameters.Add(new NpgsqlParameter<long>("id", claim.Item.Id));
+        write.Parameters.Add(new NpgsqlParameter<long>("fence", claim.Fence));
+    }
+
     /// <inheritdoc/>
     public Task<WorkOutcomeResult> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
     {
         return OnConnectionAsync(
             async connection =>
             {
-                // The claims of one batch are of one queue, so of one shape.
-                WorkQueue queue = outcomes[0].Claim.Item.Queue;
-                WorkShapeEnum shape = queue.Shape;
-                long[] ids = [.. outcomes.Select(outcome => outcome.Claim.Item.Id)];
-                long[] fences = [.. outcomes.Select(outcome => outcome.Claim.Fence)];
-                int[] kinds = [.. outcomes.Select(outcome => (int)outcome.Kind)];
-                long[] delays = [.. outcomes.Select(outcome => ToMicroseconds(outcome.Delay))];
-                string?[] reasons = [.. outcomes.Select(outcome => outcome.Reason)];
+                WorkClaim claim = outcomes[0].Claim;
+                WorkQueue queue = claim.Item.Queue;
+                bool completingOne = outcomes.Count == 1 && outcomes[0].Kind == WorkOutcomeKindEnum.Complete;
+                await using var write = new NpgsqlCommand { Connection = connection };
 
-                await using var write = new NpgsqlCommand(ReadCommitted + WriteOutcomesSql, connection);
-                write.Parameters.Add(new NpgsqlParameter<long[]>("ids", ids));
-                write.Parameters.Add(new NpgsqlParameter<long[]>("fences", fences));
-                write.Parameters.Add(new NpgsqlParameter<int[]>("kinds", kinds));
-                write.Parameters.Add(new NpgsqlParameter<long[]>("delays", delays));
-                write.Parameters.Add(new NpgsqlParameter<string?[]>("reasons", reasons));
-                write.Parameters.Add(new NpgsqlParameter<bool>("coalescing", shape == WorkShapeEnum.Coalescing));
-                write.Parameters.Add(new NpgsqlParameter<bool>("run", shape == WorkShapeEnum.Run));
+                // Reuse the single fenced write, including its lock order, without encoding a batch.
+                if (completingOne)
+                {
+                    write.CommandText = queue.Shape switch
+                    {
+                        WorkShapeEnum.Coalescing => CompleteCoalescingWithDeadlineSql,
+                        WorkShapeEnum.Log => DeleteLogWithDeadlineSql,
+                        _ => FinishRunWithDeadlineSql,
+                    };
+                    AddFenceParameters(write, claim);
+                }
+                else
+                {
+                    write.CommandText = ReadCommitted + WriteOutcomesSql;
+                    WorkShapeEnum shape = queue.Shape;
+                    long[] ids = [.. outcomes.Select(outcome => outcome.Claim.Item.Id)];
+                    long[] fences = [.. outcomes.Select(outcome => outcome.Claim.Fence)];
+                    int[] kinds = [.. outcomes.Select(outcome => (int)outcome.Kind)];
+                    long[] delays = [.. outcomes.Select(outcome => ToMicroseconds(outcome.Delay))];
+                    string?[] reasons = [.. outcomes.Select(outcome => outcome.Reason)];
+
+                    write.Parameters.Add(new NpgsqlParameter<long[]>("ids", ids));
+                    write.Parameters.Add(new NpgsqlParameter<long[]>("fences", fences));
+                    write.Parameters.Add(new NpgsqlParameter<int[]>("kinds", kinds));
+                    write.Parameters.Add(new NpgsqlParameter<long[]>("delays", delays));
+                    write.Parameters.Add(new NpgsqlParameter<string?[]>("reasons", reasons));
+                    write.Parameters.Add(new NpgsqlParameter<bool>("coalescing", shape == WorkShapeEnum.Coalescing));
+                    write.Parameters.Add(new NpgsqlParameter<bool>("run", shape == WorkShapeEnum.Run));
+                }
 
                 write.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
                 write.Parameters.Add(new NpgsqlParameter<bool>("scoped", queue.Scoped));
@@ -406,10 +429,18 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 await using NpgsqlDataReader reader = await write.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                 var written = new bool[outcomes.Count];
 
-                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                if (completingOne)
                 {
-                    // WITH ORDINALITY counts from 1.
-                    written[(int)reader.GetInt64(0) - 1] = true;
+                    await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                    written[0] = reader.GetBoolean(0);
+                }
+                else
+                {
+                    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        // WITH ORDINALITY counts from 1.
+                        written[(int)reader.GetInt64(0) - 1] = true;
+                    }
                 }
 
                 await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
@@ -1336,7 +1367,11 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         SELECT position FROM deleted
         UNION ALL
         SELECT position FROM updated;
+        """ + OutcomeDeadlineSql;
 
+    // Read after the write so a released scope or a mark is visible in the same request.
+    private const string OutcomeDeadlineSql =
+        """
         SELECT ceil(extract(epoch FROM (
             SELECT due_at FROM moltaro_work_item AS item
             WHERE queue = @queue AND state = 1
@@ -1346,6 +1381,15 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         ) - statement_timestamp()) * 1000000)::bigint,
             EXISTS (SELECT 1 FROM moltaro_work_report WHERE queue = @queue AND due_at <= statement_timestamp());
         """;
+
+    private static readonly string CompleteCoalescingWithDeadlineSql =
+        ReadCommitted + CompleteCoalescingSql + "; " + OutcomeDeadlineSql;
+
+    private static readonly string DeleteLogWithDeadlineSql =
+        ReadCommitted + DeleteLogSql + "; " + OutcomeDeadlineSql;
+
+    private static readonly string FinishRunWithDeadlineSql =
+        ReadCommitted + FinishRunSql + "; " + OutcomeDeadlineSql;
 
     // A requeued item is waiting at once, with its attempts at zero and its reason kept. A log or run item takes its
     // key back: where an active item of the queue has that key, the unique index on queue and active_key refuses the
@@ -1591,8 +1635,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         CancellationToken cancellationToken)
     {
         await using var write = new NpgsqlCommand(sql, connection, transaction);
-        write.Parameters.Add(new NpgsqlParameter<long>("id", claim.Item.Id));
-        write.Parameters.Add(new NpgsqlParameter<long>("fence", claim.Fence));
+        AddFenceParameters(write, claim);
         write.Parameters.AddRange(parameters);
 
         return (bool)(await write.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;

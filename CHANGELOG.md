@@ -3,6 +3,11 @@
 
 What changed for a user in each version of Moltaro.Work, newest first.
 
+## Unreleased
+
+- A single successful outcome reuses the fenced completion SQL for its queue shape. It skips batch encoding and still returns scheduling information in the same request on PostgreSQL, SQL Server and MySQL. The provider contract and schema version 2 are unchanged.
+- The measurement program accepts `--single` to compare isolated items. The guide explains how to evaluate Npgsql automatic preparation without changing pool reset behavior.
+
 ## 1.0.0
 
 - A short isolated item or one batch now costs two store requests after the wake, one claim and one outcome command. This excludes the producer, handler work, connection resets, startup, timed maintenance and heartbeats. SQL Server and MySQL run multi-statement writes inside a transaction in the request. PostgreSQL uses the command's implicit transaction.

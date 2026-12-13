@@ -216,6 +216,11 @@ waiting items made eligible by this command, including a marked key or a release
 Zero means due now and null means none. `ReportDue` includes new dead reports. This read
 omits the gauges and expiry scan. A single item uses the same operation outside a handler transaction.
 
+For one `Complete`, all three providers use the same fenced write as `CompleteAsync`,
+then read the queue in the same command and transaction. The first result is the
+write's success flag. The second gives the next due time and report status, even
+when the fence refused the write. Other outcomes use the batch formats below.
+
 Each outcome is written as its single write is, and judged by the item as the latest commit left
 it:
 - it waits for a transaction that locks the item, as the single writes do;
@@ -645,8 +650,8 @@ or deleted, and the next take that reaches it deletes it.
   short window of its statement, or a lock taken outside the store. The database may then end the
   write as a deadlock victim (`deadlock_detected`, 40P01). The task reports it, and the item is
   claimed again after its lease.
-- **The outcomes of a batch.** One statement.
-  - The outcomes travel as arrays, one element per outcome: of the ids, the fences, the kinds, the
+- **The outcomes of a batch.** One write statement followed by the deadline read.
+  - Except for one completion, the outcomes travel as arrays, one element per outcome: of the ids, the fences, the kinds, the
     delays and the reasons. `unnest … WITH ORDINALITY` numbers them.
   - It locks every item of the batch with one `SELECT … ORDER BY item_key, id FOR UPDATE`, whose
     locks follow its sort, the items without a key last. A set `UPDATE` or `DELETE` would lock in
@@ -762,7 +767,7 @@ bytes, which in UTF-8 is code point order.
     by user." among its errors;
   - of a command not yet sent, as an `InvalidOperationException`.
 - **The outcomes of a batch.** One batch of statements.
-  - The outcomes travel as one XML parameter, an element per outcome. One parameter, because SQL
+  - Except for one completion, the outcomes travel as one XML parameter, an element per outcome. One parameter, because SQL
     Server takes at most 2,100 parameters. XML, because every compatibility level reads it, where
     `OPENJSON` needs level 130 and a table-valued parameter a type in the schema.
   - A reason travels as the base64 of its UTF-16. XML cannot carry every character, such as U+0001
@@ -973,7 +978,7 @@ leaves its item out with a warning instead of failing with a unique violation.
   the two then fails as a deadlock victim (1213), as a `MySqlException`. Its worker reports it
   through `Failed` and claims again after its `FailureDelay`.
 - **The outcomes of a batch.** One command.
-  - The outcomes travel as one JSON parameter, an array per outcome, which `JSON_TABLE` reads.
+  - Except for one completion, the outcomes travel as one JSON parameter, an array per outcome, which `JSON_TABLE` reads.
     Every character of a reason outside ASCII is escaped, so a reason of any character comes back
     whole.
   - Each UTF-16 character takes at most 7 bytes in the command: 6 of its escape and 1 of

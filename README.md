@@ -308,6 +308,16 @@ scheduled maintenance are outside this count.
 - A batch enqueue is one command. On MySQL that command runs seven statements per request.
 - An idle worker checks once per idle bound. Retention batches also refresh the gauges.
 
+### Measuring one item
+
+From `src`, run `dotnet run --project Moltaro.Work.Measurements -c Release -- --single`
+with the same database variables as the full run below. Each series discards 20 warm-up
+items and reports p50, p95 and p99 for 200 items. One worker with one lane completes
+one coalescing item at a time. The program measures from the return of the producer's
+commit to the handler start and to the observed completion. A separate series measures
+the claim and the completion write directly. These series cannot be added together.
+For PostgreSQL, compare the default pool with [automatic preparation](docs/guide.md#postgresql).
+
 ### Measurements on 0.5.0
 
 The figures below predate the change to two requests. They are a baseline for comparison.

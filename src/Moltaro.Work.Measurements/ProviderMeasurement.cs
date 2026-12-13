@@ -75,7 +75,7 @@ internal sealed class ProviderMeasurement
         _client = client;
     }
 
-    public static async Task RunAsync(string provider, MeasuredDatabase database, CancellationToken cancellationToken)
+    public static async Task RunAsync(string provider, MeasuredDatabase database, bool singleOnly, CancellationToken cancellationToken)
     {
         IWorkStore store = database.CreateStore();
         await store.ApplySchemaAsync(cancellationToken);
@@ -97,6 +97,13 @@ internal sealed class ProviderMeasurement
         Write("Server", await database.ReadServerAsync(cancellationToken));
         Write("Driver", database.Driver);
 
+        if (singleOnly)
+        {
+            await measurement.MeasureSingleAsync(store, cancellationToken);
+
+            return;
+        }
+
         await measurement.MeasureAsync(cancellationToken);
         await HandlerTransactionMeasurement.RunAsync(database, signals, cancellationToken);
         await BatchHandlerMeasurement.RunAsync(database, signals, cancellationToken);
@@ -110,7 +117,7 @@ internal sealed class ProviderMeasurement
             $"From a due time to the start of the handler, {Items} items due {Seconds(DueDelay)} after their enqueue",
             $"median {Milliseconds(Median(due))}, largest {Milliseconds(due.Max())} (target: one second)");
 
-        List<TimeSpan> woken = await MeasureWakesAsync(cancellationToken);
+        (List<TimeSpan> woken, _) = await MeasureWakesAsync(Items, 0, cancellationToken);
         Write(
             $"From a commit and its wake to the start of the handler, {Items} commits",
             $"median {Milliseconds(Median(woken))}, largest {Milliseconds(woken.Max())} (target: one wake-up)");
@@ -206,27 +213,92 @@ internal sealed class ProviderMeasurement
         return delays;
     }
 
+    // Separate the worker's end-to-end delay from the cost of each store call on an idle queue.
+    private async Task MeasureSingleAsync(IWorkStore store, CancellationToken cancellationToken)
+    {
+        const int count = 200;
+        const int warmup = 20;
+        var (starts, completions) = await MeasureWakesAsync(count, warmup, cancellationToken);
+        WriteDistribution("Commit to handler start", starts);
+        WriteDistribution("Commit to observed completion", completions);
+
+        var queue = new WorkQueue(NewQueueName("single"), WorkShapeEnum.Coalescing);
+        var claims = new List<TimeSpan>();
+        var writes = new List<TimeSpan>();
+
+        for (int item = 1; item <= warmup + count; item++)
+        {
+            await CommitAsync(queue, $"invoice-{item}", delay: null, wake: false, cancellationToken);
+            long start = Stopwatch.GetTimestamp();
+            WorkClaimResult result = await store.ClaimAsync(queue, 1, ClaimLease, cancellationToken);
+            long claimed = Stopwatch.GetTimestamp();
+            var outcome = new WorkOutcome(result.Claims.Single(), WorkOutcomeKindEnum.Complete);
+            WorkOutcomeResult written = await store.WriteOutcomesAsync([outcome], cancellationToken);
+            long completed = Stopwatch.GetTimestamp();
+
+            if (!written.Written.Single())
+            {
+                throw new InvalidOperationException("The fence refused the measured completion.");
+            }
+
+            if (item > warmup)
+            {
+                claims.Add(Stopwatch.GetElapsedTime(start, claimed));
+                writes.Add(Stopwatch.GetElapsedTime(claimed, completed));
+            }
+        }
+
+        WriteDistribution("Claim", claims);
+        WriteDistribution("Completion write", writes);
+    }
+
+    private static void WriteDistribution(string operation, List<TimeSpan> times)
+    {
+        times.Sort();
+
+        string Percentile(int percent)
+        {
+            int rank = (times.Count * percent + 99) / 100;
+
+            return times[rank - 1].TotalMilliseconds.ToString("F3", CultureInfo.InvariantCulture);
+        }
+
+        Write($"{operation}, {times.Count} items", $"p50 {Percentile(50)}, p95 {Percentile(95)}, p99 {Percentile(99)} ms");
+    }
+
     // Each item due at once, committed and woken while the worker is idle: the time from the return of the commit to the
     // start of its handler.
-    private async Task<List<TimeSpan>> MeasureWakesAsync(CancellationToken cancellationToken)
+    private async Task<(List<TimeSpan> Starts, List<TimeSpan> Completions)> MeasureWakesAsync(
+        int count, int warmup, CancellationToken cancellationToken)
     {
         var queue = new WorkQueue(NewQueueName("wake"), WorkShapeEnum.Coalescing);
         var handler = new StartingHandler();
-        var times = new List<TimeSpan>();
+        var starts = new List<TimeSpan>();
+        var completions = new List<TimeSpan>();
 
-        await using RunningWorker worker = RunningWorker.Start(_client, queue, handler, options: null);
+        await using RunningWorker worker = RunningWorker.Start(_client, queue, handler, options: new WorkWorkerOptions { Lanes = 1 });
         await worker.WaitForFirstLookAsync(cancellationToken).WaitAsync(Bound, cancellationToken);
 
-        for (int item = 1; item <= Items; item++)
+        for (int item = 1; item <= warmup + count; item++)
         {
             long committedAt = await CommitAsync(queue, $"invoice-{item}", delay: null, wake: true, cancellationToken);
             long startedAt = await handler.NextStartAsync(cancellationToken).AsTask().WaitAsync(Bound, cancellationToken);
 
-            times.Add(Stopwatch.GetElapsedTime(committedAt, startedAt));
             await worker.WaitForCompletedAsync(item, cancellationToken).WaitAsync(Bound, cancellationToken);
+
+            if (startedAt < committedAt)
+            {
+                throw new InvalidOperationException("An earlier attempt started again during the measurement.");
+            }
+
+            if (item > warmup)
+            {
+                starts.Add(Stopwatch.GetElapsedTime(committedAt, startedAt));
+                completions.Add(Stopwatch.GetElapsedTime(committedAt));
+            }
         }
 
-        return times;
+        return (starts, completions);
     }
 
     // An item committed without a wake is claimed at once by a holder that dies, with a lease of DeadLease, beside an
