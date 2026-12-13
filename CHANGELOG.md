@@ -3,10 +3,12 @@
 
 What changed for a user in each version of Moltaro.Work, newest first.
 
-## Unreleased
+## 1.0.1
 
 - A single successful outcome reuses the fenced completion SQL for its queue shape. It skips batch encoding and still returns scheduling information in the same request on PostgreSQL, SQL Server and MySQL. The provider contract and schema version 2 are unchanged.
-- The measurement program accepts `--single` to compare isolated items. The guide explains how to evaluate Npgsql automatic preparation without changing pool reset behavior.
+- The measurement program accepts `--single` to compare isolated items. For frequent short jobs on PostgreSQL, we recommend [Npgsql automatic preparation](https://github.com/andrton/Moltaro.Work/blob/v1.0.1/docs/guide.md#prepared-statements-for-postgresql). The application enables it on its data source. Pool reset behavior is unchanged.
+
+Update the Moltaro.Work packages in a process together. No migration is required. The supported .NET, driver and database versions are unchanged from 1.0.0.
 
 ## 1.0.0
 
