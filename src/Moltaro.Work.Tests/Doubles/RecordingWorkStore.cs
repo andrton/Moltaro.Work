@@ -131,7 +131,7 @@ internal sealed class RecordingWorkStore : IWorkStore
         throw NotExpected();
     }
 
-    public Task<IReadOnlyList<bool>> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
+    public Task<WorkOutcomeResult> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
     {
         throw NotExpected();
     }

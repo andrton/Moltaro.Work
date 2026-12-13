@@ -59,6 +59,25 @@ public abstract class BatchOutcomesConformance
         await AssertSameRowsAsync(WorkShapeEnum.Coalescing, Writes, marked: true, cancellationToken);
     }
 
+    [Fact]
+    public async Task The_outcome_command_sees_its_retry_and_its_dead_report()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        IWorkStore store = _database.CreateStore();
+        await _database.EnqueueCommittedAsync(store, queue, "retry", null, token);
+        await _database.EnqueueCommittedAsync(store, queue, "dead", null, token);
+        IReadOnlyList<WorkClaim> claims = await ConformanceDatabase.ClaimBatchAsync(store, queue, 2, token);
+        TimeSpan delay = TimeSpan.FromMinutes(2);
+        WorkOutcomeResult result = await store.WriteOutcomesAsync(
+            [new WorkOutcome(claims[0], WorkOutcomeKindEnum.Retry, delay, "later"),
+             new WorkOutcome(claims[1], WorkOutcomeKindEnum.GiveUp, Reason: "invalid")], token);
+
+        Assert.Equal([true, true], result.Written);
+        Assert.True(result.ReportDue);
+        Assert.InRange(result.UntilDue!.Value, TimeSpan.FromTicks(1), delay);
+    }
+
     // The kinds of the outcomes take turns, so that a batch of 10 or 50 holds every kind.
     [Theory]
     [InlineData(1)]
@@ -79,9 +98,9 @@ public abstract class BatchOutcomesConformance
         WorkOutcome[] outcomes = [.. claims.Select((claim, index) => OutcomeOf(claim, Writes[index % Writes.Length]))];
         var statements = new StatementCount();
 
-        IReadOnlyList<bool> written = await _database.CreateStore(statements).WriteOutcomesAsync(outcomes, cancellationToken);
+        WorkOutcomeResult written = await _database.CreateStore(statements).WriteOutcomesAsync(outcomes, cancellationToken);
 
-        Assert.Equal(Enumerable.Repeat(true, count), written);
+        Assert.Equal(Enumerable.Repeat(true, count), written.Written);
         Assert.Equal(1, statements.Value);
     }
 
@@ -132,11 +151,11 @@ public abstract class BatchOutcomesConformance
         WorkClaim taken = Assert.Single((await other.ClaimAsync(queue, 1, ConformanceDatabase.Lease, cancellationToken)).Claims);
         Assert.Equal(reclaimed.Item.Id, taken.Item.Id);
 
-        IReadOnlyList<bool> written = await store.WriteOutcomesAsync(
+        WorkOutcomeResult written = await store.WriteOutcomesAsync(
             [.. claims.Select(claim => OutcomeOf(claim, "complete"))],
             cancellationToken);
 
-        Assert.Equal(claims.Select(claim => claim != reclaimed), written);
+        Assert.Equal(claims.Select(claim => claim != reclaimed), written.Written);
 
         // The completed coalescing items are deleted, and the new holder still holds its item.
         Dictionary<long, ItemRows> rows = await ReadRowsAsync(queue, cancellationToken);
@@ -166,11 +185,11 @@ public abstract class BatchOutcomesConformance
         await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
         IReadOnlyList<WorkClaim> current = await ConformanceDatabase.ClaimBatchAsync(other, queue, 2, cancellationToken);
 
-        IReadOnlyList<bool> written = await store.WriteOutcomesAsync(
+        WorkOutcomeResult written = await store.WriteOutcomesAsync(
             [OutcomeOf(old[0], "complete"), OutcomeOf(old[1], "give-up")],
             cancellationToken);
 
-        Assert.Equal([false, false], written);
+        Assert.Equal([false, false], written.Written);
         Dictionary<long, ItemRows> read = await ReadRowsAsync(queue, cancellationToken);
 
         foreach (WorkClaim claim in current)
@@ -204,7 +223,7 @@ public abstract class BatchOutcomesConformance
 
         IReadOnlyList<WorkClaim> claims = await ConformanceDatabase.ClaimBatchAsync(store, queue, 3, cancellationToken);
         Assert.Equal(["line-3", "line-2", "line-1"], claims.Select(claim => claim.Item.Key));
-        Task<IReadOnlyList<bool>> outcome;
+        Task<WorkOutcomeResult> outcome;
         var enqueued = new List<WorkEnqueueResult>();
 
         await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
@@ -221,7 +240,7 @@ public abstract class BatchOutcomesConformance
             await transaction.CommitAsync(cancellationToken);
         }
 
-        Assert.Equal([true, true, true], await outcome);
+        Assert.Equal([true, true, true], (await outcome).Written);
         Assert.All(enqueued, result => Assert.Equal(WorkEnqueueStatusEnum.Coalesced, result.Status));
 
         // Each completion applied its mark: the item is waiting again, its attempts at zero.
@@ -247,8 +266,8 @@ public abstract class BatchOutcomesConformance
         await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
         IReadOnlyList<WorkClaim> current = [.. (await ConformanceDatabase.ClaimBatchAsync(other, queue, 2, cancellationToken))
             .OrderBy(claim => claim.Item.Key, StringComparer.Ordinal)];
-        Task<IReadOnlyList<bool>> oldOutcome;
-        Task<IReadOnlyList<bool>> currentOutcome;
+        Task<WorkOutcomeResult> oldOutcome;
+        Task<WorkOutcomeResult> currentOutcome;
 
         await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
         {
@@ -271,8 +290,8 @@ public abstract class BatchOutcomesConformance
             await transaction.CommitAsync(cancellationToken);
         }
 
-        Assert.Equal([false, false], await oldOutcome);
-        Assert.Equal([true, true], await currentOutcome);
+        Assert.Equal([false, false], (await oldOutcome).Written);
+        Assert.Equal([true, true], (await currentOutcome).Written);
     }
 
     // The case above with items without a key, which a provider locks in id order, not through a key's protocol. No
@@ -299,8 +318,8 @@ public abstract class BatchOutcomesConformance
         await _database.MoveClockAsync(queue, ConformanceDatabase.Lease + TimeSpan.FromSeconds(1), cancellationToken);
         IReadOnlyList<WorkClaim> current = [.. (await ConformanceDatabase.ClaimBatchAsync(other, queue, 2, cancellationToken))
             .OrderBy(claim => claim.Item.Id)];
-        Task<IReadOnlyList<bool>> oldOutcome;
-        Task<IReadOnlyList<bool>> currentOutcome;
+        Task<WorkOutcomeResult> oldOutcome;
+        Task<WorkOutcomeResult> currentOutcome;
 
         await using (DbConnection connection = await _database.OpenConnectionAsync(cancellationToken))
         {
@@ -330,8 +349,8 @@ public abstract class BatchOutcomesConformance
             await transaction.CommitAsync(cancellationToken);
         }
 
-        Assert.Equal([false, false], await oldOutcome);
-        Assert.Equal([true, true], await currentOutcome);
+        Assert.Equal([false, false], (await oldOutcome).Written);
+        Assert.Equal([true, true], (await currentOutcome).Written);
     }
 
     private static TheoryData<WorkShapeEnum, string> CreateShapesAndWrites()
@@ -408,7 +427,7 @@ public abstract class BatchOutcomesConformance
                 .Select(claim => OutcomeOf(claim, claim.Item.Key!["batch-".Length..])),
         ];
 
-        Assert.Equal(Enumerable.Repeat(true, writes.Count), await store.WriteOutcomesAsync(outcomes, cancellationToken));
+        Assert.Equal(Enumerable.Repeat(true, writes.Count), (await store.WriteOutcomesAsync(outcomes, cancellationToken)).Written);
         TimeSpan span = await _database.ReadNowAsync(cancellationToken) - start;
         Dictionary<long, ItemRows> rows = await ReadRowsAsync(queue, cancellationToken);
 
@@ -472,9 +491,9 @@ public abstract class BatchOutcomesConformance
 
         var statements = new StatementCount();
 
-        IReadOnlyList<bool> written = await _database.CreateStore(statements).WriteOutcomesAsync(outcomes, cancellationToken);
+        WorkOutcomeResult written = await _database.CreateStore(statements).WriteOutcomesAsync(outcomes, cancellationToken);
 
-        Assert.Equal(Enumerable.Repeat(true, twins.Count), written);
+        Assert.Equal(Enumerable.Repeat(true, twins.Count), written.Written);
         Assert.Equal(1, statements.Value);
         TimeSpan span = await _database.ReadNowAsync(cancellationToken) - start;
         Dictionary<long, ItemRows> rows = await ReadRowsAsync(queue, cancellationToken);

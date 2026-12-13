@@ -14,7 +14,7 @@ internal sealed class SqlClientCommandObserver
 {
     private const string ListenerName = "SqlClientDiagnosticListener";
 
-    private readonly Action<SqlClientCommandBefore> _command;
+    private readonly Action<Microsoft.Data.SqlClient.SqlConnection, bool> _command;
 
     // Guards _listenerSubscriptions, to which a listener's appearance adds while the run disposes them.
     private readonly Lock _lock = new();
@@ -23,7 +23,7 @@ internal sealed class SqlClientCommandObserver
 
     private readonly IDisposable _listenersSubscription;
 
-    public SqlClientCommandObserver(Action<SqlClientCommandBefore> command)
+    public SqlClientCommandObserver(Action<Microsoft.Data.SqlClient.SqlConnection, bool> command)
     {
         _command = command;
         _listenersSubscription = DiagnosticListener.AllListeners.Subscribe(this);
@@ -38,15 +38,19 @@ internal sealed class SqlClientCommandObserver
 
         lock (_lock)
         {
-            _listenerSubscriptions.Add(listener.Subscribe(this, name => name == SqlClientCommandBefore.Name));
+            _listenerSubscriptions.Add(listener.Subscribe(this, name => name == SqlClientCommandBefore.Name || name == SqlClientTransactionCommitBefore.Name));
         }
     }
 
     public void OnNext(KeyValuePair<string, object?> diagnostic)
     {
-        if (diagnostic.Value is SqlClientCommandBefore before)
+        if (diagnostic.Value is SqlClientCommandBefore before && before.Command?.Connection is { } connection)
         {
-            _command(before);
+            _command(connection, false);
+        }
+        else if (diagnostic.Value is SqlClientTransactionCommitBefore commit && commit.Connection is { } committing)
+        {
+            _command(committing, true);
         }
     }
 

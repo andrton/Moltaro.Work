@@ -62,7 +62,7 @@ internal readonly record struct WaitState(
     {
         return this with
         {
-            ReportAt = ReportAt <= at ? ReportAt : at,
+            ReportAt = !AfterEmptyTake && ReportAt <= at ? ReportAt : at,
             AfterEmptyTake = false,
         };
     }
@@ -86,9 +86,7 @@ internal readonly record struct WaitState(
     // are due and the worker knows of the report, so that neither waits for more than one call of the other per lane; a
     // report that no give-up of its own, no look and no claim told it of waits for its next claim or look. A lane that
     // an attempt freed takes first once a report is due. A lane that a report freed gives an item the first chance: it
-    // claims when the last claim found more, and otherwise looks first, and after that look GetDeadline puts a reached
-    // claimable time before a reached report time, both being the look's now; it takes once the claim left a lane free
-    // or the look found nothing claimable.
+    // claims first and takes reports only if the claim left a lane free.
     public bool TakesFirst(DateTimeOffset now, bool freedByReport)
     {
         return !freedByReport && IsReportDue(now);

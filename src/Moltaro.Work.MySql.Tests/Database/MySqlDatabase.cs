@@ -153,6 +153,7 @@ public sealed class MySqlDatabase : ConformanceDatabase, IAsyncLifetime
     private MySqlDataSource CreateCountingDataSource(StatementCount statements)
     {
         var builder = new MySqlDataSourceBuilder(ConnectionString);
+        builder.UseLoggerFactory(new TransactionLog(statements, separateBegin: true));
         builder.UseConnectionOpenedCallback((context, _) =>
         {
             lock (_storeLock)

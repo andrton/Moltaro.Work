@@ -273,7 +273,7 @@
       <li>
         <p class="cap"><b>The deferred item comes back on the free lane.</b> At 10:00:55 <code>c3</code> falls due, and W's free lane claims it. It is at attempt 1 again, because its defer gave the attempt back.</p>
         <p>W knows that time from its own defer. Its free lane's claim asks for 1 × 3 = 3 items and takes <code>c3</code>, with fence 2 and a lease to 10:01:25. Both of W's lanes now run.</p>
-        <p>B learned the due time from its look at its idle bound, 10:00:30. It claims a moment after W and finds nothing. Its look then finds nothing claimable before its next idle bound, 10:01:25.</p>
+        <p>B learned the due time from its look at its idle bound, 10:00:30. It claims a moment after W and finds nothing. Its claim returns no earlier deadline than its next idle bound, 10:01:30.</p>
         <details class="held"><summary>Tests</summary>
           <ul>
             <li><code>WaitStateTests</code><ul><li><code>A_retry_or_a_defer_after_a_claim_makes_the_claimable_time_the_earlier_of_the_two</code></li></ul></li>
@@ -284,7 +284,7 @@
       <li>
         <p class="cap"><b>The timeout ends the renewals, and B takes <code>c4</code>.</b> Lane 2's call runs past the attempt timeout, so W renews <code>c4</code> and <code>c5</code> no more. Their leases end, and B's claim takes <code>c4</code>.</p>
         <p>Lane 2's handler hangs and ignores its token. At 10:01:00 its call has run for the attempt timeout, and W cancels the call's token. Its heartbeats still renew <code>c3</code>.</p>
-        <p>The leases of <code>c4</code> and <code>c5</code>, last renewed at 10:00:50, end at 10:01:20. No look tells a worker when a lease ends. So B's idle bound ends its wait at 10:01:25, and its look finds the ended leases at once.</p>
+        <p>The leases of <code>c4</code> and <code>c5</code>, last renewed at 10:00:50, end at 10:01:20. No look tells a worker when a lease ends. So B's idle bound ends its wait at 10:01:30, and its look finds the ended leases at once.</p>
         <p>B's claim takes one of the held items whose lease ended, which go before a waiting item: <code>c4</code>, with fence 2, at attempt 2. The claim filled B's one lane and found <code>c5</code> too, so B hands the queue's signal on. But neither of W's lanes is free, so no claim takes <code>c5</code>.</p>
         <details class="held"><summary>Tests</summary>
           <ul>
@@ -297,7 +297,7 @@
         </details>
       </li>
       <li>
-        <p class="cap"><b>A refused claim among the written ones.</b> At 10:01:28 lane 2's handler returns at last, <code>Completed</code> for <code>c4</code> and <code>c5</code>. The outcome of <code>c4</code>, which B now holds, is refused, and <code>c5</code> completes.</p>
+        <p class="cap"><b>A refused claim among the written ones.</b> At 10:01:32 lane 2's handler returns at last, <code>Completed</code> for <code>c4</code> and <code>c5</code>. The outcome of <code>c4</code>, which B now holds, is refused, and <code>c5</code> completes.</p>
         <p>After the timeout a result counts as usual. W writes both outcomes in one command:</p>
         <ul>
           <li><code>c4</code> is held by B with fence 2. Its outcome is refused and changes nothing, and W reports it as <code>Refused</code>.</li>
@@ -359,7 +359,7 @@
           <li><code>c7</code> and <code>c8</code> are released. They wait again at once, with the attempts they had before the claim, so the cancelled call costs them nothing.</li>
         </ul>
         <p>A <code>Completed</code> or a <code>Defer</code> that the handler returned would have been written as such.</p>
-        <p>A release after a refusal hands no signal on. The lane it freed looks, and claims <code>c10</code>, <code>c7</code> and <code>c8</code>, in the order of their due times.</p>
+        <p>A release after a refusal hands no signal on. The lane it freed claims <code>c10</code>, <code>c7</code> and <code>c8</code>, in the order of their due times.</p>
         <details class="held"><summary>Tests</summary>
           <ul>
             <li><code>BatchWorkerConformance</code><ul><li><code>A_claim_of_a_batch_that_another_store_took_cancels_the_call_and_the_other_claims_are_released_but_a_completion</code></li></ul></li>
@@ -716,12 +716,12 @@
       l1: ["c3", RUNS], l2: ["c4, c5", RUNS], w: ["okt", "claim of 3: took c3"], b: B_IDLE,
       rows: CASE1(HELD("c3", "W", "2", "1", "10:01:25"), HELD("c4", "W", "1", "1", "10:01:20"), HELD("c5", "W", "1", "1", "10:01:20")),
       cmd: ["W: a claim of 1 × 3 = 3 items", [["took c3", "okt"]]], mw: ["claim", "ok"], mb: ["claim", "ok"] },
-    { clock: "10:01:25", wclock: "10:01:25",
+    { clock: "10:01:30", wclock: "10:01:30",
       l1: ["c3", RUNS], l2: ["c4, c5", ["mkt", "token cancelled at the timeout"]], w: ["small", "renews c4 and c5 no more"],
       b: ["holds c4, fence 2", ["okt", "claim of 1: took c4, hands on"]],
       rows: CASE1(HELD("c3", "W", "2", "1", "10:01:50"), HELD("c4", "B", "2", "2", "10:01:55"), HELD("c5", "W", "1", "1", "10:01:20", true)),
       cmd: ["B: a claim of 1 item", [["took c4 ", "okt"], ["· found more: hands on", "mkt"]]], mb: ["claim", "ok"] },
-    { clock: "10:01:28", wclock: "10:01:28",
+    { clock: "10:01:32", wclock: "10:01:32",
       l1: ["c3", RUNS], l2: FREE, w: ["mkt", "c4 refused · c5 completed"], b: ["holds c4, fence 2", ["okt", "claim of 1: took c4, hands on"]],
       rows: CASE1(HELD("c3", "W", "2", "1", "10:01:50"), HELD("c4", "B", "2", "2", "10:01:55"), GONE("c5")),
       cmd: ["W: the outcomes of lane 2's batch, one command", [["c4 refused ", "not"], ["· c5 completed", "okt"]]],

@@ -21,7 +21,8 @@ namespace Moltaro.Work;
 /// connection of the caller's transaction, inside it; a fenced write that ends a hold runs in the transaction it is
 /// given, as a paragraph below says, or in one of its own; <see cref="BeginTransactionAsync"/> begins a transaction
 /// that the caller owns; <see cref="ApplySchemaAsync"/> applies the schema as its provider states; every other method
-/// runs on a connection and in a transaction of its own, at the isolation the provider names.
+/// runs on its own connection at the isolation the provider names. The database may supply the transaction
+/// implicitly. Multi-statement writes keep their locks until the entire operation commits.
 /// </para>
 /// <para>
 /// A token that is already cancelled when a method is called gives a cancelled task, and nothing is written. A
@@ -440,7 +441,7 @@ public interface IWorkStore
     /// </param>
     /// <param name="cancellationToken">Ends the wait for the database, as the remarks of <see cref="IWorkStore"/> say.</param>
     /// <returns>
-    /// One flag per outcome, in the order of <paramref name="outcomes"/>: <see langword="true"/> where the outcome was
+    /// The next due time, whether a report is due and one flag per outcome, in the order of <paramref name="outcomes"/>: <see langword="true"/> where the outcome was
     /// written; <see langword="false"/> where the item is not held with the claim's fence, and nothing was written for
     /// it.
     /// </returns>
@@ -470,7 +471,7 @@ public interface IWorkStore
     /// it again, also not after a deadlock. The worker leaves the items of such a batch to their leases.
     /// </para>
     /// </remarks>
-    Task<IReadOnlyList<bool>> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken);
+    Task<WorkOutcomeResult> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken);
 
     /// <summary>
     /// Puts a dead item back: it is waiting at the database's now, with its attempts at zero.

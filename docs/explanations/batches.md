@@ -141,7 +141,7 @@ Times are the database's. In steps 9 to 11, W's clock is a minute behind it.
    `c3`, with fence 2 and a lease to 10:01:25. Both of W's lanes now run.
 
    B learned the due time from its look at its idle bound, 10:00:30. It claims a moment after W and
-   finds nothing. Its look then finds nothing claimable before its next idle bound, 10:01:25.
+   finds nothing. Its claim returns no earlier deadline than its next idle bound, 10:01:30.
 
    <details><summary>Tests</summary>
 
@@ -159,7 +159,7 @@ Times are the database's. In steps 9 to 11, W's clock is a minute behind it.
    timeout, and W cancels the call's token. Its heartbeats still renew `c3`.
 
    The leases of `c4` and `c5`, last renewed at 10:00:50, end at 10:01:20. No look tells a worker
-   when a lease ends. So B's idle bound ends its wait at 10:01:25, and its look finds the ended
+   when a lease ends. So B's idle bound ends its wait at 10:01:30, and its look finds the ended
    leases at once.
 
    B's claim takes one of the held items whose lease ended, which go before a waiting item: `c4`,
@@ -176,7 +176,7 @@ Times are the database's. In steps 9 to 11, W's clock is a minute behind it.
 
    </details>
 
-7. **A refused claim among the written ones.** At 10:01:28 lane 2's handler returns at last,
+7. **A refused claim among the written ones.** At 10:01:32 lane 2's handler returns at last,
    `Completed` for `c4` and `c5`. The outcome of `c4`, which B now holds, is refused, and `c5`
    completes.
 
@@ -261,7 +261,7 @@ Times are the database's. In steps 9 to 11, W's clock is a minute behind it.
 
     A `Completed` or a `Defer` that the handler returned would have been written as such.
 
-    A release after a refusal hands no signal on. The lane it freed looks, and claims `c10`, `c7`
+    A release after a refusal hands no signal on. The lane it freed claims `c10`, `c7`
     and `c8`, in the order of their due times.
 
     <details><summary>Tests</summary>

@@ -367,7 +367,7 @@ public abstract class BatchEnqueueConformance
         await _database.EnqueueCommittedAsync(store, queue, "key-1", null, cancellationToken);
         await _database.EnqueueCommittedAsync(store, queue, "key-2", null, cancellationToken);
         IReadOnlyList<WorkClaim> claims = await ConformanceDatabase.ClaimBatchAsync(store, queue, 2, cancellationToken);
-        Task<IReadOnlyList<bool>> outcome;
+        Task<WorkOutcomeResult> outcome;
 
         await using DbConnection gateConnection = await _database.OpenConnectionAsync(cancellationToken);
         await using DbConnection callerConnection = await _database.OpenConnectionAsync(cancellationToken);
@@ -388,7 +388,7 @@ public abstract class BatchEnqueueConformance
         IReadOnlyList<WorkEnqueueResult> enqueued = await batch;
         await caller.CommitAsync(cancellationToken);
 
-        Assert.Equal([true, true], await outcome);
+        Assert.Equal([true, true], (await outcome).Written);
         Assert.All(enqueued, result => Assert.Equal(WorkEnqueueStatusEnum.Coalesced, result.Status));
 
         // Each completion applied its mark: the items of key-1 and key-2 are waiting again, beside key-3's.
@@ -415,7 +415,7 @@ public abstract class BatchEnqueueConformance
         await _database.EnqueueCommittedAsync(store, queue, key1, null, cancellationToken);
         await _database.EnqueueCommittedAsync(store, queue, key2, null, cancellationToken);
         IReadOnlyList<WorkClaim> claims = await ConformanceDatabase.ClaimBatchAsync(store, queue, 2, cancellationToken);
-        Task<IReadOnlyList<bool>> outcome;
+        Task<WorkOutcomeResult> outcome;
 
         await using DbConnection gateConnection = await _database.OpenConnectionAsync(cancellationToken);
         await using DbConnection callerConnection = await _database.OpenConnectionAsync(cancellationToken);
@@ -436,7 +436,7 @@ public abstract class BatchEnqueueConformance
         IReadOnlyList<WorkEnqueueResult> enqueued = await batch;
         await caller.CommitAsync(cancellationToken);
 
-        Assert.Equal([true, true], await outcome);
+        Assert.Equal([true, true], (await outcome).Written);
         Assert.All(enqueued, result => Assert.Equal(WorkEnqueueStatusEnum.Coalesced, result.Status));
 
         // Each completion applied its mark: the items of key-1 and key-2 are waiting again, beside key-3's.
@@ -463,7 +463,7 @@ public abstract class BatchEnqueueConformance
         await _database.EnqueueCommittedAsync(store, queue, key1, null, cancellationToken);
         await _database.EnqueueCommittedAsync(store, queue, key2, null, cancellationToken);
         IReadOnlyList<WorkClaim> claims = await ConformanceDatabase.ClaimBatchAsync(store, queue, 2, cancellationToken);
-        Task<IReadOnlyList<bool>> outcome;
+        Task<WorkOutcomeResult> outcome;
 
         await using DbConnection gateConnection = await _database.OpenConnectionAsync(cancellationToken);
         await using DbConnection callerConnection = await _database.OpenConnectionAsync(cancellationToken);
@@ -484,7 +484,7 @@ public abstract class BatchEnqueueConformance
         IReadOnlyList<WorkEnqueueResult> enqueued = await batch;
         await caller.CommitAsync(cancellationToken);
 
-        Assert.Equal([true, true], await outcome);
+        Assert.Equal([true, true], (await outcome).Written);
         Assert.All(enqueued, result => Assert.Equal(WorkEnqueueStatusEnum.Coalesced, result.Status));
 
         // Each completion applied its mark: the items of key-1 and key-2 are waiting again, beside key-3's.

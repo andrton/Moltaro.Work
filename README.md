@@ -17,8 +17,7 @@ TCP whose host runs in one of your processes.
 
 ## Status
 
-Version 0.5.0; the [changelog](CHANGELOG.md) says what changed in each version. Versions stay
-0.x until a first production adopter runs on the library, so the API may still change.
+Version 1.0.0. See the [changelog](CHANGELOG.md) and [upgrading from 0.5](docs/guide.md#upgrading-from-05).
 
 It runs on .NET 10 with one of three databases:
 
@@ -296,17 +295,22 @@ order. `dotnet run --project Moltaro.Work.Samples`, from `src`, runs them all on
 
 ## Performance
 
-Tests assert the exact counts on every database:
+A short isolated item in an already running worker takes **two database requests** after
+the wake. One claims it and the other writes its fenced outcome. A batch of 50 also takes
+two. The shared tests count the driver's commands and separate transaction requests.
+The enqueue, the handler's own work, pool resets, startup, heartbeats, dead reports and
+scheduled maintenance are outside this count.
 
-- a claim of 10 items for a handler of one item costs one statement for its claim, one for its
-  heartbeat and one for each completion;
-- a batch of a batch handler, of any size and with any mix of results, costs one statement for its
-  claim and one for its outcomes;
-- one heartbeat statement per heartbeat interval renews the leases of every batch a worker holds;
-- a batch enqueue of any size is one command. On MySQL that command runs seven statements per
-  request, as the [guide](docs/guide.md#a-batch-enqueue) says;
-- an idle worker sends one statement per idle bound and none in between.
+- The claim and outcome carry scheduling information. Neither a short claim nor a lane
+  freed by an outcome requires a separate scan for queue depth.
+- A claim can feed several single-item handlers. Each writes its own outcome.
+- One heartbeat command renews the leases of the worker's active attempts.
+- A batch enqueue is one command. On MySQL that command runs seven statements per request.
+- An idle worker checks once per idle bound. Retention batches also refresh the gauges.
 
+### Measurements on 0.5.0
+
+The figures below predate the change to two requests. They are a baseline for comparison.
 Times depend on the machine. The program in `src/Moltaro.Work.Measurements` measures them:
 
 | | PostgreSQL | SQL Server | MySQL |
@@ -354,7 +358,7 @@ What each row measures:
   It counts the dead items up to 10,001, which means more than 10,000, so more of them cost no
   more.
 
-  A backlog of waiting items fills a busy worker's lanes, so that it looks about once per idle
+  In 0.5.0, a backlog of waiting items fills a busy worker's lanes, so that it looks about once per idle
   bound. Dead items fill none, so a worker that keeps up with its queue pays this count at every
   look, besides the look at each idle bound:
   - after each attempt or report that frees a lane when its last claim found nothing more;
@@ -383,6 +387,8 @@ To measure on another machine, run `dotnet run --project Moltaro.Work.Measuremen
 from `src`, with the variables of [Building](#building).
 
 ### The handler's transaction
+
+These counts and times are for 0.5.0. In the current code the claim and the standalone outcome each use one request. The handler still needs a transaction for its application update.
 
 What finishing a short item costs, with `HandleInTransaction` off and on: a coalescing queue
 whose handler updates one row of an application table, 5,000 items drained by one worker of 20
@@ -419,6 +425,8 @@ worker's. Counted on the client, per item; the round trips follow from the count
   SQL Server and three on MySQL.
 
 ### Batch handlers
+
+The table below is the 0.5.0 baseline. Current batches use two requests, about 0.04 per item in full batches of 50, before pool resets.
 
 What a batch handler saves: a coalescing queue with a backlog of 10,000 items, drained by one
 worker of 20 lanes whose batch handler returns `Completed` for every item and does nothing else,

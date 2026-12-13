@@ -293,7 +293,7 @@ public sealed class HandOutWorkStore : IWorkStore
                 claims,
                 MoreClaimable: _claims.Count > 0,
                 UntilDue,
-                ReportDue: _reports.Values.Any(pending => pending.DueAt <= now));
+                UntilReport: _reports.Values.Any(pending => pending.DueAt <= now) ? TimeSpan.Zero : null);
         }
 
         // Outside the lock: a test's clock fires the timers that fall due as it advances.
@@ -438,13 +438,13 @@ public sealed class HandOutWorkStore : IWorkStore
 
     // Each outcome as its single write in a transaction of the store's own, refused as that write is, with the report of
     // a give-up; a command that OutcomesException fails writes nothing.
-    public Task<IReadOnlyList<bool>> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
+    public Task<WorkOutcomeResult> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
     {
         Interlocked.Increment(ref _outcomeCommands);
 
         if (OutcomesException is not null)
         {
-            return Task.FromException<IReadOnlyList<bool>>(OutcomesException);
+            return Task.FromException<WorkOutcomeResult>(OutcomesException);
         }
 
         var written = new bool[outcomes.Count];
@@ -470,7 +470,20 @@ public sealed class HandOutWorkStore : IWorkStore
             }
         }
 
-        return Task.FromResult<IReadOnlyList<bool>>(written);
+        if (outcomes.Count == 1)
+        {
+            if (outcomes[0].Kind == WorkOutcomeKindEnum.Complete && CompleteException is not null)
+            {
+                return Task.FromException<WorkOutcomeResult>(CompleteException);
+            }
+
+            if (outcomes[0].Kind == WorkOutcomeKindEnum.GiveUp && GiveUpException is not null)
+            {
+                return Task.FromException<WorkOutcomeResult>(GiveUpException);
+            }
+        }
+
+        return Task.FromResult(new WorkOutcomeResult(written, null, false));
     }
 
     public Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)

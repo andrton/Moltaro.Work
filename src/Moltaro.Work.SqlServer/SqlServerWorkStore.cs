@@ -140,9 +140,8 @@ public sealed class SqlServerWorkStore : IWorkStore
     public async Task CheckDatabaseAsync(CancellationToken cancellationToken)
     {
         // The database's setting first, which a store cannot change, then the schema's version.
-        (int? version, bool readCommittedSnapshot) = await InOwnTransactionAsync(
-            (connection, transaction) => ReadDatabaseAsync(connection, transaction, cancellationToken),
-            commitWithoutToken: false,
+        (int? version, bool readCommittedSnapshot) = await OnConnectionAsync(
+            connection => ReadDatabaseAsync(connection, null, cancellationToken),
             cancellationToken).ConfigureAwait(false);
 
         if (!readCommittedSnapshot)
@@ -216,10 +215,10 @@ public sealed class SqlServerWorkStore : IWorkStore
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
+        return OnConnectionAsync(
+            async connection =>
             {
-                await using var claim = new SqlCommand(queue.Scoped ? ClaimScopedSql : ClaimSql, connection, transaction);
+                await using var claim = new SqlCommand(queue.Scoped ? ClaimScopedSql : ClaimSql, connection);
                 claim.Parameters.Add(QueueParameter(queue));
                 claim.Parameters.Add(new SqlParameter("@count", SqlDbType.Int) { Value = count });
                 claim.Parameters.AddRange(DurationParameters("lease", lease));
@@ -229,14 +228,14 @@ public sealed class SqlServerWorkStore : IWorkStore
                 bool moreClaimable = false;
 
                 TimeSpan? untilDue = null;
-                bool reportDue = false;
+                TimeSpan? untilReport = null;
 
                 // Every row carries the next due time and the due report; a claim that took nothing returns one row
                 // with no item.
                 while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
                     untilDue = DurationOf(reader, 7);
-                    reportDue = reader.GetBoolean(8);
+                    untilReport = DurationOf(reader, 8);
 
                     if (reader.IsDBNull(0))
                     {
@@ -255,9 +254,10 @@ public sealed class SqlServerWorkStore : IWorkStore
                     moreClaimable = reader.GetBoolean(6);
                 }
 
-                return new WorkClaimResult(claims, moreClaimable, untilDue, reportDue);
+                await reader.NextResultAsync(CancellationToken.None).ConfigureAwait(false);
+
+                return new WorkClaimResult(claims, moreClaimable, untilDue, untilReport);
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
@@ -275,10 +275,10 @@ public sealed class SqlServerWorkStore : IWorkStore
                 : Task.FromResult(new WorkHeartbeatResult([], []));
         }
 
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
+        return OnConnectionAsync(
+            async connection =>
             {
-                await using var heartbeat = new SqlCommand(HeartbeatSql(claims.Count), connection, transaction);
+                await using var heartbeat = new SqlCommand(Atomic(HeartbeatSql(claims.Count)), connection);
 
                 for (int position = 0; position < claims.Count; position++)
                 {
@@ -306,9 +306,10 @@ public sealed class SqlServerWorkStore : IWorkStore
                     }
                 }
 
+                await reader.NextResultAsync(CancellationToken.None).ConfigureAwait(false);
+
                 return new WorkHeartbeatResult(renewed, refused);
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
@@ -380,19 +381,21 @@ public sealed class SqlServerWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
-    public Task<IReadOnlyList<bool>> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
+    public Task<WorkOutcomeResult> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
     {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
+        return OnConnectionAsync(
+            async connection =>
             {
                 // The claims of one batch are of one queue, so of one shape.
                 WorkQueue queue = outcomes[0].Claim.Item.Queue;
 
-                await using var write = new SqlCommand(WriteOutcomesSql, connection, transaction);
+                await using var write = new SqlCommand(WriteOutcomesSql, connection);
                 write.Parameters.Add(new SqlParameter("@outcomes", SqlDbType.Xml) { Value = OutcomesXml(outcomes) });
                 write.Parameters.Add(QueueParameter(queue));
                 write.Parameters.Add(new SqlParameter("@coalescing", SqlDbType.Bit) { Value = queue.Shape == WorkShapeEnum.Coalescing });
                 write.Parameters.Add(new SqlParameter("@run", SqlDbType.Bit) { Value = queue.Shape == WorkShapeEnum.Run });
+
+                write.Parameters.Add(new SqlParameter("@scoped", SqlDbType.Bit) { Value = queue.Scoped });
 
                 await using SqlDataReader reader = await write.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                 var written = new bool[outcomes.Count];
@@ -402,9 +405,16 @@ public sealed class SqlServerWorkStore : IWorkStore
                     written[reader.GetInt32(0)] = true;
                 }
 
-                return (IReadOnlyList<bool>)written;
+                await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
+                await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                TimeSpan? untilDue = DurationOf(reader, 0);
+                bool reportDue = reader.GetBoolean(1);
+
+                // Consume the commit response before reporting success.
+                await reader.NextResultAsync(CancellationToken.None).ConfigureAwait(false);
+
+                return new WorkOutcomeResult(written, untilDue, reportDue);
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
@@ -417,9 +427,11 @@ public sealed class SqlServerWorkStore : IWorkStore
         // unique index that the statement can violate is that of the active keys.
         try
         {
-            return await InOwnTransactionAsync(
-                async (connection, transaction) =>
+            return await OnConnectionAsync(
+                async connection =>
                 {
+                    await using var transaction = (SqlTransaction)await connection
+                        .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
                     await using var requeue = new SqlCommand(RequeueSql, connection, transaction);
                     requeue.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = itemId });
                     requeue.Parameters.Add(QueueParameter(queue));
@@ -427,9 +439,11 @@ public sealed class SqlServerWorkStore : IWorkStore
                     await using SqlDataReader reader = await requeue.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                     bool requeued = await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
 
+                    await reader.CloseAsync().ConfigureAwait(false);
+                    await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+
                     return requeued ? WorkRequeueStatusEnum.Requeued : WorkRequeueStatusEnum.NotDead;
                 },
-                commitWithoutToken: true,
                 cancellationToken).ConfigureAwait(false);
         }
         catch (SqlException exception) when (exception.Number == DuplicateKey)
@@ -441,10 +455,10 @@ public sealed class SqlServerWorkStore : IWorkStore
     /// <inheritdoc/>
     public Task<WorkNextDue> GetNextDueAsync(WorkQueue queue, CancellationToken cancellationToken)
     {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
+        return OnConnectionAsync(
+            async connection =>
             {
-                await using var read = new SqlCommand(NextDueSql, connection, transaction);
+                await using var read = new SqlCommand("SET TRANSACTION ISOLATION LEVEL READ COMMITTED; " + NextDueSql, connection);
                 read.Parameters.Add(QueueParameter(queue));
                 read.Parameters.Add(new SqlParameter("@scoped", SqlDbType.Bit) { Value = queue.Scoped });
                 read.Parameters.AddRange(DurationParameters("finished_retention", queue.FinishedRetention));
@@ -461,25 +475,28 @@ public sealed class SqlServerWorkStore : IWorkStore
                     OldestDueAge: DurationOf(reader, 3),
                     DeadItems: reader.GetInt64(5));
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<int> DeleteExpiredAsync(WorkQueue queue, int count, CancellationToken cancellationToken)
     {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
+        return OnConnectionAsync(
+            async connection =>
             {
-                await using var delete = new SqlCommand(DeleteExpiredSql, connection, transaction);
+                await using var delete = new SqlCommand(Atomic(DeleteExpiredSql), connection);
                 delete.Parameters.Add(QueueParameter(queue));
                 delete.Parameters.Add(new SqlParameter("@count", SqlDbType.Int) { Value = count });
                 delete.Parameters.AddRange(DurationParameters("finished_retention", queue.FinishedRetention));
                 delete.Parameters.AddRange(DurationParameters("dead_retention", queue.DeadRetention));
 
-                return (int)(await delete.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+                await using SqlDataReader reader = await delete.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                int deleted = reader.GetInt32(0);
+                await reader.NextResultAsync(CancellationToken.None).ConfigureAwait(false);
+
+                return deleted;
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
@@ -490,10 +507,10 @@ public sealed class SqlServerWorkStore : IWorkStore
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        return InOwnTransactionAsync<IReadOnlyList<WorkDeadReport>>(
-            async (connection, transaction) =>
+        return OnConnectionAsync<IReadOnlyList<WorkDeadReport>>(
+            async connection =>
             {
-                await using var take = new SqlCommand(TakeReportsSql, connection, transaction);
+                await using var take = new SqlCommand(TakeReportsSql, connection);
                 take.Parameters.Add(QueueParameter(queue));
                 take.Parameters.Add(new SqlParameter("@count", SqlDbType.Int) { Value = count });
                 take.Parameters.AddRange(DurationParameters("lease", lease));
@@ -514,25 +531,25 @@ public sealed class SqlServerWorkStore : IWorkStore
                     reports.Add(new WorkDeadReport(item, reason: reader.GetString(5), fence: reader.GetInt64(6)));
                 }
 
+                await reader.NextResultAsync(CancellationToken.None).ConfigureAwait(false);
+
                 return reports;
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<bool> CompleteReportAsync(WorkDeadReport report, CancellationToken cancellationToken)
     {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
+        return OnConnectionAsync(
+            async connection =>
             {
-                await using var complete = new SqlCommand(CompleteReportSql, connection, transaction);
+                await using var complete = new SqlCommand("SET TRANSACTION ISOLATION LEVEL READ COMMITTED; " + CompleteReportSql, connection);
                 complete.Parameters.Add(new SqlParameter("@item_id", SqlDbType.BigInt) { Value = report.Item.Id });
                 complete.Parameters.Add(new SqlParameter("@fence", SqlDbType.BigInt) { Value = report.Fence });
 
                 return (int)(await complete.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))! == 1;
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
@@ -887,7 +904,7 @@ public sealed class SqlServerWorkStore : IWorkStore
             SELECT
                 claimed.id, claimed.item_key, claimed.scope, claimed.payload, claimed.attempts, claimed.fence,
                 CAST(CASE WHEN @found > @count AND @taken = @count THEN 1 ELSE 0 END AS bit),
-                next_due.until_due, next_due.report_due
+                next_due.until_due, next_due.until_report
             FROM (
                 SELECT
                     DATEDIFF_BIG(
@@ -900,12 +917,12 @@ public sealed class SqlServerWorkStore : IWorkStore
                                 {waiting}
                             ORDER BY item.due_at
                         )) AS until_due,
-                    CAST(CASE WHEN (
+                    DATEDIFF_BIG(microsecond, @now, (
                         SELECT TOP (1) report.due_at
                         FROM moltaro_work_report AS report
                         WHERE report.queue = @queue
                         ORDER BY report.due_at
-                    ) <= @now THEN 1 ELSE 0 END AS bit) AS report_due
+                    )) AS until_report
             ) AS next_due
             LEFT JOIN @claimed AS claimed ON 1 = 1
             ORDER BY claimed.position;
@@ -915,7 +932,7 @@ public sealed class SqlServerWorkStore : IWorkStore
     // The claim of a queue that is not scoped, in one batch: the held items whose lease ended, then the waiting items
     // that are due, in the order of due_at and id, together one item more than the count.
     private static readonly string ClaimSql =
-        $"""
+        Atomic($"""
         SET NOCOUNT ON;
         {Now}
         {ClaimCandidates}
@@ -935,7 +952,7 @@ public sealed class SqlServerWorkStore : IWorkStore
         DECLARE @found int = @ended + @@ROWCOUNT;
 
         {Claimed("candidate.position <= @count", string.Empty)}
-        """;
+        """);
 
     // The claim of a scoped queue, in one batch, as ClaimSql with the scope rows (rule 10, D9). A held item whose lease
     // ended is claimed again with the row that names it. It walks the due waiting items in the order of due_at and id
@@ -963,7 +980,7 @@ public sealed class SqlServerWorkStore : IWorkStore
     // and so does not tell whose the hold is. A claim that lost such a race took fewer than it asked for and reports no
     // more claimable work.
     private static readonly string ClaimScopedSql =
-        $"""
+        Atomic($"""
         SET NOCOUNT ON;
         {Now}
         {ClaimCandidates}
@@ -1026,7 +1043,7 @@ public sealed class SqlServerWorkStore : IWorkStore
         END;
 
         {Claimed(ScopedTaken, ScopedWaiting)}
-        """;
+        """);
 
     // The candidates that a scoped claim takes: within its count, a held item whose lease ended, which its scope row
     // names, an item without a scope, and an item whose scope row the claim's own insert added.
@@ -1256,7 +1273,7 @@ public sealed class SqlServerWorkStore : IWorkStore
     // FreeScope deletes them. The last statement returns the position of each outcome written, which names the outcome
     // as in HeartbeatSql.
     private static readonly string WriteOutcomesSql =
-        $"""
+        Atomic($"""
         SET NOCOUNT ON;
         {Now}
         DECLARE @outcome TABLE (
@@ -1373,7 +1390,16 @@ public sealed class SqlServerWorkStore : IWorkStore
         WHERE outcome.held = 1;
 
         SELECT position FROM @outcome WHERE held = 1;
-        """;
+
+        SELECT DATEDIFF_BIG(microsecond, @now, (
+            SELECT TOP (1) due_at FROM moltaro_work_item AS item
+            WHERE queue = @queue AND state = 1
+                AND (@scoped = 0 OR scope IS NULL OR NOT EXISTS (
+                    SELECT 1 FROM moltaro_work_scope AS hold WHERE hold.queue = @queue AND hold.scope = item.scope))
+            ORDER BY due_at
+        )),
+            CAST(CASE WHEN EXISTS (SELECT 1 FROM moltaro_work_report WHERE queue = @queue AND due_at <= @now) THEN 1 ELSE 0 END AS bit);
+        """);
 
     // A requeued item is waiting at once, with its attempts at zero and its reason kept. A log or run item takes
     // its key back: where an active item of the queue has that key, the unique index on queue and active_key refuses
@@ -1467,7 +1493,7 @@ public sealed class SqlServerWorkStore : IWorkStore
     // most 1,000 reports, at most three locks each, the row and an old and a new entry of the index on queue and due_at,
     // below the 5,000 locks of one statement at which SQL Server escalates; a give-up and a completion lock one report.
     private static readonly string TakeReportsSql =
-        $"""
+        Atomic($"""
         SET NOCOUNT ON;
         {Now}
         DECLARE @locked TABLE (item_id bigint PRIMARY KEY, fence bigint NOT NULL, due_at datetime2(6) NOT NULL);
@@ -1511,7 +1537,7 @@ public sealed class SqlServerWorkStore : IWorkStore
         SELECT item_id, item_key, scope, payload, attempts, reason, fence
         FROM @live
         ORDER BY due_at, item_id;
-        """;
+        """);
 
     // The completion of a report: the row is deleted while it has the report's fence, in one statement that locks the
     // report alone. It returns the count of rows it deleted.
@@ -1662,19 +1688,40 @@ public sealed class SqlServerWorkStore : IWorkStore
             sql = InTransactionGuardSql + sql;
         }
 
-        return InTransactionAsync(
-            given,
-            async (connection, transaction) =>
-            {
-                await using var write = new SqlCommand(sql, connection, transaction);
-                write.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = claim.Item.Id });
-                write.Parameters.Add(new SqlParameter("@fence", SqlDbType.BigInt) { Value = claim.Fence });
-                write.Parameters.AddRange(parameters);
+        if (given is null)
+        {
+            return OnConnectionAsync(WriteAsync, cancellationToken);
+        }
 
-                return (bool)(await write.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
-            },
-            commitWithoutToken: false,
-            cancellationToken);
+        return WriteGivenAsync();
+
+        async Task<bool> WriteGivenAsync()
+        {
+            try
+            {
+                return await WriteAsync(given.Connection!).ConfigureAwait(false);
+            }
+            catch (Exception exception) when (IsCancellation(exception, cancellationToken))
+            {
+                throw Cancelled(exception, cancellationToken);
+            }
+        }
+
+        async Task<bool> WriteAsync(SqlConnection connection)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await using var write = new SqlCommand(given is null ? Atomic(sql) : sql, connection, given);
+            write.Parameters.Add(new SqlParameter("@id", SqlDbType.BigInt) { Value = claim.Item.Id });
+            write.Parameters.Add(new SqlParameter("@fence", SqlDbType.BigInt) { Value = claim.Fence });
+            write.Parameters.AddRange(parameters);
+
+            await using SqlDataReader reader = await write.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+            bool applied = reader.GetBoolean(0);
+            await reader.NextResultAsync(CancellationToken.None).ConfigureAwait(false);
+
+            return applied;
+        }
     }
 
     // Stops the batch that it heads, with error 50000, unless the session is in exactly one transaction, as
@@ -1686,51 +1733,58 @@ public sealed class SqlServerWorkStore : IWorkStore
 
         """;
 
-    // Runs operation in a transaction of the store's own, as InTransactionAsync says.
-    private Task<T> InOwnTransactionAsync<T>(
-        Func<SqlConnection, SqlTransaction, Task<T>> operation,
-        bool commitWithoutToken,
-        CancellationToken cancellationToken)
+    // A claim and a fenced write change several tables. Keep the locks through the last
+    // statement, with the transaction boundaries in the same request as the operation.
+    private static string Atomic(string sql)
     {
-        return InTransactionAsync(given: null, operation, commitWithoutToken, cancellationToken);
+        return "SET XACT_ABORT ON; SET TRANSACTION ISOLATION LEVEL READ COMMITTED; BEGIN TRANSACTION; "
+            + sql + "\nCOMMIT;";
     }
 
-    // Runs operation in given, a transaction of the caller that BeginTransactionAsync began, and leaves it uncommitted;
-    // or, where given is null, on a connection and in a transaction of the store's own, at READ COMMITTED, then commits
-    // that transaction, without the token when commitWithoutToken, so that an operation whose statement ran completes
-    // with its result. Under READ_COMMITTED_SNAPSHOT a plain read of that isolation reads the statement's snapshot, on
-    // which the claims and the look choose, while a read WITH (UPDLOCK) and a write lock the rows they read and judge
-    // their latest committed version. A failure of operation propagates, and the dispose of the store's own transaction
-    // rolls it back.
-    //
-    // It is the one place of the cancellation rule for the store's own transactions and for a fenced write in a given
-    // one: a token that is already cancelled ends it cancelled before it opens a connection or sends anything, as
-    // IWorkStore promises for every operation, and once the token is cancelled, the driver's report of the cancelled
-    // command ends it cancelled as well.
-    private async Task<T> InTransactionAsync<T>(
-        SqlTransaction? given,
-        Func<SqlConnection, SqlTransaction, Task<T>> operation,
-        bool commitWithoutToken,
+    private async Task<T> OnConnectionAsync<T>(
+        Func<SqlConnection, Task<T>> operation,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
         try
         {
-            if (given is not null)
-            {
-                // The caller checked the transaction's connection, by the call, before this ran.
-                return await operation(given.Connection!, given).ConfigureAwait(false);
-            }
+            await using var connection = (SqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
 
+            try
+            {
+                return await operation(connection).ConfigureAwait(false);
+            }
+            catch
+            {
+                // A cancelled batch can stop before COMMIT. Never leave locks on a pooled connection.
+                if (connection.State == ConnectionState.Open)
+                {
+                    await using var rollback = new SqlCommand("IF @@TRANCOUNT > 0 ROLLBACK", connection);
+                    await rollback.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+
+                throw;
+            }
+        }
+        catch (Exception exception) when (IsCancellation(exception, cancellationToken))
+        {
+            throw Cancelled(exception, cancellationToken);
+        }
+    }
+
+    // Schema steps span several commands and must commit together.
+    private async Task<T> InOwnTransactionAsync<T>(
+        Func<SqlConnection, SqlTransaction, Task<T>> operation,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
             await using var connection = (SqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
             await using var transaction = (SqlTransaction)await connection
-                .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
-                .ConfigureAwait(false);
-
+                .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
             T result = await operation(connection, transaction).ConfigureAwait(false);
-
-            await transaction.CommitAsync(commitWithoutToken ? CancellationToken.None : cancellationToken).ConfigureAwait(false);
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
 
             return result;
         }
@@ -1873,7 +1927,6 @@ public sealed class SqlServerWorkStore : IWorkStore
 
                         return reached;
                     },
-                    commitWithoutToken: false,
                     cancellationToken).ConfigureAwait(false);
 
                 break;
@@ -1883,7 +1936,6 @@ public sealed class SqlServerWorkStore : IWorkStore
                 // The other call's steps, once it committed.
                 (int? reached, _) = await InOwnTransactionAsync(
                     (connection, transaction) => ReadDatabaseAsync(connection, transaction, cancellationToken),
-                    commitWithoutToken: false,
                     cancellationToken).ConfigureAwait(false);
 
                 if (reached is null || reached <= (found ?? 0))
@@ -1918,10 +1970,10 @@ public sealed class SqlServerWorkStore : IWorkStore
     // ON, as ReadDatabaseSql reads them.
     private static async Task<(int? Version, bool ReadCommittedSnapshot)> ReadDatabaseAsync(
         SqlConnection connection,
-        SqlTransaction transaction,
+        SqlTransaction? transaction,
         CancellationToken cancellationToken)
     {
-        await using var read = new SqlCommand(ReadDatabaseSql, connection, transaction);
+        await using var read = new SqlCommand(transaction is null ? "SET TRANSACTION ISOLATION LEVEL READ COMMITTED; " + ReadDatabaseSql : ReadDatabaseSql, connection, transaction);
         await using SqlDataReader reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
         await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
 

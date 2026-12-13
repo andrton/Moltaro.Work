@@ -155,9 +155,8 @@ public sealed class MySqlWorkStore : IWorkStore
     /// <inheritdoc/>
     public async Task CheckDatabaseAsync(CancellationToken cancellationToken)
     {
-        (int? version, _, bool logBin, string binlogFormat) = await InOwnTransactionAsync(
-            (connection, transaction) => ReadVersionAsync(connection, transaction, cancellationToken),
-            commitWithoutToken: false,
+        (int? version, _, bool logBin, string binlogFormat) = await OnConnectionAsync(
+            connection => ReadVersionAsync(connection, cancellationToken),
             cancellationToken).ConfigureAwait(false);
 
         // The setting of the session first, which the store cannot change, then the schema's version.
@@ -239,10 +238,10 @@ public sealed class MySqlWorkStore : IWorkStore
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
+        return OnConnectionAsync(
+            async connection =>
             {
-                await using var claim = new MySqlCommand(queue.Scoped ? ClaimScopedSql : ClaimSql, connection, transaction);
+                await using var claim = new MySqlCommand(queue.Scoped ? ClaimScopedSql : ClaimSql, connection);
                 claim.Parameters.Add(QueueParameter(queue));
                 claim.Parameters.Add(new MySqlParameter("@count", MySqlDbType.Int32) { Value = count });
                 claim.Parameters.Add(new MySqlParameter("@found", MySqlDbType.Int32) { Value = count + 1 });
@@ -268,13 +267,14 @@ public sealed class MySqlWorkStore : IWorkStore
                 await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
                 long found = reader.GetInt64(0);
                 TimeSpan? untilDue = DurationOf(reader, 1);
-                bool reportDue = reader.GetInt64(2) == 1;
+                TimeSpan? untilReport = DurationOf(reader, 2);
 
                 // More is claimable when the claim locked an item beyond its count and took its count, so a scoped
                 // claim that lost a race for a scope reports none.
-                return new WorkClaimResult(claims, found > count && claims.Count == count, untilDue, reportDue);
+                await reader.NextResultAsync(CancellationToken.None).ConfigureAwait(false);
+
+                return new WorkClaimResult(claims, found > count && claims.Count == count, untilDue, untilReport);
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
@@ -292,10 +292,10 @@ public sealed class MySqlWorkStore : IWorkStore
                 : Task.FromResult(new WorkHeartbeatResult([], []));
         }
 
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
+        return OnConnectionAsync(
+            async connection =>
             {
-                await using var heartbeat = new MySqlCommand(HeartbeatSql(claims.Count), connection, transaction);
+                await using var heartbeat = new MySqlCommand(Atomic(HeartbeatSql(claims.Count)), connection);
 
                 for (int position = 1; position <= claims.Count; position++)
                 {
@@ -323,9 +323,10 @@ public sealed class MySqlWorkStore : IWorkStore
                     }
                 }
 
+                await reader.NextResultAsync(CancellationToken.None).ConfigureAwait(false);
+
                 return new WorkHeartbeatResult(renewed, refused);
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
@@ -399,19 +400,21 @@ public sealed class MySqlWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
-    public Task<IReadOnlyList<bool>> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
+    public Task<WorkOutcomeResult> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
     {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
+        return OnConnectionAsync(
+            async connection =>
             {
                 // The claims of one batch are of one queue, so of one shape.
                 WorkQueue queue = outcomes[0].Claim.Item.Queue;
 
-                await using var write = new MySqlCommand(WriteOutcomesSql, connection, transaction);
+                await using var write = new MySqlCommand(WriteOutcomesSql, connection);
                 write.Parameters.Add(new MySqlParameter("@outcomes", MySqlDbType.JSON) { Value = OutcomesJson(outcomes) });
                 write.Parameters.Add(QueueParameter(queue));
                 write.Parameters.Add(new MySqlParameter("@coalescing", MySqlDbType.Bool) { Value = queue.Shape == WorkShapeEnum.Coalescing });
                 write.Parameters.Add(new MySqlParameter("@run", MySqlDbType.Bool) { Value = queue.Shape == WorkShapeEnum.Run });
+
+                write.Parameters.Add(new MySqlParameter("@scoped", MySqlDbType.Bool) { Value = queue.Scoped });
 
                 await using MySqlDataReader reader = await write.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                 var written = new bool[outcomes.Count];
@@ -422,9 +425,16 @@ public sealed class MySqlWorkStore : IWorkStore
                     written[(int)reader.GetInt64(0) - 1] = true;
                 }
 
-                return (IReadOnlyList<bool>)written;
+                await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
+                await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                TimeSpan? untilDue = DurationOf(reader, 0);
+                bool reportDue = reader.GetInt64(1) == 1;
+
+                // Consume the commit response before reporting success.
+                await reader.NextResultAsync(CancellationToken.None).ConfigureAwait(false);
+
+                return new WorkOutcomeResult(written, untilDue, reportDue);
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
@@ -433,10 +443,12 @@ public sealed class MySqlWorkStore : IWorkStore
     {
         // The transaction commits without the token, so that a requeue that committed completes with its status and the
         // caller sets the queue's signal.
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
+        return OnConnectionAsync(
+            async connection =>
             {
                 string sql = queue.Shape == WorkShapeEnum.Coalescing ? RequeueCoalescingSql : RequeueWithPayloadSql;
+                await using var transaction = await connection
+                    .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
                 await using var requeue = new MySqlCommand(sql, connection, transaction);
                 requeue.Parameters.Add(new MySqlParameter("@id", MySqlDbType.Int64) { Value = itemId });
                 requeue.Parameters.Add(QueueParameter(queue));
@@ -444,24 +456,28 @@ public sealed class MySqlWorkStore : IWorkStore
                 await using MySqlDataReader reader = await requeue.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                 await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
 
-                if (reader.GetInt64(0) == 0)
+                bool dead = reader.GetInt64(0) != 0;
+                bool requeued = dead && reader.GetInt64(1) == 1;
+                await reader.CloseAsync().ConfigureAwait(false);
+                await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+
+                if (!dead)
                 {
                     return WorkRequeueStatusEnum.NotDead;
                 }
 
-                return reader.GetInt64(1) == 1 ? WorkRequeueStatusEnum.Requeued : WorkRequeueStatusEnum.KeyActive;
+                return requeued ? WorkRequeueStatusEnum.Requeued : WorkRequeueStatusEnum.KeyActive;
             },
-            commitWithoutToken: true,
             cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<WorkNextDue> GetNextDueAsync(WorkQueue queue, CancellationToken cancellationToken)
     {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
+        return OnConnectionAsync(
+            async connection =>
             {
-                await using var read = new MySqlCommand(NextDueSql, connection, transaction);
+                await using var read = new MySqlCommand("SET TRANSACTION ISOLATION LEVEL READ COMMITTED; " + NextDueSql, connection);
                 read.Parameters.Add(QueueParameter(queue));
                 read.Parameters.Add(new MySqlParameter("@scoped", MySqlDbType.Bool) { Value = queue.Scoped });
                 read.Parameters.Add(new MySqlParameter("@finished_retention", MySqlDbType.Int64) { Value = ToMicroseconds(queue.FinishedRetention) });
@@ -481,26 +497,29 @@ public sealed class MySqlWorkStore : IWorkStore
                     OldestDueAge: DurationOf(reader, 5),
                     DeadItems: reader.GetInt64(7));
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<int> DeleteExpiredAsync(WorkQueue queue, int count, CancellationToken cancellationToken)
     {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
+        return OnConnectionAsync(
+            async connection =>
             {
                 string sql = queue.Shape == WorkShapeEnum.Coalescing ? DeleteExpiredCoalescingSql : DeleteExpiredWithPayloadSql;
-                await using var delete = new MySqlCommand(sql, connection, transaction);
+                await using var delete = new MySqlCommand(Atomic(sql), connection);
                 delete.Parameters.Add(QueueParameter(queue));
                 delete.Parameters.Add(new MySqlParameter("@count", MySqlDbType.Int32) { Value = count });
                 delete.Parameters.Add(new MySqlParameter("@finished_retention", MySqlDbType.Int64) { Value = ToMicroseconds(queue.FinishedRetention) });
                 delete.Parameters.Add(new MySqlParameter("@dead_retention", MySqlDbType.Int64) { Value = ToMicroseconds(queue.DeadRetention) });
 
-                return (int)(long)(await delete.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+                await using MySqlDataReader reader = await delete.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                int deleted = (int)reader.GetInt64(0);
+                await reader.NextResultAsync(CancellationToken.None).ConfigureAwait(false);
+
+                return deleted;
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
@@ -511,10 +530,10 @@ public sealed class MySqlWorkStore : IWorkStore
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        return InOwnTransactionAsync<IReadOnlyList<WorkDeadReport>>(
-            async (connection, transaction) =>
+        return OnConnectionAsync<IReadOnlyList<WorkDeadReport>>(
+            async connection =>
             {
-                await using var take = new MySqlCommand(TakeReportsSql, connection, transaction);
+                await using var take = new MySqlCommand(TakeReportsSql, connection);
                 take.Parameters.Add(QueueParameter(queue));
                 take.Parameters.Add(new MySqlParameter("@count", MySqlDbType.Int32) { Value = count });
                 take.Parameters.Add(new MySqlParameter("@lease", MySqlDbType.Int64) { Value = ToMicroseconds(lease) });
@@ -535,25 +554,25 @@ public sealed class MySqlWorkStore : IWorkStore
                     reports.Add(new WorkDeadReport(item, reason: reader.GetString(5), fence: reader.GetInt64(6)));
                 }
 
+                await reader.NextResultAsync(CancellationToken.None).ConfigureAwait(false);
+
                 return reports;
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<bool> CompleteReportAsync(WorkDeadReport report, CancellationToken cancellationToken)
     {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
+        return OnConnectionAsync(
+            async connection =>
             {
-                await using var complete = new MySqlCommand(CompleteReportSql, connection, transaction);
+                await using var complete = new MySqlCommand("SET TRANSACTION ISOLATION LEVEL READ COMMITTED; " + CompleteReportSql, connection);
                 complete.Parameters.Add(new MySqlParameter("@item_id", MySqlDbType.Int64) { Value = report.Item.Id });
                 complete.Parameters.Add(new MySqlParameter("@fence", MySqlDbType.Int64) { Value = report.Fence });
 
                 return await complete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
@@ -909,6 +928,7 @@ public sealed class MySqlWorkStore : IWorkStore
             ORDER BY due.due_at, due.id
             LIMIT @found
         )
+        UNION ALL SELECT 0, 0, UTC_TIMESTAMP(6), NULL
         LIMIT @found;
         """;
 
@@ -922,9 +942,9 @@ public sealed class MySqlWorkStore : IWorkStore
     // its own, the number of the candidates it locked, from which the store tells whether more is claimable, the time
     // until the queue's next waiting item falls due, and whether a report is due.
     //
-    // Each statement has its own UTC_TIMESTAMP(6), so the last one reads the lock statement's now from at, through a
-    // derived table that reads the temporary table once (1137); a claim that locked nothing takes its own now, and is
-    // followed by a look, since it took fewer than its count. MySQL reads a derived table of one aggregated row as a
+    // The final UNION arm records the lock statement's clock even for an empty claim. When LIMIT
+    // excludes it, the candidates already carry the same time. Only real candidates have a flag.
+    // MySQL reads a derived table of one aggregated row as a
     // constant table, so the scalar subquery's outer reference is a constant: it reads the forced waiting index as a
     // range from that now, in the index's order, and stops at its first entry that passes waiting, also where no
     // statistics know of the items due later. A due item that the claim did not take, beyond its count or locked by
@@ -959,29 +979,28 @@ public sealed class MySqlWorkStore : IWorkStore
                     ORDER BY item.due_at
                     LIMIT 1
                 )) AS until_due,
-                COALESCE((
+                TIMESTAMPDIFF(MICROSECOND, claim.now, (
                     SELECT report.due_at
                     FROM moltaro_work_report AS report
                     WHERE report.queue = @queue
                     ORDER BY report.due_at
                     LIMIT 1
-                ) <= claim.now, FALSE) AS report_due
+                )) AS until_report
             FROM (
-                SELECT COUNT(*) AS found, COALESCE(MAX(at), UTC_TIMESTAMP(6)) AS now
+                SELECT COUNT(flag) AS found, MAX(at) AS now
                 FROM moltaro_work_step
-                WHERE flag IS NOT NULL
             ) AS claim;
             """;
     }
 
     // The claim of a queue that is not scoped, in one command: its candidates, the count it takes of them, and its end.
     private static readonly string ClaimSql =
-        $"""
+        Atomic($"""
         {Step}
         {LockClaimableSql}
         {TakeSql}
         {Claimed("step.flag = 2", string.Empty)}
-        """;
+        """);
 
     // The candidates of a scoped claim, locked in one statement, as in LockClaimableSql, each with its scope (rule 10,
     // D9): first the held items whose lease ended, which are claimed again with the rows that name them, then the due
@@ -1042,6 +1061,7 @@ public sealed class MySqlWorkStore : IWorkStore
             ORDER BY due.due_at, due.id
             LIMIT @found
         )
+        UNION ALL SELECT 0, 0, NULL, UTC_TIMESTAMP(6), NULL
         LIMIT @found;
         """;
 
@@ -1094,13 +1114,13 @@ public sealed class MySqlWorkStore : IWorkStore
     // The claim of a scoped queue, in one command, as ClaimSql with the scope rows: its candidates, the count it takes
     // of them, the scope rows of those it takes, and its end.
     private static readonly string ClaimScopedSql =
-        $"""
+        Atomic($"""
         {Step}
         {LockScopedClaimableSql}
         {TakeSql}
         {HoldScopesSql}
         {Claimed(ScopedTaken, ScopedWaiting)}
-        """;
+        """);
 
     // The heartbeat of a batch, in one command. Each claim is a row of the temporary table, at its position in the
     // batch, from 1. The locking read of each row through the primary key skips a row that another transaction locks,
@@ -1300,10 +1320,9 @@ public sealed class MySqlWorkStore : IWorkStore
     // after their delay, and a give-up is dead, or revives a coalescing item with a mark, as GiveUp writes it. Each item
     // that became dead gets its pending report as GiveUp gives it one, in id order; the key's rows of each item that
     // gives its key up are deleted, as FreeKey deletes them, and the scope rows of the written items, as EndingHold
-    // deletes them. The one result set comes last, as in every command of the store: the position of each outcome
-    // written.
+    // deletes them. The first result lists the written positions. The second reads the queue after the writes.
     private static readonly string WriteOutcomesSql =
-        $"""
+        Atomic($"""
         {Step}
         INSERT INTO moltaro_work_step (position, id, fence, kind, delay, reason, item_key, scope)
         SELECT outcome.position, outcome.id, outcome.fence, outcome.kind, outcome.delay, outcome.reason, item.item_key, item.scope
@@ -1401,7 +1420,16 @@ public sealed class MySqlWorkStore : IWorkStore
         WHERE step.flag = 2;
 
         SELECT position FROM moltaro_work_step WHERE flag = 2;
-        """;
+
+        SELECT TIMESTAMPDIFF(microsecond, UTC_TIMESTAMP(6), (
+            SELECT due_at FROM moltaro_work_item AS item FORCE INDEX (moltaro_work_item_waiting)
+            WHERE queue = @queue AND state = 1
+                AND (@scoped = 0 OR scope IS NULL OR NOT EXISTS (
+                    SELECT 1 FROM moltaro_work_scope AS hold WHERE hold.queue = @queue AND hold.scope = item.scope))
+            ORDER BY due_at LIMIT 1
+        )),
+            EXISTS (SELECT 1 FROM moltaro_work_report WHERE queue = @queue AND due_at <= UTC_TIMESTAMP(6));
+        """);
 
     // A requeued item is waiting at once, with its attempts at zero and its reason kept, in one command. The dead
     // item's row is locked through the primary key and recorded first, so that a delete skips the item while the requeue
@@ -1565,7 +1593,7 @@ public sealed class MySqlWorkStore : IWorkStore
     // reasons. The last read checks the item again: an item requeued or deleted after the mark leaves its report leased
     // and not returned, and the take after the lease deletes it.
     private static readonly string TakeReportsSql =
-        $"""
+        Atomic($"""
         {Step}
         INSERT INTO moltaro_work_step (id)
         SELECT due.item_id
@@ -1602,7 +1630,7 @@ public sealed class MySqlWorkStore : IWorkStore
         JOIN moltaro_work_item AS item ON item.id = step.id
         WHERE step.flag = 2 AND item.state = 4 AND item.fence = report.fence
         ORDER BY step.position;
-        """;
+        """);
 
     // The completion of a report: the row is deleted while it has the report's fence, in one statement that locks the
     // report alone.
@@ -1690,10 +1718,6 @@ public sealed class MySqlWorkStore : IWorkStore
             ) AS dead_items
         """;
 
-    // Whether the connection's database, its default schema, has the version table.
-    private const string FindVersionTableSql =
-        "SELECT 1 FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'moltaro_work_schema'";
-
     // The schema's version, the highest of its rows, and the lowest, with the settings of binary logging of the session in
     // the same statement.
     private const string ReadVersionSql =
@@ -1706,7 +1730,7 @@ public sealed class MySqlWorkStore : IWorkStore
     // The enqueue, in one command in the caller's transaction, at its isolation, as EnqueueKeyedSql says for an item with
     // a key: one round trip, which locks the rows of its key and the item's row and no other record. A database error
     // that ends the command reaches the caller as MySqlConnector raises it, and neither the command nor the transaction
-    // is retried. It keeps the cancellation rule as InOwnTransactionAsync does.
+    // is retried. It keeps the cancellation rule as OnConnectionAsync does.
     private static async Task<WorkEnqueueResult> EnqueueInTransactionAsync(
         MySqlConnection connection,
         MySqlTransaction transaction,
@@ -1747,7 +1771,7 @@ public sealed class MySqlWorkStore : IWorkStore
     // The batch enqueue, in one command in the caller's transaction, at its isolation, as EnqueueBatchSql says. A
     // database error that ends the command reaches the caller as MySqlConnector raises it, and neither the command nor
     // the transaction is retried. Each row names its request by its position, so the results never depend on the order
-    // in which the rows come back. It keeps the cancellation rule as InOwnTransactionAsync does.
+    // in which the rows come back. It keeps the cancellation rule as OnConnectionAsync does.
     private static async Task<IReadOnlyList<WorkEnqueueResult>> EnqueueBatchAsync(
         MySqlConnection connection,
         MySqlTransaction transaction,
@@ -1843,21 +1867,42 @@ public sealed class MySqlWorkStore : IWorkStore
             sql = InTransactionGuardSql + sql;
         }
 
-        return InTransactionAsync(
-            given,
-            async (connection, transaction) =>
-            {
-                await using var command = new MySqlCommand(sql, connection, transaction);
-                command.Parameters.Add(QueueParameter(claim.Item.Queue));
-                command.Parameters.Add(new MySqlParameter("@key", MySqlDbType.VarChar) { Value = (object?)claim.Item.Key ?? DBNull.Value });
-                command.Parameters.Add(new MySqlParameter("@id", MySqlDbType.Int64) { Value = claim.Item.Id });
-                command.Parameters.Add(new MySqlParameter("@fence", MySqlDbType.Int64) { Value = claim.Fence });
-                command.Parameters.AddRange(parameters);
+        if (given is null)
+        {
+            return OnConnectionAsync(WriteAsync, cancellationToken);
+        }
 
-                return (long)(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))! == 1;
-            },
-            commitWithoutToken: false,
-            cancellationToken);
+        return WriteGivenAsync();
+
+        async Task<bool> WriteGivenAsync()
+        {
+            try
+            {
+                return await WriteAsync(given.Connection!).ConfigureAwait(false);
+            }
+            catch (MySqlException exception) when (cancellationToken.IsCancellationRequested)
+            {
+                throw Cancelled(exception, cancellationToken);
+            }
+        }
+
+        async Task<bool> WriteAsync(MySqlConnection connection)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await using var command = new MySqlCommand(given is null ? Atomic(sql) : sql, connection, given);
+            command.Parameters.Add(QueueParameter(claim.Item.Queue));
+            command.Parameters.Add(new MySqlParameter("@key", MySqlDbType.VarChar) { Value = (object?)claim.Item.Key ?? DBNull.Value });
+            command.Parameters.Add(new MySqlParameter("@id", MySqlDbType.Int64) { Value = claim.Item.Id });
+            command.Parameters.Add(new MySqlParameter("@fence", MySqlDbType.Int64) { Value = claim.Fence });
+            command.Parameters.AddRange(parameters);
+
+            await using MySqlDataReader reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+            bool applied = reader.GetInt64(0) == 1;
+            await reader.NextResultAsync(CancellationToken.None).ConfigureAwait(false);
+
+            return applied;
+        }
     }
 
     // Fails, and so stops the command that it heads, when the session is in no transaction, as WriteHeldAsync says.
@@ -1913,50 +1958,39 @@ public sealed class MySqlWorkStore : IWorkStore
             """;
     }
 
-    // Runs operation in a transaction of the store's own, as InTransactionAsync says.
-    private Task<T> InOwnTransactionAsync<T>(
-        Func<MySqlConnection, MySqlTransaction, Task<T>> operation,
-        bool commitWithoutToken,
-        CancellationToken cancellationToken)
+    // A claim and a fenced write change several tables. Keep the locks through the last
+    // statement, with the transaction boundaries in the same request as the operation.
+    private static string Atomic(string sql)
     {
-        return InTransactionAsync(given: null, operation, commitWithoutToken, cancellationToken);
+        return "SET TRANSACTION ISOLATION LEVEL READ COMMITTED; START TRANSACTION; "
+            + sql + "\nCOMMIT;";
     }
 
-    // Runs operation in given, a transaction of the caller that BeginTransactionAsync began, and leaves it uncommitted;
-    // or, where given is null, on a connection and in a transaction of the store's own, then commits that transaction,
-    // without the token when commitWithoutToken, so that an operation whose statement ran completes with its result.
-    // Each transaction of the store's own runs at READ COMMITTED, which SKIP LOCKED, the consistent reads of the claims
-    // and the reads of the latest committed rows rely on; MySqlConnector sets it for the session. A failure of operation
-    // propagates, and the dispose of the store's own transaction rolls it back. A token that is already cancelled ends
-    // it cancelled before it opens a connection or sends anything, as IWorkStore promises for every operation. Once the
-    // token is cancelled, a MySqlException is the caller's cancellation, as the remarks of the class say, and ends it
-    // cancelled; a requeue that committed has its status already.
-    private async Task<T> InTransactionAsync<T>(
-        MySqlTransaction? given,
-        Func<MySqlConnection, MySqlTransaction, Task<T>> operation,
-        bool commitWithoutToken,
+    private async Task<T> OnConnectionAsync<T>(
+        Func<MySqlConnection, Task<T>> operation,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
         try
         {
-            if (given is not null)
-            {
-                // The caller checked the transaction's connection, by the call, before this ran.
-                return await operation(given.Connection!, given).ConfigureAwait(false);
-            }
-
             await using var connection = (MySqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-            await using MySqlTransaction transaction = await connection
-                .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
-                .ConfigureAwait(false);
 
-            T result = await operation(connection, transaction).ConfigureAwait(false);
+            try
+            {
+                return await operation(connection).ConfigureAwait(false);
+            }
+            catch
+            {
+                // A cancelled batch can stop before COMMIT. Never leave locks on a pooled connection.
+                if (connection.State == ConnectionState.Open)
+                {
+                    await using var rollback = new MySqlCommand("ROLLBACK", connection);
+                    await rollback.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
+                }
 
-            await transaction.CommitAsync(commitWithoutToken ? CancellationToken.None : cancellationToken).ConfigureAwait(false);
-
-            return result;
+                throw;
+            }
         }
         catch (MySqlException exception) when (cancellationToken.IsCancellationRequested)
         {
@@ -1980,13 +2014,13 @@ public sealed class MySqlWorkStore : IWorkStore
     // deletes 1. A run of the script of version 1 that inserts its row 1 after another call's write of version 2 leaves
     // a row 1 beside 2: the store reads the highest version, and a call that finds a row of an earlier version beside
     // SchemaVersion deletes it. No advisory lock is needed. It runs outside a transaction, which each CREATE TABLE would
-    // commit, and keeps the cancellation rule as InOwnTransactionAsync does.
+    // commit, and keeps the cancellation rule as OnConnectionAsync does.
     private async Task ApplySchemaWhereMissingAsync(CancellationToken cancellationToken)
     {
         try
         {
             await using var connection = (MySqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-            (int? found, _, _, _) = await ReadVersionAsync(connection, null, cancellationToken).ConfigureAwait(false);
+            (int? found, _, _, _) = await ReadVersionAsync(connection, cancellationToken).ConfigureAwait(false);
 
             foreach (int step in MissingSteps(found))
             {
@@ -2001,7 +2035,7 @@ public sealed class MySqlWorkStore : IWorkStore
                 }
             }
 
-            (int? version, int? lowest, _, _) = await ReadVersionAsync(connection, null, cancellationToken).ConfigureAwait(false);
+            (int? version, int? lowest, _, _) = await ReadVersionAsync(connection, cancellationToken).ConfigureAwait(false);
 
             if (version == SchemaVersion && lowest < SchemaVersion)
             {
@@ -2041,27 +2075,25 @@ public sealed class MySqlWorkStore : IWorkStore
     // script creates before it.
     private static async Task<(int? Version, int? Lowest, bool LogBin, string BinlogFormat)> ReadVersionAsync(
         MySqlConnection connection,
-        MySqlTransaction? transaction,
         CancellationToken cancellationToken)
     {
-        await using (var find = new MySqlCommand(FindVersionTableSql, connection, transaction))
+        try
         {
-            if (await find.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is null)
+            await using var read = new MySqlCommand("SET TRANSACTION ISOLATION LEVEL READ COMMITTED; " + ReadVersionSql, connection);
+            await using MySqlDataReader reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+
+            if (reader.IsDBNull(0))
             {
                 return (null, null, false, "");
             }
+
+            return (reader.GetInt32(0), reader.GetInt32(1), reader.GetInt64(2) == 1, reader.GetString(3));
         }
-
-        await using var read = new MySqlCommand(ReadVersionSql, connection, transaction);
-        await using MySqlDataReader reader = await read.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
-        await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
-
-        if (reader.IsDBNull(0))
+        catch (MySqlException exception) when (exception.ErrorCode == MySqlErrorCode.NoSuchTable)
         {
             return (null, null, false, "");
         }
-
-        return (reader.GetInt32(0), reader.GetInt32(1), reader.GetInt64(2) == 1, reader.GetString(3));
     }
 
     // Refuses a schema that is missing or of another version than the one this store needs, naming both, and says how

@@ -92,7 +92,7 @@
 
   <ul>
     <li><b>A signal.</b> A commit and its <code>WakeAsync</code> set the queue's signal, so new work starts at once.</li>
-    <li><b>A due time.</b> A due time that the worker learned from its last look or claim wakes it at that time.</li>
+    <li><b>A due time.</b> A due time that the worker learned from its last look, claim or outcome wakes it at that time.</li>
     <li><b>The idle bound,</b> one minute by default. It covers what neither tells the worker: a wake lost with a process that died, or a holder that died with its lease.</li>
   </ul>
 
@@ -124,7 +124,7 @@
       <p><b>Wait state.</b> What the worker remembers between passes:</p>
       <ul>
         <li>the time of its last look;</li>
-        <li>the times that look or a claim found;</li>
+        <li>the times that a look, claim or outcome found;</li>
         <li>a few marks that the steps below name.</li>
       </ul>
       <p>Each step of the worker's loop changes it by one transition of the internal type <code>WaitState</code>. That type takes the time as input and is tested without a database. The steps name each transition in parentheses, such as <code>Looked</code>.</p>
@@ -257,8 +257,8 @@
         </details>
       </li>
       <li>
-        <p class="cap"><b>A look finds a due time.</b> At 10:01:10 an application commits <code>invoice-2</code>, due in 30 seconds, and wakes the workers. Worker 1's claim takes nothing yet.</p>
-        <p>Its look finds the item claimable in 30 seconds (<code>Looked</code>). So the deadline is 10:01:40 (<i>Claimable</i>), within the idle bound.</p>
+        <p class="cap"><b>A claim finds a due time.</b> At 10:01:10 an application commits <code>invoice-2</code>, due in 30 seconds, and wakes the workers. Worker 1's claim takes nothing yet.</p>
+        <p>The claim returns a delay of 30 seconds (<code>Claimed</code>). So the deadline is 10:01:40 (<i>Claimable</i>), within the idle bound.</p>
         <details class="held"><summary>Tests</summary>
           <ul>
             <li><code>WaitDeadlineTests</code><ul><li><code>With_a_free_lane_the_worker_waits_until_a_claimable_time_that_is_its_idle_bound_away</code></li></ul></li>
@@ -290,7 +290,7 @@
         </details>
       </li>
       <li>
-        <p class="cap"><b>A claim that fills the lanes hands on.</b> <code>invoice-1</code> completed at 10:01:45, and the look after it found nothing more. At 10:02:00 a transaction commits three items and wakes the workers once. Worker 1's claim takes one, fills its lane and reports more claimable. So worker 1 sets the queue's signal, and worker 2 takes the next.</p>
+        <p class="cap"><b>A claim that fills the lanes hands on.</b> <code>invoice-1</code> completed at 10:01:45, and its outcome command found nothing more. At 10:02:00 a transaction commits three items and wakes the workers once. Worker 1's claim takes one, fills its lane and reports more claimable. So worker 1 sets the queue's signal, and worker 2 takes the next.</p>
         <p>The third item goes to the first lane that frees. That lane claims at once, because its last claim found more.</p>
         <p>The hand-on is the worker's own: the claim finds no later due time, so <code>Claimed</code> leaves no claimable time.</p>
         <details class="held"><summary>Tests</summary>
@@ -301,7 +301,7 @@
       </li>
       <li>
         <p class="cap"><b>A due item that a transaction locks.</b> At 10:05:00 a look finds an item due now, and the claim at once after it takes nothing. An application's transaction has enqueued the item's key again and keeps its row locked.</p>
-        <p>The next look finds it due again. A claimable time reached after such an empty claim counts as none (<code>Looked</code> after an empty claim). So worker 1 waits for its signal or its idle bound, 10:06:00, instead of claiming again and again.</p>
+        <p>The claim skips the locked item and returns only future due times. So worker 1 waits for its signal or its idle bound, 10:06:00, instead of claiming again and again.</p>
         <p>The commit and its wake end the wait. A rollback is covered by the idle bound.</p>
         <details class="held"><summary>Tests</summary>
           <ul>
@@ -427,8 +427,8 @@
         </details>
       </li>
       <li>
-        <p class="cap"><b>A report that fails is taken again.</b> At 10:09:05 the call of step 12 throws, and worker 1 raises <code>Failed</code> with the item. The lane that the report freed looks before it takes, so that an item due then would go first (<code>TakesFirst</code>).</p>
-        <p>A report that failed is due again a lease after its take, at 10:09:30 (the transition <code>ReportDue</code>). The look finds the same. So the deadline is 10:09:30 (<i>Report</i>), a deadline only while a lane is free.</p>
+        <p class="cap"><b>A report that fails is taken again.</b> At 10:09:05 the call of step 12 throws, and worker 1 raises <code>Failed</code> with the item. The lane that the report freed claims before it takes, so that an item due then would go first (<code>TakesFirst</code>).</p>
+        <p>A report that failed is due again a lease after its take, at 10:09:30 (the transition <code>ReportDue</code>). The claim returns the remaining lease time. So the deadline is 10:09:30 (<i>Report</i>), a deadline only while a lane is free.</p>
         <p>Then worker 1 takes the report again. The call succeeds, and the worker completes the report.</p>
         <p>The look also finds a report that another worker's give-up or a crash left behind, as it finds a claimable time (<code>Looked</code>).</p>
         <p>A take may find nothing at once after a look that said a report was due, because a transaction locks the report. Such a take makes a reached report time count as none until the idle bound, as an empty claim does in step 7.</p>
@@ -446,7 +446,7 @@
             <li><code>DeadReportsConformance</code><ul>
               <li><code>A_report_that_throws_is_taken_again_after_its_lease_until_a_call_succeeds_and_each_failure_raises_Failed_with_its_item</code></li>
               <li><code>A_due_report_locked_by_an_open_transaction_costs_no_statement_until_the_idle_bound</code></li>
-              <li><code>A_lane_that_an_attempt_frees_while_a_locked_report_waits_for_the_idle_bound_looks_before_it_takes</code></li>
+              <li><code>A_locked_report_waits_for_the_idle_bound_even_when_an_attempt_frees_a_lane</code></li>
             </ul></li>
           </ul>
         </details>
@@ -500,28 +500,28 @@
       w2: "waits for its signal", items: ["no item"],
       st: ["10:01:00", "", "", "", "no", "no", "", "no"], dl: ["IdleBound", "10:02:00"], tr: "Looked", w1msg: "look" },
     { now: "10:01:10", app: "commits invoice-2, due in 30 s; wakes", lane: FREE, waits: "waits for its signal until 10:01:40",
-      sent: ["sent: a claim, which took nothing,", "and a look"], w2: "waits for its signal", items: ["invoice-2 waits, due 10:01:40"],
-      st: ["10:01:10", "10:01:40", "", "", "no", "no", "", "no"], dl: ["Claimable", "10:01:40"], tr: "Looked",
-      appmsg: "commit", sig: "wake", w1msg: "claim, look" },
+      sent: ["sent: an empty claim", ""], w2: "waits for its signal", items: ["invoice-2 waits, due 10:01:40"],
+      st: ["10:01:00", "10:01:40", "", "", "no", "no", "", "no"], dl: ["Claimable", "10:01:40"], tr: "Claimed",
+      appmsg: "commit", sig: "wake", w1msg: "claim" },
     { now: "10:01:20", app: "commits invoice-1, due at once; wakes", lane: BUSY + "invoice-1", waits: "a timer until 10:01:40",
       sent: ["sent: a claim, which took invoice-1", ""], w2: "waits for its signal",
       items: ["invoice-1 held by worker 1", "invoice-2 waits, due 10:01:40"],
-      st: ["10:01:10", "10:01:40", "", "", "no", "no", "", "no"], dl: ["HandOn", "10:01:40"], tr: "Claimed",
+      st: ["10:01:00", "10:01:40", "", "", "no", "no", "", "no"], dl: ["HandOn", "10:01:40"], tr: "Claimed",
       appmsg: "commit", sig: "wake", w1msg: "claim" },
     { now: "10:01:40", app: "", lane: BUSY + "invoice-1", waits: "waits for its attempt's end",
       sent: ["sent: no statement; a signal", "for another worker"], w2: "woken: claimed invoice-2",
       items: ["invoice-1 held by worker 1", "invoice-2 held by worker 2"],
-      st: ["10:01:10", "", "", "", "no", "no", "", "no"], dl: ["none", "while the lane is busy"], tr: "HandOnReached", sig: "handon" },
+      st: ["10:01:00", "", "", "", "no", "no", "", "no"], dl: ["none", "while the lane is busy"], tr: "HandOnReached", sig: "handon" },
     { now: "10:02:00", app: "commits three items; wakes once", lane: BUSY + "invoice-11", waits: "waits for its attempt's end",
       sent: ["sent: a claim, which found more,", "then a signal for another worker"], w2: "woken: claimed invoice-12",
       items: ["invoice-11 held by worker 1", "invoice-12 held by worker 2", "invoice-13 waits for a lane"],
-      st: ["10:01:45", "", "", "", "no", "no", "", "no"], dl: ["none", "while the lane is busy"], tr: "Claimed; the worker hands on",
+      st: ["10:02:00", "", "", "", "no", "no", "", "no"], dl: ["none", "while the lane is busy"], tr: "Claimed; the worker hands on",
       appmsg: "commit", sig: "handon", w1msg: "claim" },
     { now: "10:05:00", app: "a transaction keeps invoice-3 locked", lane: FREE, waits: "waits for its signal until 10:06:00",
-      sent: ["sent: a look, a claim that took nothing,", "and a look"], w2: "waits for its signal",
+      sent: ["sent: a look and an empty claim", ""], w2: "waits for its signal",
       items: ["invoice-3 due, locked by", "a transaction"],
-      st: ["10:05:00", "10:05:00", "", "", "yes", "yes", "", "no"], dl: ["IdleBound", "10:06:00"], tr: "Looked, after an empty claim",
-      w1msg: "look, claim, look" },
+      st: ["10:05:00", "", "", "", "no", "no", "", "no"], dl: ["IdleBound", "10:06:00"], tr: "Claimed",
+      w1msg: "look, claim" },
     { now: "10:06:10", app: "", lane: FREE, waits: "waits for its signal until 10:06:20",
       sent: ["sent: the retry of invoice-5", ""], w2: "waits for its signal",
       items: ["invoice-5 waits for its retry,", "due 10:06:20"],
@@ -547,10 +547,9 @@
       st: ["", "", "", "", "no", "no", "10:09:00", "no"], dl: ["none", "while the lane is busy"],
       tr: "ReportDue, ReportsTaken", w1msg: "give-up, take" },
     { now: "10:09:05", app: "", lane: FREE, waits: "waits for its signal until 10:09:30",
-      sent: ["sent: a look after the report threw", ""], w2: "waits for its signal",
+      sent: ["sent: a claim after the report threw", ""], w2: "waits for its signal",
       items: ["invoice-9 dead", "its report, due again 10:09:30"],
-      st: ["10:09:05", "", "", "", "no", "no", "10:09:30", "no"], dl: ["Report", "10:09:30"], tr: "ReportDue, Looked",
-      w1msg: "look" }
+      st: ["10:09:00", "", "", "", "no", "no", "10:09:30", "no"], dl: ["Report", "10:09:30"], tr: "ReportDue, Claimed", w1msg: "claim" }
   ];
 
   var $ = function (id) { return document.getElementById(id); };

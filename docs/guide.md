@@ -479,8 +479,7 @@ items of one queue that must never run at once share a scope instead.
   A mark to run again, from an enqueue while the item was held, stays through the defer. The item
   still waits for its delay, and runs once more after the run that completes it.
 - **A log or run item** keeps its key active while it waits after a defer.
-- **Each deferral costs** a claim, a run of the handler, one write and the look that follows
-  it, so a short delay is the application polling its own condition.
+- **Each deferral costs** a claim, a run of the handler and one outcome write, so a short delay is the application polling its own condition.
 - **A zero delay** makes the item due at once, so a handler that keeps deferring by zero has its
   item claimed again and again. A delay is zero to 3650 days; any other gives
   `ArgumentOutOfRangeException`.
@@ -505,7 +504,7 @@ them, a transaction of the handler's own, beside the one in which the worker wri
 costs more than the work. Finishing an item then costs one statement in the handler's
 transaction, and no second connection or transaction.
 
-[README's figures](../README.md#the-handlers-transaction) give the connections, begins, commits,
+[The 0.5.0 baseline](../README.md#the-handlers-transaction) gives the connections, begins, commits,
 statements and round trips per item with the option off and on, on each database.
 [How a handler's writes commit with its item](explanations/handler-transaction.md) shows the
 transaction step by step.
@@ -932,8 +931,7 @@ claims what is claimable.
 - It sends no statement to the database.
 - It never waits for its signal client to connect. On a connected client it waits for the host's
   answer, at most the client's `DeadPeerTimeout`.
-- A second call, or one for a queue without work, costs at most one claim and one look of one
-  worker.
+- A second call, or one for a queue without work, costs at most one claim by an idle worker.
 
 Two cases need it.
 
@@ -1008,8 +1006,19 @@ The result is the `SignalSetResult` of Moltaro.Signals' set:
 ## Upgrading
 
 Every version from 0.2 on uses schema version 2, so what a section below says of a version holds
-for every later one up to 0.5. A team that skips versions reads each section from its own version
+for every later one. A team that skips versions reads each section from its own version
 up. The changelog's section of each version lists the changes of its public contract.
+
+### Upgrading from 0.5
+
+Schema version 2 stays in place. Update the core, hosting and provider packages together.
+Rebuild implementations of `IWorkStore`, including decorators and test doubles.
+`WriteOutcomesAsync` now returns `WorkOutcomeResult`. Return one fence flag per item
+in `Written`, the next waiting item's delay in `UntilDue` and whether a report is due in
+`ReportDue`. Single handlers use this path outside their transaction too.
+The last argument of `WorkClaimResult` is now the delay until the next report,
+`UntilReport`. Pass zero for a due report and null for none. This lets a worker keep
+a failed report's retry deadline without a separate query.
 
 ### Upgrading from 0.4
 
@@ -1203,6 +1212,10 @@ of the package `OpenTelemetry.Extensions.Hosting` does the same.
 | `moltaro.work.depth` | Gauge, `{item}` | `moltaro_work_depth` | The queue's waiting items, due or not |
 | `moltaro.work.oldest_due_age` | Gauge, `s` | `moltaro_work_oldest_due_age_seconds` | How long the oldest due item has waited, 0 when none is due |
 | `moltaro.work.dead_items` | Gauge, `{item}` | `moltaro_work_dead_items` | The dead items that the queue keeps, however long ago they died: exact up to 10,000; 10,001 means more than 10,000 |
+
+Depth, oldest due age and dead item gauges are snapshots. They refresh at the initial idle
+wait, at idle bounds and after retention batches. A busy worker can finish a claim before
+refreshing them. Use the event counters to follow individual attempts between snapshots.
 
 What to know when reading them:
 

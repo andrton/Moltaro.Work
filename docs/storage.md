@@ -53,17 +53,24 @@ concurrently.
   SQL Server and MySQL stores also end it cancelled where their driver reports the cancellation as
   a failure of its own, with the driver's exception as its inner one. Their sections name those
   forms.
-- **Statements.** BEGIN and COMMIT count as none.
-  - Every operation in a transaction of the store's own, `ApplySchemaAsync` and
-    `CheckDatabaseAsync` aside, sends one command or one batch in it: one round trip, however many
-    statements it holds.
-  - A fenced write in a given transaction sends its one command in it, and `BeginTransactionAsync`
-    sends nothing but the driver's begin.
-  - A batch enqueue sends one command in the caller's transaction, whatever its number of requests.
-
-  So a worker sends the same statements on every database, and its statements per item compare.
-  Under `HandleInTransaction` an attempt's outcome costs one statement in the handler's
-  transaction. The outcomes of a batch cost one command, whatever their number and kinds.
+- **Database requests.** A request is a command sent by the driver or a separately sent
+  transaction boundary. A batch can contain several statements. A connection reset is
+  outside the count. MySqlConnector normally sends a separate reset on each pool checkout.
+  - A claim and a standalone outcome each take one request, including their scheduling data.
+    A short isolated item and a full batch each cost two requests in a running worker.
+    This excludes enqueue, handler work, heartbeats, reports and scheduled maintenance.
+  - PostgreSQL executes each command as an implicit transaction up to the driver's Sync.
+    The local isolation setting travels in that command. An outcome reads the queue after
+    its write so the read sees its own changes.
+  - SQL Server and MySQL run multi-statement operations with transaction control inside
+    the batch. Locks on candidates, keys and scopes must survive until all writes succeed.
+    The client consumes the commit response before reporting an outcome. A failed batch
+    is rolled back before returning the connection to the pool.
+  - Requeue must allow cancellation while waiting for a key yet return its status once
+    committed. It therefore commits separately without the cancellation token. Schema
+    application and handler transactions retain their own transaction boundaries.
+  - A write in a supplied transaction never starts or commits a transaction.
+    A batch enqueue sends one command in the caller's transaction.
 - **Bounds.** A provider may rely on these:
   - a claim is asked for 1 to 1,000 items, the free lanes of a worker times its
     `WorkWorkerOptions.BatchSize`;
@@ -120,8 +127,8 @@ transaction ends.
 In the same round trip it says, from its own now:
 - how long until the queue's earliest waiting item that was not due then falls due,
   `WorkClaimResult.UntilDue`;
-- whether a pending report of the queue was due then, a stale one included,
-  `WorkClaimResult.ReportDue`.
+- the delay until the earliest pending report, including stale reports,
+  `WorkClaimResult.UntilReport`. A zero delay sets `ReportDue`.
 
 It reads both without a lock and waits for no transaction:
 - the first waiting item after its now, in the order of the due time, with the filter of the next
@@ -204,7 +211,10 @@ nothing, once another taker completed it or a later death of the item replaced i
 
 **The outcomes of a batch.** `WriteOutcomesAsync` writes the outcomes of the claims of one batch,
 in any mix of kinds. It writes them in one command, in a transaction of the store's own. It returns
-one flag per outcome, in their order: `true` for a write, `false` for a refusal.
+a `WorkOutcomeResult`. Its `Written` flags follow input order. Its `UntilDue` includes
+waiting items made eligible by this command, including a marked key or a released scope.
+Zero means due now and null means none. `ReportDue` includes new dead reports. This read
+omits the gauges and expiry scan. A single item uses the same operation outside a handler transaction.
 
 Each outcome is written as its single write is, and judged by the item as the latest commit left
 it:
@@ -325,16 +335,9 @@ The statement counts at most `WorkNextDue.MaxDeadItems`, 10,001, of the dead ite
 range of their state in an index, so that a pile of them costs no more than that. It counts the
 waiting items, and the dead items up to that bound, so its cost grows with them.
 
-A backlog of waiting items fills a worker's lanes, so a worker whose claims fill them looks about
-once per idle bound. The dead items fill none. So a worker that keeps up with its queue counts them
-at every look, besides the look at each idle bound:
-- after each attempt or report that frees a lane when its last claim found nothing more;
-- after each claim that took fewer items than it asked for, or take that took fewer reports than
-  its free lanes;
-- after every batch of a delete pass.
-
-[README's Performance](../README.md#performance) gives the time of this look at a queue that keeps
-20,000 dead items, and at an empty queue.
+The worker samples the gauges as it establishes its first idle wait, at idle bounds and
+after each retention batch. A worker that fills all lanes at startup postpones
+the first sample until the first idle bound. Ordinary claims and outcomes do no counts.
 
 ### A fenced write in a given transaction
 
@@ -389,18 +392,13 @@ writes before that commit committed without the fence. The handler's rule forbid
 worker sends statements while nothing is due, beyond the look at each idle bound, and what each
 costs. A worker sends no statement while it waits; an idle one looks once per idle bound.
 
-- **A claim that takes nothing** is followed by a look. When that claim came at once after a look
-  that returned zero, and the new look returns zero again, a transaction keeps a due item locked.
-  The worker then waits for its signal or its idle bound, not for that item's due time.
-- **A write that ends an attempt,** or the write of the outcomes of a batch, is followed, outside a
-  stop, on the lane it freed, by a claim when the worker's last claim found more. Otherwise it is
-  followed by a look.
-- **A wake for nothing** costs one claim and one look of one worker. That is a wake for work that
-  another worker took, or from a `WorkClient.WakeAsync` that finds no claimable work, as a wake of
-  the guide's code may at each connection.
-- **A due time learned before its scope became held**, in a scoped queue, costs a claim and a look
-  at that time. While the worker holds the other item of that scope with no lane free, it costs one
-  hand-on instead.
+- **A short or empty claim** already carries the next future due time and report deadline.
+  A due item skipped because it is locked does not cause a loop. A wake for nothing costs
+  one claim. The first free lane at startup also establishes the retention and gauge schedule.
+- **An outcome** supplies the next due time. The worker keeps the earliest deadline it
+  learns from concurrent lanes. If the last claim found more work it claims again.
+  A fenced write in a handler transaction can also free a scope or a marked key. A
+  worker of such a queue claims again after that transaction.
 - **A due time that a claim found.**
   - Each claim reads, without a lock, two index entries more: the first waiting item after its now
     and the first of the queue's pending reports.
@@ -409,46 +407,34 @@ costs. A worker sends no statement while it waits; an idle one looks once per id
   - A worker whose claim fills its lanes hands that due time on once, at that time, while no lane
     is free: a set, no statement. For a batch worker that is a claim that returns its free lanes ×
     `BatchSize` items.
-  - When another worker took the item first, that wake costs the woken worker a claim and a look
-    that find nothing. That happens at most once per busy worker that found that time.
+  - When another worker took the item first, that wake costs the woken worker a claim
+    that finds nothing. That happens at most once per busy worker that found that time.
   - An item that waits behind a due item of its scope that the claim did not take is counted. The
     claim did not take that due item because a transaction locks it, another claim takes it or it
     lies beyond the claim's count. The waiting item's time costs one hand-on, and the woken worker
-    a claim and a look that find nothing, besides what that due item costs already. The next claim
+    a claim that finds nothing, besides what that due item costs already. The next claim
     does not count it again, because it is due then.
 - **A stop.** A stopping worker claims nothing. So it hands on, once, what its last writes made
   claimable and a due time that it knows, such as that of a delayed item whose wake reached only
   it.
-  - A hand-on for nothing costs another worker a claim and a look, once per stop.
+  - A hand-on for nothing costs another worker a claim, once per stop.
   - A worker that ended no attempt since its last claim and knows no due time sets nothing.
   - A worker that releases items at its stop hands on after each release, once per batch for a
     batch handler.
 - **Reports.** A worker with a free lane takes reports at the look's next report. It also takes on
   a lane that an attempt freed, once that time is reached or a claim found a report due, before it
   claims.
-  - A take that does not fill the free lanes is followed by a look.
-  - A take that fills them leaves that time, so that the next lane that an attempt frees takes
-    again, until a take takes fewer. At most one take that finds nothing follows a take that filled
-    the lanes.
-  - A lane that a report freed claims, when the last claim found more, or looks, as a lane that an
-    attempt freed does with no report due. It takes only after that claim or that look. So reports
-    and items take turns on a lane while both are due and the worker knows of the report, and a
-    report's end costs no statement more than an attempt's.
+  - A lane freed by a report claims first, giving items their turn. The claim also
+    discovers the next report, including a failed report whose lease has yet to end.
   - A report due when the worker starts, or left by another worker, takes its turn on the next lane
     that an attempt frees after a claim or a look found it. One that only a busy worker's claim
     found waits for a lane of that worker, or for another worker's look at its idle bound.
   - A give-up of the worker is followed by a take, also for a coalescing item that its give-up
     revived, which has no report. That take finds nothing, one take more than the end of another
     attempt costs.
-  - A report that failed is taken again a lease after its take, once per lease, at the cost of a
-    take and a look.
-  - A worker whose look found a taken report, another worker's or its own, wakes at that report's
-    lease end unless a later look comes first. Once that report was completed, the wake costs a
-    take and a look.
-  - A take that finds nothing at once after a look that said a report was due, because a
-    transaction locks that report, is followed by a look. When that look says the same, the worker
-    waits for its signal or its idle bound, not for that report. So a report locked by an open
-    transaction costs an idle worker no statement until its idle bound.
+  - A failed report becomes eligible again at its lease end. A worker can also learn
+    this deadline from a claim or a look. A take that returns nothing waits for the idle
+    bound unless another attempt or a busy claim brings news of a report.
   - While a transaction keeps a due report locked, each claim says it is due. So a worker whose
     claims keep filling its lanes sends a take that finds nothing on each lane that an attempt
     frees, until that transaction ends.
@@ -466,7 +452,7 @@ costs. A worker sends no statement while it waits; an idle one looks once per id
     by a requeue, an enqueue that revives one, or another worker's delete.
   - So an expired item that a transaction keeps locked costs one delete and one look per idle
     bound. An expiry that comes meanwhile, of another item too, waits until then.
-  - While a transaction keeps a due item locked, each batch also costs a claim and a look, or a
+  - While a transaction keeps a due item locked, each batch also costs a claim, or a
     hand-on while no lane is free.
 
 ## The schema, version 2
@@ -892,8 +878,8 @@ leaves its item out with a warning instead of failing with a unique violation.
     the last `SELECT`.
   - The command uses no user variable, which MySqlConnector refuses unless the connection string
     sets `AllowUserVariables`.
-  - A claim that locked nothing takes its last statement's own now, and a look follows it, because
-    it took fewer than its count.
+  - A final UNION arm records the lock statement's time even when it locked nothing.
+    The extra row has no flag and counts as no candidate.
 - **The active keys.** Two tables stand for the item table's `active_key`. A row of
   `moltaro_work_active_key` exists exactly while an item holds its key, and its primary key on
   `queue` and `item_key` is the one mechanism of one item per key. A row of

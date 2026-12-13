@@ -824,19 +824,19 @@ public abstract class ScopesConformance
 
             return Task.FromResult(WorkHandlerResult.Completed);
         });
-        using var measurements = new WorkMeasurements(queue);
+        var statements = new StatementCount();
 
         await using var stopping = ConformanceWorker.Start(new WorkClient(store, signals, clock), queue, holdingHandler, options);
         await holding.Task.WaitAsync(cancellationToken);
-        var otherClient = new WorkClient(_database.CreateStore(), signals, clock);
+        var otherClient = new WorkClient(_database.CreateStore(statements), signals, clock);
         await using var other = ConformanceWorker.Start(otherClient, queue, otherHandler, options);
         await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
-        int looks = measurements.Count("moltaro.work.depth");
+        int waiting = statements.Value;
         Task stop = stopping.StopAsync();
 
         try
         {
-            await measurements.WaitForCountAsync("moltaro.work.depth", looks + 1, cancellationToken);
+            await statements.WaitForAsync(waiting + 1, cancellationToken);
             Assert.False(started.Task.IsCompleted);
         }
         finally

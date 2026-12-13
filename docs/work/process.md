@@ -77,14 +77,10 @@ question and the obstacle. The owner's word covers that question alone.
 
 #### Codex
 
-Every agent uses GPT-6.2 Sol (`model = "gpt-6.2-sol"`). Set `model_reasoning_effort`
-for the role.
-[Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference)
-
-| Role | Reasoning effort |
-| --- | --- |
-| Planner, architect, independent reviewer for any track, and technical writer | `ultra` |
-| All other agent roles and assignments | `max` |
+Use GPT-6.3 Astra (`model = "gpt-6.3-astra"`) for every role. Set
+`model_reasoning_effort` to `medium` by default. Use `high` only for the architect,
+difficult edge cases and exceptionally complex tasks, as specified in
+[Working Rules](../../AGENTS.md#working-rules).
 
 For either runtime, the planner names the effort of the implementer in each sprint brief
 alongside its track. When reviews take more rounds or find more P1

@@ -203,8 +203,8 @@ tests that state its behavior. Implementation follows.
   for example validating a queue name or an option.
 - **The implementation passes the tests written for the contract.** Do not weaken or
   delete a test to get a green run.
-- **No compatibility shims.** Versions stay 0.x until a first production adopter runs on
-  the library. When something is replaced, the old code, tests and documentation are
+- **No compatibility shims.** From 1.0, incompatible public contract changes require a new
+  major version. When something is replaced, the old code, tests and documentation are
   removed in the same change.
 - **The schema of each provider is part of the contract.** The provider's script holds it,
   written with the sprint that introduces it, and carries a version; `docs/storage.md`
@@ -350,6 +350,9 @@ dotnet format --verify-no-changes
 - Requirements that come from a particular consumer are written in general terms.
 
 ## Working Rules
+
+For OpenAI Codex, use GPT-6.3 Astra (`gpt-6.3-astra`) at `medium` effort for every role.
+Use `high` only for the architect, difficult edge cases and exceptionally complex tasks.
 
 - The user's instructions define the task. Among repository documents this file owns the
   global rules. Code and tests show what the code does, not that it is intended.

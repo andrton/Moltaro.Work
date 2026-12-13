@@ -157,11 +157,12 @@ A provider implements the store operations of the core for one database:
   - on MySQL at REPEATABLE READ or SERIALIZABLE, the gap locks of its enqueues can still end one
     of them as a deadlock victim, which the caller retries;
 - claim many items in one claim, and say in the same round trip, from the claim's now, when the
-  queue's next waiting item falls due and whether a report is due;
+  queue's next waiting item falls due and how long until the next report;
 - heartbeat;
 - complete, retry, give up and release with a delay, all fenced;
   - a give-up that makes an item dead writes its pending report;
 - write the outcomes of a batch, any mix of them, in one command, each fenced on its own;
+  - return the next waiting time and whether a report is due in that command;
   - lock its items in key order, so that two such commands, or one and an enqueue of the batch's
     keys in key order, never wait for each other in a cycle;
 - begin a transaction for a handler, under the queue's option `HandleInTransaction`, and run
@@ -221,7 +222,7 @@ the host stops.
 | D11 | Each provider ships its schema as a script per version, each later one bringing the version before it up, and applies the scripts that a database lacks, where the schema is missing or older; an application may apply the scripts with its own migration tool instead | An application needs no code of its own to create or upgrade the tables, and the library imposes no migration framework |
 | D12 | A hosting package for the .NET generic host | Registration in a few lines; the core stays free of hosting |
 | D13 | .NET 10, Apache-2.0, a public GitHub repository, English documentation | The same as its sibling projects |
-| D14 | Versions stay 0.x until a first production adopter runs on the library | Freedom to fix the design before promising compatibility |
+| D14 | The public contract follows semantic versioning from 1.0 | Consumers can update within a major version without incompatible API changes |
 | D15 | Packages on nuget.org, published by GitHub Actions from a version tag through Trusted Publishing; releases are regular versions | Free, no token to restore, no stored secret |
 | D16 | KISS: the scope is durable background work; requests outside it are declined or noted as planned | The value is a small library a team can read and trust |
 | D17 | Every dead item is reported to its queue's handler, at least once, from a pending report that the give-up writes in the database; a worker takes due reports as it claims items, without a backoff, a limit or a read API of its own | An application learns of every dead item, also one given up without running its handler or while no worker ran, and keeps its own records of failed work without reading the library's tables |
@@ -493,8 +494,9 @@ store. The tests of each rule are listed under the table.
 measurement program, never by a gating test:
 - an item that falls due starts within one second (measured);
 - new work starts within a wake-up (measured);
-- statements per processed item, for a claim and the outcomes of its items, are the same on every
-  provider (asserted);
+- once awake, an idle worker processes one short item or a batch in two store requests,
+  including transaction control and excluding connection resets, handler work and timed maintenance
+  (asserted on each provider);
 - a batch of up to 50 items costs one claim and one outcome command, and its leases one heartbeat
   per interval (asserted);
 - a batch enqueue of up to 1,000 requests costs one command (asserted);

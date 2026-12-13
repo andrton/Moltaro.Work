@@ -135,7 +135,7 @@ public sealed class WorkClient
     /// </para>
     /// <para>
     /// Idempotent: a set while the signal is pending does nothing, so a second call, or one for a queue without work,
-    /// costs at most one claim and one look of one worker. No transaction and no enqueue: it sends no statement to the
+    /// costs at most one claim of one worker. No transaction and no enqueue: it sends no statement to the
     /// database.
     /// </para>
     /// <para>

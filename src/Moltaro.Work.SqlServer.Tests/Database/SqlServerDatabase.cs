@@ -2,7 +2,6 @@ using System.Data;
 using System.Data.Common;
 using System.Globalization;
 using Microsoft.Data.SqlClient;
-using Microsoft.Data.SqlClient.Diagnostics;
 using Moltaro.Work.SqlServer.Tests.Database;
 using Moltaro.Work.TestSupport.Conformance;
 
@@ -375,13 +374,8 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
 
     // Adds one to the count of the store whose connection sent the command, and to none for a command of another
     // connection. Called on the thread that sends the command, by every connection of the process.
-    private void Count(SqlClientCommandBefore before)
+    private void Count(SqlConnection connection, bool commit)
     {
-        if (before.Command?.Connection is not SqlConnection connection)
-        {
-            return;
-        }
-
         string applicationName = new SqlConnectionStringBuilder(connection.ConnectionString).ApplicationName;
         StatementCount? statements;
 
@@ -390,7 +384,15 @@ public sealed class SqlServerDatabase : ConformanceDatabase, IAsyncLifetime
             _statements.TryGetValue(applicationName, out statements);
         }
 
-        statements?.Add();
+        if (commit)
+        {
+            // Each committed SqlTransaction required a separate begin request too.
+            statements?.AddTransactionRequests(2);
+        }
+        else
+        {
+            statements?.Add();
+        }
     }
 
     // Creates the database empty, with READ_COMMITTED_SNAPSHOT as given and without the schema, and the data source over

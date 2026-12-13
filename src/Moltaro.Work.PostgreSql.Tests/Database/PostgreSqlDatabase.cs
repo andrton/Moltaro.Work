@@ -110,6 +110,8 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
         await transaction.CommitAsync(cancellationToken);
     }
 
+    public override int TransactionRequests => 1;
+
     public override IWorkStore CreateStore()
     {
         return new PostgreSqlWorkStore(DataSource);
@@ -149,6 +151,7 @@ public sealed class PostgreSqlDatabase : ConformanceDatabase, IAsyncLifetime
     private NpgsqlDataSource CreateCountingDataSource(StatementCount statements)
     {
         var builder = new NpgsqlDataSourceBuilder(ConnectionString);
+        builder.UseLoggerFactory(new TransactionLog(statements, separateBegin: false));
         builder.ConfigureTracing(tracing => tracing
             .ConfigureCommandFilter(_ => Count(statements))
             .ConfigureBatchFilter(_ => Count(statements)));

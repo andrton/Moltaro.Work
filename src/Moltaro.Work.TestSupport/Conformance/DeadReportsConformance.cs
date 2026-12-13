@@ -490,12 +490,9 @@ public abstract class DeadReportsConformance
         Assert.Equal(waiting + 2, await reported.Task.WaitAsync(cancellationToken));
     }
 
-    // As above, and while the worker waits for its idle bound an item is committed and woken, a second later by the
-    // worker's clock, so that the wait after it has a deadline of its own. The item's claim fills the lane, and the lane
-    // its completion frees sends no take for the report that the look found locked: it looks, and the take and the look
-    // after that look are what the guard costs. Without the guard the freed lane would take first.
+    // A locked report must not cause another take or look when an unrelated item finishes.
     [Fact]
-    public async Task A_lane_that_an_attempt_frees_while_a_locked_report_waits_for_the_idle_bound_looks_before_it_takes()
+    public async Task A_locked_report_waits_for_the_idle_bound_even_when_an_attempt_frees_a_lane()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
         CancellationToken cancellationToken = deadline.Token;
@@ -523,10 +520,8 @@ public abstract class DeadReportsConformance
         clock.Advance(TimeSpan.FromSeconds(1));
         await _database.CommitAndWakeAsync(application, queue, "invoice-8", cancellationToken);
         Assert.Equal(WorkAttemptOutcomeEnum.Completed, (await worker.NextAttemptEndedAsync(cancellationToken)).Outcome);
-        await clock.WaitForTimersAsync(1, start + TimeSpan.FromSeconds(1) + options.IdleBound, cancellationToken);
-
-        // The claim, the completion, the look, the take at once after it and the look after that take.
-        Assert.Equal(waiting + 5, statements.Value);
+        await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
+        Assert.Equal(waiting + 2, statements.Value);
     }
 
     // A store whose statements are counted gives up a batch, takes the reports of half of it, requeues the other half,

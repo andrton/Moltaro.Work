@@ -45,6 +45,9 @@ internal sealed class WorkAttempt : IDisposable
     // The lease of each claim, in the order of the claims.
     public IReadOnlyList<WorkLease> Leases { get; }
 
+    // Read by the worker only after the task completes. One deadline covers the whole batch.
+    public WorkOutcomeResult? Outcomes { get; private set; }
+
     // Whether the timeout came, after which no lease of the attempt is renewed.
     public bool TimedOut => _timeout.IsCancellationRequested;
 
@@ -210,7 +213,7 @@ internal sealed class WorkAttempt : IDisposable
             failures[index] = failure;
         }
 
-        IReadOnlyList<bool> written = await _worker.Client.Store
+        Outcomes = await _worker.Client.Store
             .WriteOutcomesAsync(outcomes, CancellationToken.None)
             .ConfigureAwait(false);
 
@@ -218,7 +221,7 @@ internal sealed class WorkAttempt : IDisposable
 
         for (int index = 0; index < Leases.Count; index++)
         {
-            ended[index] = Ended(writes[index], outcomes[index], failures[index], written[index]);
+            ended[index] = Ended(writes[index], outcomes[index], failures[index], Outcomes.Value.Written[index]);
         }
 
         return ended;
@@ -391,11 +394,18 @@ internal sealed class WorkAttempt : IDisposable
     }
 
     // The single fenced write of the outcome, the write that IWorkStore.WriteOutcomesAsync makes of it in a batch.
-    private Task<bool> WriteOneAsync(DbTransaction? transaction, WorkOutcome outcome)
+    private async Task<bool> WriteOneAsync(DbTransaction? transaction, WorkOutcome outcome)
     {
         IWorkStore store = _worker.Client.Store;
 
-        return outcome.Kind switch
+        if (transaction is null)
+        {
+            Outcomes = await store.WriteOutcomesAsync([outcome], CancellationToken.None).ConfigureAwait(false);
+
+            return Outcomes.Value.Written[0];
+        }
+
+        Task<bool> write = outcome.Kind switch
         {
             WorkOutcomeKindEnum.Complete => store.CompleteAsync(transaction, outcome.Claim, CancellationToken.None),
             WorkOutcomeKindEnum.Retry => store.RetryAsync(transaction, outcome.Claim, outcome.Delay, outcome.Reason!, CancellationToken.None),
@@ -403,6 +413,8 @@ internal sealed class WorkAttempt : IDisposable
             WorkOutcomeKindEnum.Release => store.ReleaseAsync(transaction, outcome.Claim, outcome.Delay, CancellationToken.None),
             _ => throw new UnreachableException(),
         };
+
+        return await write.ConfigureAwait(false);
     }
 
     // The outcome of the write for the claim: a retry's delay is the backoff of its attempt, counted from the database's

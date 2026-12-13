@@ -834,9 +834,20 @@ public abstract class HandlerTransactionConformance
             return await end(item, token);
         });
 
-        await using var worker = ConformanceWorker.Start(store, queue, handler);
+        // Stop on the loop before it can take the report whose presence this case checks.
+        await using SignalHost signals = LoopbackSignalHost.Create();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var worker = new WorkWorker(new WorkClient(store, signals), queue, handler);
+        WorkAttemptEndedEventArgs? result = null;
+        worker.AttemptEnded += (_, ended) =>
+        {
+            result = ended;
+            stop.Cancel();
+        };
 
-        return await worker.NextAttemptEndedAsync(cancellationToken);
+        await worker.RunAsync(stop.Token);
+
+        return result!;
     }
 
     // Writes the attempt's row of the item into table through the attempt's transaction.

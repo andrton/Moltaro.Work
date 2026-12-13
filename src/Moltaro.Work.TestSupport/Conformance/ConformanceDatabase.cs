@@ -26,6 +26,9 @@ public abstract class ConformanceDatabase : IAsyncDisposable
     // How far before the end of a long duration the database's clock is moved first, where the duration has not ended.
     public static readonly TimeSpan BeforeTheEnd = TimeSpan.FromMinutes(1);
 
+    // SqlClient and MySqlConnector send BEGIN and COMMIT separately. Npgsql sends BEGIN with the next command.
+    public virtual int TransactionRequests => 2;
+
     // A new store of the provider over the database, as another process would create it.
     public abstract IWorkStore CreateStore();
 
