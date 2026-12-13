@@ -203,8 +203,8 @@ tests that state its behavior. Implementation follows.
   for example validating a queue name or an option.
 - **The implementation passes the tests written for the contract.** Do not weaken or
   delete a test to get a green run.
-- **No compatibility shims.** Versions stay 0.x until a first production adopter runs on
-  the library. When something is replaced, the old code, tests and documentation are
+- **No compatibility shims.** From 1.0, incompatible public contract changes require a new
+  major version. When something is replaced, the old code, tests and documentation are
   removed in the same change.
 - **The schema of each provider is part of the contract.** The provider's script holds it,
   written with the sprint that introduces it, and carries a version; `docs/storage.md`

@@ -95,8 +95,8 @@ only documents: a required check that does not run would block the pull request.
 
 ## Releases
 
-- **Versions** follow semantic versioning. Until a first production adopter runs on the
-  library, the version is `0.x.y`, and a release is a regular version, not a pre-release.
+- **Versions** follow semantic versioning. From 1.0, incompatible public contract changes
+  require a new major version.
 - **A release is made by the owner**, or by an agent that the owner tells to make it, for
   that version. First a pull request sets `<Version>` in `src/Directory.Build.props`, the
   version of local builds, to the next patch with `-dev`, for example `0.1.2-dev` for

@@ -17,8 +17,7 @@ TCP whose host runs in one of your processes.
 
 ## Status
 
-Version 0.5.0; the [changelog](CHANGELOG.md) says what changed in each version. Versions stay
-0.x until a first production adopter runs on the library, so the API may still change.
+Version 1.0.0. See the [changelog](CHANGELOG.md) and [upgrading from 0.5](docs/guide.md#upgrading-from-05).
 
 It runs on .NET 10 with one of three databases:
 
