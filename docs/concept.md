@@ -157,11 +157,12 @@ A provider implements the store operations of the core for one database:
   - on MySQL at REPEATABLE READ or SERIALIZABLE, the gap locks of its enqueues can still end one
     of them as a deadlock victim, which the caller retries;
 - claim many items in one claim, and say in the same round trip, from the claim's now, when the
-  queue's next waiting item falls due and whether a report is due;
+  queue's next waiting item falls due and how long until the next report;
 - heartbeat;
 - complete, retry, give up and release with a delay, all fenced;
   - a give-up that makes an item dead writes its pending report;
 - write the outcomes of a batch, any mix of them, in one command, each fenced on its own;
+  - return the next waiting time and whether a report is due in that command;
   - lock its items in key order, so that two such commands, or one and an enqueue of the batch's
     keys in key order, never wait for each other in a cycle;
 - begin a transaction for a handler, under the queue's option `HandleInTransaction`, and run
@@ -493,8 +494,9 @@ store. The tests of each rule are listed under the table.
 measurement program, never by a gating test:
 - an item that falls due starts within one second (measured);
 - new work starts within a wake-up (measured);
-- statements per processed item, for a claim and the outcomes of its items, are the same on every
-  provider (asserted);
+- once awake, an idle worker processes one short item or a batch in two store requests,
+  including transaction control and excluding connection resets, handler work and timed maintenance
+  (asserted on each provider);
 - a batch of up to 50 items costs one claim and one outcome command, and its leases one heartbeat
   per interval (asserted);
 - a batch enqueue of up to 1,000 requests costs one command (asserted);

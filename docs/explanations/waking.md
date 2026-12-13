@@ -22,7 +22,7 @@ the steps they hold.
 
 What ends a worker's wait:
 - **A signal.** A commit and its `WakeAsync` set the queue's signal, so new work starts at once.
-- **A due time.** A due time that the worker learned from its last look or claim wakes it at that
+- **A due time.** A due time that the worker learned from its last look, claim or outcome wakes it at that
   time.
 - **The idle bound,** one minute by default. It covers what neither tells the worker: a wake lost
   with a process that died, or a holder that died with its lease.
@@ -50,7 +50,7 @@ that another process committed without a wake does not wait for the idle bound.
   item falls due.
 - **Wait state.** What the worker remembers between passes:
   - the time of its last look;
-  - the times that look or a claim found;
+  - the times that a look, claim or outcome found;
   - a few marks that the steps below name.
 
   Each step of the worker's loop changes it by one transition of the internal type `WaitState`.
@@ -107,10 +107,10 @@ second worker of the same queue. Times are by worker 1's clock.
 
    </details>
 
-3. **A look finds a due time.** At 10:01:10 an application commits `invoice-2`, due in 30
+3. **A claim finds a due time.** At 10:01:10 an application commits `invoice-2`, due in 30
    seconds, and wakes the workers. Worker 1's claim takes nothing yet.
 
-   Its look finds the item claimable in 30 seconds (`Looked`). So the deadline is 10:01:40
+   The claim returns a delay of 30 seconds (`Claimed`). So the deadline is 10:01:40
    (*Claimable*), within the idle bound.
 
    <details><summary>Tests</summary>
@@ -159,8 +159,7 @@ second worker of the same queue. Times are by worker 1's clock.
 
    </details>
 
-6. **A claim that fills the lanes hands on.** `invoice-1` completed at 10:01:45, and the look
-   after it found nothing more. At 10:02:00 a transaction commits three items and wakes the
+6. **A claim that fills the lanes hands on.** `invoice-1` completed at 10:01:45, and its outcome command found nothing more. At 10:02:00 a transaction commits three items and wakes the
    workers once. Worker 1's claim takes one, fills its lane and reports more claimable. So
    worker 1 sets the queue's signal, and worker 2 takes the next.
 
@@ -181,8 +180,7 @@ second worker of the same queue. Times are by worker 1's clock.
    claim at once after it takes nothing. An application's transaction has enqueued the item's key
    again and keeps its row locked.
 
-   The next look finds it due again. A claimable time reached after such an empty claim counts as
-   none (`Looked` after an empty claim). So worker 1 waits for its signal or its idle bound,
+   The claim skips the locked item and returns only future due times. So worker 1 waits for its signal or its idle bound,
    10:06:00, instead of claiming again and again.
 
    The commit and its wake end the wait. A rollback is covered by the idle bound.
@@ -338,11 +336,11 @@ second worker of the same queue. Times are by worker 1's clock.
     </details>
 
 13. **A report that fails is taken again.** At 10:09:05 the call of step 12 throws, and worker 1
-    raises `Failed` with the item. The lane that the report freed looks before it takes, so that
+    raises `Failed` with the item. The lane that the report freed claims before it takes, so that
     an item due then would go first (`TakesFirst`).
 
     A report that failed is due again a lease after its take, at 10:09:30 (the transition
-    `ReportDue`). The look finds the same. So the deadline is 10:09:30 (*Report*), a deadline only
+    `ReportDue`). The claim returns the remaining lease time. So the deadline is 10:09:30 (*Report*), a deadline only
     while a lane is free.
 
     Then worker 1 takes the report again. The call succeeds, and the worker completes the report.
@@ -366,7 +364,7 @@ second worker of the same queue. Times are by worker 1's clock.
     - `DeadReportsConformance`
       - `A_report_that_throws_is_taken_again_after_its_lease_until_a_call_succeeds_and_each_failure_raises_Failed_with_its_item`
       - `A_due_report_locked_by_an_open_transaction_costs_no_statement_until_the_idle_bound`
-      - `A_lane_that_an_attempt_frees_while_a_locked_report_waits_for_the_idle_bound_looks_before_it_takes`
+      - `A_locked_report_waits_for_the_idle_bound_even_when_an_attempt_frees_a_lane`
 
     </details>
 

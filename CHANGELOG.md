@@ -3,6 +3,13 @@
 
 What changed for a user in each version of Moltaro.Work, newest first.
 
+## Unreleased
+
+- A short isolated item or one batch now costs two store requests after the wake, one claim and one outcome command. This excludes the producer, handler work, connection resets, startup, timed maintenance and heartbeats. SQL Server and MySQL run multi-statement writes inside a transaction in the request. PostgreSQL uses the command's implicit transaction.
+- Provider API change. `IWorkStore.WriteOutcomesAsync` returns `WorkOutcomeResult` with `Written`, `UntilDue` and `ReportDue`. Workers use it for single items outside a handler transaction too. The final argument of `WorkClaimResult` is now `UntilReport`, a nullable duration. `ReportDue` is true at zero. Rebuild custom stores and decorators with the core.
+- Queue depth, oldest due age and dead item gauges are sampled at the initial idle wait, at idle bounds and after retention batches. An ordinary wake or completion no longer counts the queue.
+- Requeue keeps a separate commit so cancellation cannot hide a committed requeue from the caller. Schema version 2 is unchanged. No migration or stored procedures are required.
+
 ## 0.5.0
 
 What is new, on all three databases:
