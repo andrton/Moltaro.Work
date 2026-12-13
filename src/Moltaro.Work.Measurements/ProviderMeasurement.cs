@@ -200,7 +200,7 @@ internal sealed class ProviderMeasurement
             long startedAt = await handler.NextStartAsync(cancellationToken).AsTask().WaitAsync(Bound, cancellationToken);
 
             delays.Add(Stopwatch.GetElapsedTime(beforeOpen, startedAt) - DueDelay);
-            await SettleAsync(worker, item, cancellationToken);
+            await worker.WaitForCompletedAsync(item, cancellationToken).WaitAsync(Bound, cancellationToken);
         }
 
         return delays;
@@ -223,7 +223,7 @@ internal sealed class ProviderMeasurement
             long startedAt = await handler.NextStartAsync(cancellationToken).AsTask().WaitAsync(Bound, cancellationToken);
 
             times.Add(Stopwatch.GetElapsedTime(committedAt, startedAt));
-            await SettleAsync(worker, item, cancellationToken);
+            await worker.WaitForCompletedAsync(item, cancellationToken).WaitAsync(Bound, cancellationToken);
         }
 
         return times;
@@ -466,13 +466,6 @@ internal sealed class ProviderMeasurement
         }
 
         return committedAt;
-    }
-
-    // Waits until the worker has completed its completed-th attempt and the look after it has returned, so that the next
-    // item meets an idle worker that waits for its signal.
-    private static Task SettleAsync(RunningWorker worker, int completed, CancellationToken cancellationToken)
-    {
-        return worker.WaitForLookAfterCompletedAsync(completed, cancellationToken).WaitAsync(Bound, cancellationToken);
     }
 
     private static string NewQueueName(string figure)

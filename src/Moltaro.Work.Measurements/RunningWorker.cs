@@ -21,12 +21,8 @@ internal sealed class RunningWorker : IAsyncDisposable
 
     private readonly Task _run;
 
-    // Guards _completed, _looks, _looksAtCompletion and _waits.
+    // Guards _completed, _looks, and _waits.
     private readonly Lock _lock = new();
-
-    // The looks taken when each completion was reported, by its number less one. AttemptEnded is raised on the
-    // worker's loop before the look that follows the attempt, so a later look is one after that completion.
-    private readonly List<int> _looksAtCompletion = [];
 
     private readonly List<(Func<bool> Reached, TaskCompletionSource Done)> _waits = [];
 
@@ -98,13 +94,6 @@ internal sealed class RunningWorker : IAsyncDisposable
         return WaitAsync(() => _looks >= 1, cancellationToken);
     }
 
-    // Completes once the worker has completed count attempts and the look after the last of them has returned: with
-    // nothing more to claim, it then waits idle.
-    public Task WaitForLookAfterCompletedAsync(int count, CancellationToken cancellationToken)
-    {
-        return WaitAsync(() => _completed >= count && _looks > _looksAtCompletion[count - 1], cancellationToken);
-    }
-
     // Stops the worker as an application does when it ends, and waits until its run has ended.
     public async ValueTask DisposeAsync()
     {
@@ -138,7 +127,6 @@ internal sealed class RunningWorker : IAsyncDisposable
         lock (_lock)
         {
             _completed++;
-            _looksAtCompletion.Add(_looks);
             Release();
         }
     }

@@ -122,32 +122,29 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
-    public Task CheckDatabaseAsync(CancellationToken cancellationToken)
+    public async Task CheckDatabaseAsync(CancellationToken cancellationToken)
     {
-        // The database's encoding first, which a store cannot change, then the schema's version. Its operation returns
-        // the version it checked, because InOwnTransactionAsync takes a result.
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
-            {
-                await using (var read = new NpgsqlCommand("SELECT current_setting('server_encoding')", connection, transaction))
-                {
-                    string encoding = (string)(await read.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
+        cancellationToken.ThrowIfCancellationRequested();
+        await using var connection = (NpgsqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
+        string encoding = connection.PostgresParameters["server_encoding"];
 
-                    if (encoding != "UTF8")
-                    {
-                        throw new InvalidOperationException(
-                            $"The database's encoding is {encoding}, and the PostgreSQL store needs UTF8.");
-                    }
-                }
+        if (encoding != "UTF8")
+        {
+            throw new InvalidOperationException(
+                $"The database's encoding is {encoding}, and the PostgreSQL store needs UTF8.");
+        }
 
-                int? version = await ReadSchemaVersionAsync(connection, transaction, cancellationToken).ConfigureAwait(false);
+        const string sql = ReadCommitted + "SELECT version FROM moltaro_work_schema";
 
-                CheckSchemaVersion(version);
-
-                return version;
-            },
-            commitWithoutToken: false,
-            cancellationToken);
+        try
+        {
+            await using var read = new NpgsqlCommand(sql, connection);
+            CheckSchemaVersion((int?)await read.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false));
+        }
+        catch (PostgresException exception) when (exception.SqlState == PostgresErrorCodes.UndefinedTable)
+        {
+            CheckSchemaVersion(null);
+        }
     }
 
     /// <inheritdoc/>
@@ -216,10 +213,10 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
+        return OnConnectionAsync(
+            async connection =>
             {
-                await using var claim = new NpgsqlCommand(queue.Scoped ? ClaimScopedSql : ClaimSql, connection, transaction);
+                await using var claim = new NpgsqlCommand(queue.Scoped ? ReadCommitted + ClaimScopedSql : ReadCommitted + ClaimSql, connection);
                 claim.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
                 claim.Parameters.Add(new NpgsqlParameter<int>("count", count));
                 claim.Parameters.Add(new NpgsqlParameter<long>("lease", ToMicroseconds(lease)));
@@ -228,14 +225,14 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 var claims = new List<WorkClaim>(count);
                 bool moreClaimable = false;
                 TimeSpan? untilDue = null;
-                bool reportDue = false;
+                TimeSpan? untilReport = null;
 
                 // Every row carries the next due time and the due report; a claim that took nothing returns one row
                 // with no item.
                 while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
                 {
                     untilDue = DurationOf(reader, 7);
-                    reportDue = reader.GetBoolean(8);
+                    untilReport = DurationOf(reader, 8);
 
                     if (reader.IsDBNull(0))
                     {
@@ -254,9 +251,10 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                     moreClaimable = reader.GetBoolean(6);
                 }
 
-                return new WorkClaimResult(claims, moreClaimable, untilDue, reportDue);
+                await reader.NextResultAsync(CancellationToken.None).ConfigureAwait(false);
+
+                return new WorkClaimResult(claims, moreClaimable, untilDue, untilReport);
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
@@ -274,13 +272,13 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 : Task.FromResult(new WorkHeartbeatResult([], []));
         }
 
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
+        return OnConnectionAsync(
+            async connection =>
             {
                 long[] ids = claims.Select(claim => claim.Item.Id).ToArray();
                 long[] fences = claims.Select(claim => claim.Fence).ToArray();
 
-                await using var heartbeat = new NpgsqlCommand(HeartbeatSql, connection, transaction);
+                await using var heartbeat = new NpgsqlCommand(ReadCommitted + HeartbeatSql, connection);
                 heartbeat.Parameters.Add(new NpgsqlParameter<long[]>("ids", ids));
                 heartbeat.Parameters.Add(new NpgsqlParameter<long[]>("fences", fences));
                 heartbeat.Parameters.Add(new NpgsqlParameter<long>("lease", ToMicroseconds(lease)));
@@ -304,9 +302,10 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                     }
                 }
 
+                await reader.NextResultAsync(CancellationToken.None).ConfigureAwait(false);
+
                 return new WorkHeartbeatResult(renewed, refused);
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
@@ -378,20 +377,21 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     }
 
     /// <inheritdoc/>
-    public Task<IReadOnlyList<bool>> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
+    public Task<WorkOutcomeResult> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
     {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
+        return OnConnectionAsync(
+            async connection =>
             {
                 // The claims of one batch are of one queue, so of one shape.
-                WorkShapeEnum shape = outcomes[0].Claim.Item.Queue.Shape;
+                WorkQueue queue = outcomes[0].Claim.Item.Queue;
+                WorkShapeEnum shape = queue.Shape;
                 long[] ids = [.. outcomes.Select(outcome => outcome.Claim.Item.Id)];
                 long[] fences = [.. outcomes.Select(outcome => outcome.Claim.Fence)];
                 int[] kinds = [.. outcomes.Select(outcome => (int)outcome.Kind)];
                 long[] delays = [.. outcomes.Select(outcome => ToMicroseconds(outcome.Delay))];
                 string?[] reasons = [.. outcomes.Select(outcome => outcome.Reason)];
 
-                await using var write = new NpgsqlCommand(WriteOutcomesSql, connection, transaction);
+                await using var write = new NpgsqlCommand(ReadCommitted + WriteOutcomesSql, connection);
                 write.Parameters.Add(new NpgsqlParameter<long[]>("ids", ids));
                 write.Parameters.Add(new NpgsqlParameter<long[]>("fences", fences));
                 write.Parameters.Add(new NpgsqlParameter<int[]>("kinds", kinds));
@@ -399,6 +399,9 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 write.Parameters.Add(new NpgsqlParameter<string?[]>("reasons", reasons));
                 write.Parameters.Add(new NpgsqlParameter<bool>("coalescing", shape == WorkShapeEnum.Coalescing));
                 write.Parameters.Add(new NpgsqlParameter<bool>("run", shape == WorkShapeEnum.Run));
+
+                write.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
+                write.Parameters.Add(new NpgsqlParameter<bool>("scoped", queue.Scoped));
 
                 await using NpgsqlDataReader reader = await write.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
                 var written = new bool[outcomes.Count];
@@ -409,9 +412,16 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                     written[(int)reader.GetInt64(0) - 1] = true;
                 }
 
-                return (IReadOnlyList<bool>)written;
+                await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
+                await reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+                TimeSpan? untilDue = DurationOf(reader, 0);
+                bool reportDue = reader.GetBoolean(1);
+
+                // Consume the commit response before reporting success.
+                await reader.NextResultAsync(CancellationToken.None).ConfigureAwait(false);
+
+                return new WorkOutcomeResult(written, untilDue, reportDue);
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
@@ -423,18 +433,21 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         // transaction rolled it back, and is reported as the status it means, never as the database's error.
         try
         {
-            return await InOwnTransactionAsync(
-                async (connection, transaction) =>
+            return await OnConnectionAsync(
+                async connection =>
                 {
+                    await using var transaction = await connection
+                        .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken).ConfigureAwait(false);
                     await using var requeue = new NpgsqlCommand(RequeueSql, connection, transaction);
                     requeue.Parameters.Add(new NpgsqlParameter<long>("id", itemId));
                     requeue.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
 
                     int requeued = await requeue.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
 
+                    await transaction.CommitAsync(CancellationToken.None).ConfigureAwait(false);
+
                     return requeued == 1 ? WorkRequeueStatusEnum.Requeued : WorkRequeueStatusEnum.NotDead;
                 },
-                commitWithoutToken: true,
                 cancellationToken).ConfigureAwait(false);
         }
         catch (PostgresException exception)
@@ -447,10 +460,10 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     /// <inheritdoc/>
     public Task<WorkNextDue> GetNextDueAsync(WorkQueue queue, CancellationToken cancellationToken)
     {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
+        return OnConnectionAsync(
+            async connection =>
             {
-                await using var read = new NpgsqlCommand(NextDueSql, connection, transaction);
+                await using var read = new NpgsqlCommand(ReadCommitted + NextDueSql, connection);
                 read.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
                 read.Parameters.Add(new NpgsqlParameter<bool>("scoped", queue.Scoped));
                 read.Parameters.Add(new NpgsqlParameter<long>("finished_retention", ToMicroseconds(queue.FinishedRetention)));
@@ -467,17 +480,16 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                     OldestDueAge: DurationOf(reader, 3),
                     DeadItems: reader.GetInt64(5));
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<int> DeleteExpiredAsync(WorkQueue queue, int count, CancellationToken cancellationToken)
     {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
+        return OnConnectionAsync(
+            async connection =>
             {
-                await using var delete = new NpgsqlCommand(DeleteExpiredSql, connection, transaction);
+                await using var delete = new NpgsqlCommand(ReadCommitted + DeleteExpiredSql, connection);
                 delete.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
                 delete.Parameters.Add(new NpgsqlParameter<int>("count", count));
                 delete.Parameters.Add(new NpgsqlParameter<long>("finished_retention", ToMicroseconds(queue.FinishedRetention)));
@@ -485,7 +497,6 @@ public sealed class PostgreSqlWorkStore : IWorkStore
 
                 return await delete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
@@ -496,10 +507,10 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        return InOwnTransactionAsync<IReadOnlyList<WorkDeadReport>>(
-            async (connection, transaction) =>
+        return OnConnectionAsync<IReadOnlyList<WorkDeadReport>>(
+            async connection =>
             {
-                await using var take = new NpgsqlCommand(TakeReportsSql, connection, transaction);
+                await using var take = new NpgsqlCommand(ReadCommitted + TakeReportsSql, connection);
                 take.Parameters.Add(new NpgsqlParameter<string>("queue", queue.Name));
                 take.Parameters.Add(new NpgsqlParameter<int>("count", count));
                 take.Parameters.Add(new NpgsqlParameter<long>("lease", ToMicroseconds(lease)));
@@ -525,23 +536,21 @@ public sealed class PostgreSqlWorkStore : IWorkStore
 
                 return reports;
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
     /// <inheritdoc/>
     public Task<bool> CompleteReportAsync(WorkDeadReport report, CancellationToken cancellationToken)
     {
-        return InOwnTransactionAsync(
-            async (connection, transaction) =>
+        return OnConnectionAsync(
+            async connection =>
             {
-                await using var complete = new NpgsqlCommand(CompleteReportSql, connection, transaction);
+                await using var complete = new NpgsqlCommand(ReadCommitted + CompleteReportSql, connection);
                 complete.Parameters.Add(new NpgsqlParameter<long>("item_id", report.Item.Id));
                 complete.Parameters.Add(new NpgsqlParameter<long>("fence", report.Fence));
 
                 return await complete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
             },
-            commitWithoutToken: false,
             cancellationToken);
     }
 
@@ -921,18 +930,18 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                     ORDER BY due_at
                     LIMIT 1
                 ) - statement_timestamp()) * 1000000)::bigint AS until_due,
-                coalesce((
+                ceil(extract(epoch FROM (
                     SELECT due_at
                     FROM moltaro_work_report
                     WHERE queue = @queue
                     ORDER BY due_at
                     LIMIT 1
-                ) <= statement_timestamp(), false) AS report_due
+                ) - statement_timestamp()) * 1000000)::bigint AS until_report
         )
         SELECT
             claimed.id, claimed.item_key, claimed.scope, claimed.payload, claimed.attempts, claimed.fence,
             (SELECT count(*) FROM candidate) > @count AS more_claimable,
-            next_due.until_due, next_due.report_due
+            next_due.until_due, next_due.until_report
         FROM next_due
         LEFT JOIN claimed ON true
         ORDER BY claimed.source, claimed.claimable_at, claimed.id
@@ -1047,18 +1056,18 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                     ORDER BY due_at
                     LIMIT 1
                 ) - statement_timestamp()) * 1000000)::bigint AS until_due,
-                coalesce((
+                ceil(extract(epoch FROM (
                     SELECT due_at
                     FROM moltaro_work_report
                     WHERE queue = @queue
                     ORDER BY due_at
                     LIMIT 1
-                ) <= statement_timestamp(), false) AS report_due
+                ) - statement_timestamp()) * 1000000)::bigint AS until_report
         )
         SELECT
             claimed.id, claimed.item_key, claimed.scope, claimed.payload, claimed.attempts, claimed.fence,
             (SELECT count(*) FROM candidate) > @count AND (SELECT count(*) FROM claimed) = @count AS more_claimable,
-            next_due.until_due, next_due.report_due
+            next_due.until_due, next_due.until_report
         FROM next_due
         LEFT JOIN claimed ON true
         ORDER BY claimed.source, claimed.claimable_at, claimed.id
@@ -1326,7 +1335,16 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         )
         SELECT position FROM deleted
         UNION ALL
-        SELECT position FROM updated
+        SELECT position FROM updated;
+
+        SELECT ceil(extract(epoch FROM (
+            SELECT due_at FROM moltaro_work_item AS item
+            WHERE queue = @queue AND state = 1
+                AND (@scoped = false OR scope IS NULL OR NOT EXISTS (
+                    SELECT 1 FROM moltaro_work_scope AS hold WHERE hold.queue = @queue AND hold.scope = item.scope))
+            ORDER BY due_at LIMIT 1
+        ) - statement_timestamp()) * 1000000)::bigint,
+            EXISTS (SELECT 1 FROM moltaro_work_report WHERE queue = @queue AND due_at <= statement_timestamp());
         """;
 
     // A requeued item is waiting at once, with its attempts at zero and its reason kept. A log or run item takes its
@@ -1543,9 +1561,8 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     {
         if (transaction is null)
         {
-            return InOwnTransactionAsync(
-                (connection, own) => ExecuteHeldAsync(connection, own, sql, claim, parameters, cancellationToken),
-                commitWithoutToken: false,
+            return OnConnectionAsync(
+                connection => ExecuteHeldAsync(connection, null, ReadCommitted + sql, claim, parameters, cancellationToken),
                 cancellationToken);
         }
 
@@ -1567,7 +1584,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // The one command of a fenced write, on connection in transaction.
     private static async Task<bool> ExecuteHeldAsync(
         NpgsqlConnection connection,
-        NpgsqlTransaction transaction,
+        NpgsqlTransaction? transaction,
         string sql,
         WorkClaim claim,
         NpgsqlParameter[] parameters,
@@ -1581,28 +1598,19 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         return (bool)(await write.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     }
 
-    // Runs operation on a connection and in a transaction of the store's own, then commits that transaction, without the
-    // token when commitWithoutToken, so that an operation whose statement ran completes with its result. Each such
-    // transaction runs at READ COMMITTED, which SKIP LOCKED and the reads of the latest committed rows rely on. A failure
-    // of operation propagates, and the dispose of the transaction rolls it back. A token that is already cancelled ends
-    // it cancelled before it opens a connection, as IWorkStore promises for every operation.
-    private async Task<T> InOwnTransactionAsync<T>(
-        Func<NpgsqlConnection, NpgsqlTransaction, Task<T>> operation,
-        bool commitWithoutToken,
+    // Npgsql sends the statements of one command up to a single Sync. PostgreSQL commits them
+    // together. The local setting also covers databases whose default isolation was changed.
+    private const string ReadCommitted = "SET LOCAL transaction_isolation = 'read committed'; ";
+
+    private async Task<T> OnConnectionAsync<T>(
+        Func<NpgsqlConnection, Task<T>> operation,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
 
         await using var connection = (NpgsqlConnection)await _dataSource.OpenConnectionAsync(cancellationToken).ConfigureAwait(false);
-        await using NpgsqlTransaction transaction = await connection
-            .BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
-            .ConfigureAwait(false);
 
-        T result = await operation(connection, transaction).ConfigureAwait(false);
-
-        await transaction.CommitAsync(commitWithoutToken ? CancellationToken.None : cancellationToken).ConfigureAwait(false);
-
-        return result;
+        return await operation(connection).ConfigureAwait(false);
     }
 
     // A duration of NextDueSql or of a claim, in microseconds: null where there is none, and zero where it is negative,

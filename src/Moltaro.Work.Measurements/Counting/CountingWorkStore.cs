@@ -2,12 +2,8 @@ using System.Data.Common;
 
 namespace Moltaro.Work.Measurements.Counting;
 
-// A store that hands each operation to the provider's and counts the begins and commits that the operation costs, as
-// docs/storage.md, "Statements", states them: an operation in a transaction of the store's own begins and commits one;
-// BeginTransactionAsync begins one, which the worker commits once the outcome's fenced write in it applied; that write
-// and an enqueue, which run in a transaction they are given, cost neither. CheckDatabaseAsync, which that section puts
-// aside, runs in one transaction of the store's own in each provider, once at a worker's start. An operation is
-// counted once it succeeded, so one that failed or was cancelled, as at the worker's stop, counts for neither.
+// Count transaction requests sent by the driver separately from the store commands.
+// The handler's transaction begins through the store and commits on a successful fenced write.
 internal sealed class CountingWorkStore : IWorkStore
 {
     private readonly IWorkStore _store;
@@ -29,10 +25,9 @@ internal sealed class CountingWorkStore : IWorkStore
         return _store.ApplySchemaAsync(cancellationToken);
     }
 
-    public async Task CheckDatabaseAsync(CancellationToken cancellationToken)
+    public Task CheckDatabaseAsync(CancellationToken cancellationToken)
     {
-        await _store.CheckDatabaseAsync(cancellationToken);
-        CountOwnTransaction();
+        return _store.CheckDatabaseAsync(cancellationToken);
     }
 
     public Task<WorkEnqueueResult> EnqueueAsync(
@@ -56,25 +51,15 @@ internal sealed class CountingWorkStore : IWorkStore
         return _store.EnqueueManyAsync(transaction, requests, cancellationToken);
     }
 
-    public async Task<WorkClaimResult> ClaimAsync(WorkQueue queue, int count, TimeSpan lease, CancellationToken cancellationToken)
+    public Task<WorkClaimResult> ClaimAsync(WorkQueue queue, int count, TimeSpan lease, CancellationToken cancellationToken)
     {
-        WorkClaimResult claimed = await _store.ClaimAsync(queue, count, lease, cancellationToken);
-        CountOwnTransaction();
-
-        return claimed;
+        return _store.ClaimAsync(queue, count, lease, cancellationToken);
     }
 
     // A heartbeat of no claims returns at once, without a transaction.
-    public async Task<WorkHeartbeatResult> HeartbeatAsync(IReadOnlyList<WorkClaim> claims, TimeSpan lease, CancellationToken cancellationToken)
+    public Task<WorkHeartbeatResult> HeartbeatAsync(IReadOnlyList<WorkClaim> claims, TimeSpan lease, CancellationToken cancellationToken)
     {
-        WorkHeartbeatResult result = await _store.HeartbeatAsync(claims, lease, cancellationToken);
-
-        if (claims.Count > 0)
-        {
-            CountOwnTransaction();
-        }
-
-        return result;
+        return _store.HeartbeatAsync(claims, lease, cancellationToken);
     }
 
     public async Task<DbTransaction> BeginTransactionAsync(CancellationToken cancellationToken)
@@ -123,73 +108,43 @@ internal sealed class CountingWorkStore : IWorkStore
     }
 
     // One command in a transaction of the store's own, whatever the number of outcomes.
-    public async Task<IReadOnlyList<bool>> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
+    public Task<WorkOutcomeResult> WriteOutcomesAsync(IReadOnlyList<WorkOutcome> outcomes, CancellationToken cancellationToken)
     {
-        IReadOnlyList<bool> written = await _store.WriteOutcomesAsync(outcomes, cancellationToken);
-        CountOwnTransaction();
-
-        return written;
+        return _store.WriteOutcomesAsync(outcomes, cancellationToken);
     }
 
-    public async Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
+    public Task<WorkRequeueStatusEnum> RequeueAsync(WorkQueue queue, long itemId, CancellationToken cancellationToken)
     {
-        WorkRequeueStatusEnum status = await _store.RequeueAsync(queue, itemId, cancellationToken);
-        CountOwnTransaction();
-
-        return status;
+        return _store.RequeueAsync(queue, itemId, cancellationToken);
     }
 
-    public async Task<WorkNextDue> GetNextDueAsync(WorkQueue queue, CancellationToken cancellationToken)
+    public Task<WorkNextDue> GetNextDueAsync(WorkQueue queue, CancellationToken cancellationToken)
     {
-        WorkNextDue next = await _store.GetNextDueAsync(queue, cancellationToken);
-        CountOwnTransaction();
-
-        return next;
+        return _store.GetNextDueAsync(queue, cancellationToken);
     }
 
-    public async Task<int> DeleteExpiredAsync(WorkQueue queue, int count, CancellationToken cancellationToken)
+    public Task<int> DeleteExpiredAsync(WorkQueue queue, int count, CancellationToken cancellationToken)
     {
-        int deleted = await _store.DeleteExpiredAsync(queue, count, cancellationToken);
-        CountOwnTransaction();
-
-        return deleted;
+        return _store.DeleteExpiredAsync(queue, count, cancellationToken);
     }
 
-    public async Task<IReadOnlyList<WorkDeadReport>> TakeReportsAsync(
+    public Task<IReadOnlyList<WorkDeadReport>> TakeReportsAsync(
         WorkQueue queue,
         int count,
         TimeSpan lease,
         CancellationToken cancellationToken)
     {
-        IReadOnlyList<WorkDeadReport> taken = await _store.TakeReportsAsync(queue, count, lease, cancellationToken);
-        CountOwnTransaction();
-
-        return taken;
+        return _store.TakeReportsAsync(queue, count, lease, cancellationToken);
     }
 
-    public async Task<bool> CompleteReportAsync(WorkDeadReport report, CancellationToken cancellationToken)
+    public Task<bool> CompleteReportAsync(WorkDeadReport report, CancellationToken cancellationToken)
     {
-        bool completed = await _store.CompleteReportAsync(report, cancellationToken);
-        CountOwnTransaction();
-
-        return completed;
+        return _store.CompleteReportAsync(report, cancellationToken);
     }
 
-    private void CountOwnTransaction()
-    {
-        _begins.Add();
-        _commits.Add();
-    }
-
-    // Given no transaction, the write runs in one of the store's own. Given the worker's, it costs neither, and the
-    // worker commits that transaction after a write that applied, and rolls it back after one that was refused.
     private void CountFencedWrite(DbTransaction? transaction, bool applied)
     {
-        if (transaction is null)
-        {
-            CountOwnTransaction();
-        }
-        else if (applied)
+        if (transaction is not null && applied)
         {
             _commits.Add();
         }

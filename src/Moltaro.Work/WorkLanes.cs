@@ -107,11 +107,12 @@ internal sealed class WorkLanes
     // Once Ended completed with an attempt's task, takes that attempt out of the lanes, its lane free again, disposes
     // it, and returns its task for the loop to report. A task that ended cancelled, as when the store's write threw
     // OperationCanceledException without a cancellation of its own, has nothing written to report.
-    public Task<IReadOnlyList<WorkAttemptEndedEventArgs>> TakeEndedAttempt()
+    public Task<IReadOnlyList<WorkAttemptEndedEventArgs>> TakeEndedAttempt(out WorkOutcomeResult? outcomes)
     {
         var ended = (Task<IReadOnlyList<WorkAttemptEndedEventArgs>>)_firstEnd!.Result;
 
         _attempts.Remove(ended, out WorkAttempt? attempt);
+        outcomes = ended.IsCompletedSuccessfully ? attempt!.Outcomes : null;
         attempt!.Dispose();
         _firstEnd = FirstEnd();
 

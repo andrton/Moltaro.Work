@@ -10,7 +10,7 @@ namespace Moltaro.Work.Measurements;
 // What a batch handler saves on one provider: for each BatchSize of BatchSizes, a backlog of Items items of a coalescing
 // queue drained by one worker of Lanes lanes whose batch handler completes every item at once. One row is one drain. It
 // counts on the client, per item, as HandlerTransactionMeasurement counts: the commands, as the conformance suite counts
-// them; the commits, by a store that counts them per operation; and the round trips, which follow from the counts by
+// them; round trips include each command and any separate connection reset by
 // the driver's rule, as there. Then the items per second. A batch costs one claim and one outcome command, each in a
 // transaction of the store's own, so the counts per item fall as BatchSize grows.
 internal static class BatchHandlerMeasurement
@@ -49,11 +49,9 @@ internal static class BatchHandlerMeasurement
 
         var connections = new Counter();
         var commands = new Counter();
-        var begins = new Counter();
-        var commits = new Counter();
 
         await using var dataSource = new CountingDataSource(database.DataSource, connections);
-        var client = new WorkClient(new CountingWorkStore(database.CreateStore(dataSource), begins, commits), signals);
+        var client = new WorkClient(database.CreateStore(dataSource), signals);
 
         await EnqueueAsync(database, client, queue, cancellationToken);
 
@@ -72,13 +70,11 @@ internal static class BatchHandlerMeasurement
         }
 
         long roundTrips = commands.Value
-            + commits.Value
-            + (database.SendsBeginAlone ? begins.Value : 0)
             + (database.ResetsWhenOpened ? connections.Value : 0);
 
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"per item {PerItem(commands.Value)} statements, {PerItem(commits.Value)} commits, {PerItem(roundTrips)} round trips; {Items / elapsed.TotalSeconds:N0} items per second");
+            $"per item {PerItem(commands.Value)} commands, {PerItem(roundTrips)} round trips; {Items / elapsed.TotalSeconds:N0} items per second");
     }
 
     // One transaction enqueues the backlog in batch enqueues of RequestsPerEnqueue and commits, through the provider's

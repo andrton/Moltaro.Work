@@ -55,7 +55,7 @@ public sealed class WorkWorker
     // freed lane brings, at once or after a look; a stopping worker sends none, so it hands that on at its stop, as it
     // hands on a claimable time it knows, such as that of a delayed item whose wake reached only it. A look leaves the
     // flag, so that a stop during the look after a write still hands on; a hand-on for nothing costs another member a
-    // claim and a look.
+    // claim.
     private bool _endedSincePass;
 
     // No claim and no look before this time, after a claim, a look or a write failed.
@@ -382,7 +382,7 @@ public sealed class WorkWorker
     /// no statement but the heartbeats and the outcome writes of its attempts, the completions of its reports, the look
     /// at each idle bound and a few bounded cases, such as a wake for work that another worker took, a due or expired
     /// item or a due report that another transaction keeps locked, or a report that keeps failing, which costs a take
-    /// and a look once per lease; <c>docs/storage.md</c> in the library's repository names each case and the statements
+    /// and a claim once per lease; <c>docs/storage.md</c> in the library's repository names each case and the statements
     /// it costs. No item that a claim would take waits beyond its wake-up or an idle bound while a worker has a free
     /// lane. The worker does not wait for lease ends, which heartbeats keep moving: an item whose holder died is
     /// claimed by the next claim of any worker after its lease ended, at the latest after an idle bound. A due item
@@ -428,9 +428,8 @@ public sealed class WorkWorker
     /// claim of its own found due, so a report due when it starts or left by another worker takes its turn on the first
     /// lane that an attempt frees after its next claim or look. A lane that an attempt frees takes due reports first,
     /// such as that of a give-up of its own, and after a take that filled its free lanes the next lane that an attempt
-    /// frees takes again. A lane that a report frees gives an item the first chance: it claims when the last claim
-    /// found more, and otherwise looks first, and it takes only once that claim left a lane free or that look found
-    /// nothing claimable. It takes none while no lane is free, and none after the stop began. Each report runs on a
+    /// frees takes again. A lane that a report frees gives an item the first chance: it claims first and takes reports only
+    /// if that claim left a lane free. It takes none while no lane is free, and none after the stop began. Each report runs on a
     /// lane of its own, beside attempts and with no scope, under a lease of
     /// <see cref="WorkWorkerOptions.LeaseDuration"/> from the take, by the client's clock, which no heartbeat renews:
     /// the call's token is cancelled at the lease's end and when the stop begins. After a call that succeeded, also one
@@ -564,32 +563,19 @@ public sealed class WorkWorker
         }
     }
 
-    // The passes until the stop (rules 11 and 13, the remarks of RunAsync and of the constructor of WorkClient): a take
-    // of reports for the free lanes, which a look follows when it took fewer than it asked for, a claim for the free
-    // lanes, which a look follows likewise, a delete of expired items, which a look always follows, or a look; between
-    // them one wait, whose end decides the next pass, and the ends of attempts and reports and the heartbeats that come
-    // meanwhile. A take goes before a claim, a claim before a delete, and a delete before a look, which the delete's own
-    // look replaces.
+    // A take goes before a claim, a claim before a delete. Only the initial idle wait, an idle bound
+    // and a delete need the full look that refreshes gauges and expiry.
     private async Task RunPassesAsync(ISignalSubscription subscription, WorkLanes lanes, CancellationToken stopToken)
     {
         bool take = false;
         bool claim = false;
         bool delete = false;
         bool look = false;
-
-        // Whether the take to come is the one at once after a look that said zero for a report, at the Report deadline
-        // that look gave, with nothing taken since.
-        bool takeAfterZeroLook = false;
-
-        // Whether the look to come follows such a take that took nothing.
-        bool lookAfterEmptyTake = false;
+        bool starting = true;
 
         // Whether the claim to come is the one at once after a look that returned zero, at the Claimable deadline that
         // look gave, with nothing claimed since.
         bool claimAfterZeroLook = false;
-
-        // Whether the look to come follows such a claim that took nothing.
-        bool lookAfterEmptyClaim = false;
 
         // Whether the look to come is the one at the IdleBound deadline, until a claim or a delete takes its place.
         bool idleLook = false;
@@ -608,41 +594,31 @@ public sealed class WorkWorker
                 {
                     if (take)
                     {
-                        (bool lookAfterTake, bool afterEmptyTake) = await TakeReportsAsync(lanes, takeAfterZeroLook, stopToken)
-                            .ConfigureAwait(false);
+                        await TakeReportsAsync(lanes, stopToken).ConfigureAwait(false);
                         take = false;
-
-                        if (lookAfterTake)
-                        {
-                            look = true;
-                            lookAfterEmptyTake = afterEmptyTake;
-                        }
                     }
                     else if (claim)
                     {
-                        (look, lookAfterEmptyClaim) = await ClaimAsync(lanes, claimAfterZeroLook, stopToken)
-                            .ConfigureAwait(false);
+                        await ClaimAsync(lanes, claimAfterZeroLook, stopToken).ConfigureAwait(false);
                         claim = false;
-                        idleLook = false;
+                        look = _wait.IsLookIdleBoundOld(Client.TimeProvider.GetUtcNow(), IdleBound);
+                        idleLook = look;
 
-                        // A claim that filled the lanes leaves no look, so none follows the take before it.
-                        lookAfterEmptyTake &= look;
+                        // Establish expiry before the first idle wait, even when other lanes are busy.
+                        look |= starting && lanes.Free > 0;
+                        starting = false;
                     }
                     else if (delete)
                     {
                         await DeleteAsync(stopToken).ConfigureAwait(false);
                         delete = false;
                         look = false;
-                        lookAfterEmptyClaim = false;
-                        lookAfterEmptyTake = false;
                         idleLook = false;
                     }
                     else
                     {
-                        await LookAsync(lookAfterEmptyClaim, lookAfterEmptyTake, idleLook, stopToken).ConfigureAwait(false);
+                        await LookAsync(idleLook, stopToken).ConfigureAwait(false);
                         look = false;
-                        lookAfterEmptyClaim = false;
-                        lookAfterEmptyTake = false;
                         idleLook = false;
                     }
                 }
@@ -687,6 +663,8 @@ public sealed class WorkWorker
                 if (!await FreeLaneAsync(lanes).ConfigureAwait(false))
                 {
                     _passNotBefore = Client.TimeProvider.GetUtcNow() + FailureDelay;
+                    claim = true;
+                    claimAfterZeroLook = false;
                 }
 
                 // A lane that an attempt freed takes a due report first, such as that of a give-up that ended the
@@ -694,19 +672,13 @@ public sealed class WorkWorker
                 if (_wait.TakesFirst(Client.TimeProvider.GetUtcNow(), freedByReport))
                 {
                     take = true;
-                    takeAfterZeroLook = false;
                 }
 
-                // The freed lane claims when the last claim found more, and otherwise looks, which finds what the write
-                // made claimable.
-                if (_moreClaimable)
+                // A report gives an item the next turn. Ordinary attempts already supplied the deadline.
+                if (_moreClaimable || freedByReport)
                 {
                     claim = true;
                     claimAfterZeroLook = false;
-                }
-                else
-                {
-                    look = true;
                 }
             }
 
@@ -731,7 +703,6 @@ public sealed class WorkWorker
                             break;
 
                         case WaitDeadlineEnum.Report:
-                            takeAfterZeroLook = !take && _wait.ReportAt <= _wait.LookedAt;
                             take = true;
                             break;
 
@@ -778,20 +749,14 @@ public sealed class WorkWorker
         }
     }
 
-    // Takes the queue's due reports for the free lanes, each leased for LeaseDuration, and starts each on a lane of its
-    // own (rule 13). Returns whether a look follows: after a take that took fewer than it asked for, which may have
-    // dropped stale reports while more are due. Returns too whether that look follows a take that took nothing at once
-    // after a look that said zero, so that a report that another transaction locks is taken again at the idle bound.
-    private async Task<(bool Look, bool AfterEmptyTake)> TakeReportsAsync(
-        WorkLanes lanes,
-        bool afterZeroLook,
-        CancellationToken stopToken)
+    // An empty take spends this deadline even when a locked report remains visible to readers.
+    private async Task TakeReportsAsync(WorkLanes lanes, CancellationToken stopToken)
     {
         int count = lanes.Free;
 
         if (count == 0)
         {
-            return (false, false);
+            return;
         }
 
         DateTimeOffset sentAt = Client.TimeProvider.GetUtcNow();
@@ -806,31 +771,20 @@ public sealed class WorkWorker
 
         _wait = _wait.ReportsTaken(sentAt, filledLanes: taken.Count == count);
 
-        if (taken.Count < count)
+        if (taken.Count == 0)
         {
-            return (true, afterZeroLook && taken.Count == 0);
+            _wait = _wait with { ReportAt = _wait.LookedAt, AfterEmptyTake = true };
         }
-
-        return (false, false);
     }
 
-    // Claims BatchSize items for each free lane, measures the items it took, starts an attempt on a lane of its own for
-    // each batch of them, at most BatchSize in the order of the claim, one claim each over a handler of one item, and
-    // keeps the next due time and the due report that the claim found. Returns whether a look follows: after a claim
-    // that took fewer than it asked for, and after one that filled the lanes once the last look is an idle bound old, so
-    // that a worker whose claims keep finding more still deletes expired items and reports its gauges. A claim that
-    // filled them and found more claimable work hands the signal on. Returns too whether that look follows a claim that
-    // took nothing at once after a look that returned zero.
-    private async Task<(bool Look, bool AfterEmptyClaim)> ClaimAsync(
-        WorkLanes lanes,
-        bool afterZeroLook,
-        CancellationToken stopToken)
+    // A short claim already supplies the next deadline, including work due while all lanes are busy.
+    private async Task ClaimAsync(WorkLanes lanes, bool afterZeroLook, CancellationToken stopToken)
     {
         int count = lanes.Free * BatchSize;
 
         if (count == 0)
         {
-            return (false, false);
+            return;
         }
 
         DateTimeOffset sentAt = Client.TimeProvider.GetUtcNow();
@@ -858,19 +812,19 @@ public sealed class WorkWorker
 
         // The now after the answer: the database computed the next due time from its own now before it, so a deadline
         // is not earlier than the database's due time.
-        _wait = _wait.Claimed(Client.TimeProvider.GetUtcNow(), claimed.UntilDue, claimed.ReportDue);
+        DateTimeOffset now = Client.TimeProvider.GetUtcNow();
+        _wait = _wait.Claimed(now, claimed.UntilDue, claimed.ReportDue);
 
-        if (claimed.Claims.Count < count)
+        if (claimed.UntilReport is { } report && (report > TimeSpan.Zero || claimed.MoreClaimable))
         {
-            return (true, afterZeroLook && claimed.Claims.Count == 0);
+            // A busy claim gives the next report its turn even if the previous take discarded stale rows.
+            _wait = _wait.ReportDue(now + report);
         }
 
         if (claimed.MoreClaimable)
         {
             await HandOnAsync(stopToken).ConfigureAwait(false);
         }
-
-        return (_wait.IsLookIdleBoundOld(sentAt, IdleBound), false);
     }
 
     // Deletes up to RetentionBatchSize of the queue's expired items (rule 11), then looks. After a full batch the next one
@@ -880,15 +834,13 @@ public sealed class WorkWorker
     {
         int deleted = await Client.Store.DeleteExpiredAsync(Queue, RetentionBatchSize, stopToken).ConfigureAwait(false);
 
-        await LookAsync(afterEmptyClaim: false, afterEmptyTake: false, atIdleBound: false, stopToken).ConfigureAwait(false);
+        await LookAsync(atIdleBound: false, stopToken).ConfigureAwait(false);
         _wait = _wait.Deleted(tookFewer: deleted < RetentionBatchSize, IdleBound);
     }
 
     // Asks the database when the queue next has an item to claim, an item to delete and a report to take, and records the
-    // gauges of what waits. afterEmptyClaim says whether the look follows a claim that took nothing at once after a look
-    // that returned zero, afterEmptyTake whether it follows such a take of reports, and atIdleBound whether it comes at
-    // the IdleBound deadline.
-    private async Task LookAsync(bool afterEmptyClaim, bool afterEmptyTake, bool atIdleBound, CancellationToken stopToken)
+    // gauges of what waits. Only the look at an idle bound counts towards idle claims.
+    private async Task LookAsync(bool atIdleBound, CancellationToken stopToken)
     {
         WorkNextDue next = await Client.Store.GetNextDueAsync(Queue, stopToken).ConfigureAwait(false);
 
@@ -901,8 +853,8 @@ public sealed class WorkWorker
             next.UntilClaimable,
             next.UntilExpired,
             next.UntilReport,
-            afterEmptyClaim,
-            afterEmptyTake);
+            afterEmptyClaim: false,
+            afterEmptyTake: false);
         _lookAtIdleBound = atIdleBound;
 
         KeyValuePair<string, object?> tag = WorkMetrics.Tag(Queue);
@@ -987,8 +939,12 @@ public sealed class WorkWorker
     {
         (WorkReport report, Task<Exception?> run) = lanes.TakeEndedReport();
 
+        // The freed lane claims first. That claim also checks for other due reports.
+        _wait = _wait.ReportsTaken(Client.TimeProvider.GetUtcNow(), filledLanes: false);
+
         if (run.IsFaulted)
         {
+            _wait = _wait.ReportDue(report.TakenAt + LeaseDuration);
             RaiseFailed(run.Exception.InnerException!);
 
             return false;
@@ -1015,7 +971,7 @@ public sealed class WorkWorker
     // the stop. False when the write or the commit failed.
     private async Task<bool> EndAttemptAsync(WorkLanes lanes)
     {
-        Task<IReadOnlyList<WorkAttemptEndedEventArgs>> ended = lanes.TakeEndedAttempt();
+        Task<IReadOnlyList<WorkAttemptEndedEventArgs>> ended = lanes.TakeEndedAttempt(out WorkOutcomeResult? outcomes);
 
         if (ended.IsFaulted)
         {
@@ -1029,6 +985,27 @@ public sealed class WorkWorker
             return true;
         }
 
+        DateTimeOffset now = Client.TimeProvider.GetUtcNow();
+
+        if (outcomes is { } result && !_stop!.IsCancellationRequested)
+        {
+            // Other lanes may have reported an earlier time since this command took its snapshot.
+            if (result.UntilDue is { } due)
+            {
+                _wait = _wait.DueAgain(now + due);
+            }
+
+            if (result.ReportDue && !_moreClaimable && !_wait.AfterEmptyTake)
+            {
+                _wait = _wait.ReportDue(now);
+            }
+        }
+        else if (outcomes is null && (Queue.Scoped || Queue.Shape == WorkShapeEnum.Coalescing))
+        {
+            // A handler transaction uses a single fenced write. Its commit may free a scope or a marked key.
+            _moreClaimable = true;
+        }
+
         bool released = false;
 
         foreach (WorkAttemptEndedEventArgs attempt in ended.Result)
@@ -1038,7 +1015,7 @@ public sealed class WorkWorker
         }
 
         // After the raises, a release at the stop hands on, once for the attempt, the items that the stopping worker no
-        // longer claims. A release after a refusal hands nothing on: the freed lane claims or looks instead. The stop has
+        // longer claims. A release after a refusal hands nothing on: the outcome already returned the deadline. The stop has
         // cancelled the worker's own token, so the hand-on takes none.
         if (released && _stop!.IsCancellationRequested)
         {
