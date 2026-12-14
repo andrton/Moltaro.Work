@@ -3,6 +3,13 @@
 
 What changed for a user in each version of Moltaro.Work, newest first.
 
+## 1.0.3
+
+- `WorkTransaction.WakeAsync` no longer signals a queue immediately for future work alone. A client keeps the earliest delayed wake per queue, including across single and batch enqueues. Immediate and elapsed delays still signal at commit.
+- The built-in providers account for an earlier due time retained by an existing key in the same database request. Workers still recover missed signals at their idle bound.
+
+Update all Moltaro.Work packages in a process together. No migration or configuration change is required. Schema version 2 and the supported .NET, driver and database versions are unchanged from 1.0.2.
+
 ## 1.0.2
 
 - Fixed repeated PostgreSQL warnings of the form `SET LOCAL can only be used in transaction blocks` during store operations. The store still uses READ COMMITTED and disables JIT for scoped claims. A claim and a standalone outcome still take one database request each.

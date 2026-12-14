@@ -650,12 +650,12 @@ public sealed class SqlServerWorkStore : IWorkStore
             SET XACT_ABORT OFF;
             {Now}
             DECLARE @due datetime2(6) = DATEADD(microsecond, @delay_microseconds, DATEADD(second, @delay_seconds, @now));
-            DECLARE @written TABLE (id bigint NOT NULL, added bit NOT NULL);
+            DECLARE @written TABLE (id bigint NOT NULL, added bit NOT NULL, due_at datetime2(6) NULL);
             DECLARE @id bigint;
 
             {UpsertLoop(update, insert)}
 
-            SELECT id, added FROM @written;
+            SELECT id, added, DATEDIFF_BIG(microsecond, SYSUTCDATETIME(), due_at) FROM @written;
             """;
     }
 
@@ -719,14 +719,15 @@ public sealed class SqlServerWorkStore : IWorkStore
             state = CASE WHEN state = 4 THEN 1 ELSE state END,
             attempts = CASE WHEN state = 4 THEN 0 ELSE attempts END,
             finished_at = CASE WHEN state = 4 THEN NULL ELSE finished_at END
-        OUTPUT deleted.id, CASE WHEN deleted.state = 4 THEN 1 ELSE 0 END INTO @written
+        OUTPUT deleted.id, CASE WHEN deleted.state = 4 THEN 1 ELSE 0 END,
+            CASE WHEN inserted.state = 1 THEN inserted.due_at END INTO @written
         """;
 
     // The new waiting item of a coalescing enqueue.
     private const string NewCoalescingItem =
         """
         INSERT INTO moltaro_work_item (queue, state, item_key, active_key, scope, due_at, enqueued_at)
-        OUTPUT inserted.id, 1 INTO @written
+        OUTPUT inserted.id, 1, inserted.due_at INTO @written
         VALUES (@queue, 1, @key, @key, @scope, @due, @now);
         """;
 
@@ -736,14 +737,14 @@ public sealed class SqlServerWorkStore : IWorkStore
     private const string KeepUpdate =
         """
         SET item_key = item_key
-        OUTPUT deleted.id, 0 INTO @written
+        OUTPUT deleted.id, 0, CASE WHEN inserted.state = 1 THEN inserted.due_at END INTO @written
         """;
 
     // The new waiting item of a log or run enqueue, with its payload and its scope.
     private const string NewItemWithPayload =
         """
         INSERT INTO moltaro_work_item (queue, state, item_key, active_key, scope, payload, due_at, enqueued_at)
-        OUTPUT inserted.id, 1 INTO @written
+        OUTPUT inserted.id, 1, inserted.due_at INTO @written
         VALUES (@queue, 1, @key, @key, @scope, @payload, @due, @now);
         """;
 
@@ -790,7 +791,8 @@ public sealed class SqlServerWorkStore : IWorkStore
             payload nvarchar(max) NULL,
             due datetime2(6) NOT NULL,
             id bigint NULL,
-            added bit NULL);
+            added bit NULL,
+            due_at datetime2(6) NULL);
 
         INSERT INTO @request (position, lead_position, queue, item_key, scope, payload, due)
         SELECT
@@ -820,7 +822,7 @@ public sealed class SqlServerWorkStore : IWorkStore
         DECLARE @scope nvarchar(200);
         DECLARE @payload nvarchar(max);
         DECLARE @due datetime2(6);
-        DECLARE @written TABLE (id bigint NOT NULL, added bit NOT NULL);
+        DECLARE @written TABLE (id bigint NOT NULL, added bit NOT NULL, due_at datetime2(6) NULL);
         DECLARE @id bigint;
 
         WHILE @next <= @count
@@ -844,7 +846,8 @@ public sealed class SqlServerWorkStore : IWorkStore
 
                 UPDATE request
                 SET id = written.id,
-                    added = written.added
+                    added = written.added,
+                    due_at = written.due_at
                 FROM @request AS request
                 CROSS JOIN @written AS written
                 WHERE request.lock_order = @next;
@@ -853,7 +856,8 @@ public sealed class SqlServerWorkStore : IWorkStore
             SET @next += 1;
         END;
 
-        SELECT request.position, lead.id, CAST(CASE WHEN request.position = request.lead_position THEN lead.added ELSE 0 END AS bit)
+        SELECT request.position, lead.id, CAST(CASE WHEN request.position = request.lead_position THEN lead.added ELSE 0 END AS bit),
+            DATEDIFF_BIG(microsecond, SYSUTCDATETIME(), lead.due_at)
         FROM @request AS request
         JOIN @request AS lead ON lead.position = request.lead_position;
         """;
@@ -1867,7 +1871,7 @@ public sealed class SqlServerWorkStore : IWorkStore
             long id = reader.GetInt64(0);
             WorkEnqueueStatusEnum status = EnqueueStatus(queue.Shape, reader.GetBoolean(1));
 
-            return new WorkEnqueueResult(status, id);
+            return new WorkEnqueueResult(status, id) { UntilDue = DurationOf(reader, 2) };
         }
         catch (Exception exception) when (IsCancellation(exception, cancellationToken))
         {
@@ -1898,7 +1902,7 @@ public sealed class SqlServerWorkStore : IWorkStore
                 int position = reader.GetInt32(0);
                 WorkEnqueueStatusEnum status = EnqueueStatus(requests[position].Queue.Shape, reader.GetBoolean(2));
 
-                results[position] = new WorkEnqueueResult(status, reader.GetInt64(1));
+                results[position] = new WorkEnqueueResult(status, reader.GetInt64(1)) { UntilDue = DurationOf(reader, 3) };
             }
 
             return results;

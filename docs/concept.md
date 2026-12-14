@@ -49,7 +49,7 @@ database.
 - **Workers** claim many items in one claim, run their handlers, one item or a batch of items
   per call, and complete, retry, defer or give up each item.
   They wake through [Moltaro.Signals](https://github.com/andrton/Moltaro.Signals) when new
-  work is committed, and on their own at the earliest due time. There is no fixed polling
+  work becomes due, and on their own at the earliest due time they know. There is no fixed polling
   interval.
 
 It is not a message broker, a scheduler of cron expressions, a workflow engine or a
@@ -100,12 +100,12 @@ dashboard.
 
 1. **Enqueue is transactional.** An item is written through the caller's connection and
    transaction, and exists only if that transaction commits.
-2. **New work wakes a worker.** After the application commits the enqueuing transaction, it
-   wakes the workers of the queues it enqueued into in one call, which sets each queue's
-   signal through Moltaro.Signals, or an integration that the application writes does. An
-   application may also wake a queue without an enqueue, for work that another process
-   committed. The library never commits or rolls back a transaction that the application
-   began.
+2. **New work wakes a worker.** After commit the application calls `WakeAsync` once or uses
+   its own integration. Each queue with work requested now or with an elapsed delay gets
+   one signal through Moltaro.Signals. For future work only, the client schedules the earliest
+   wake so a sleeping worker can learn of a shorter deadline before its idle bound.
+   An application may also wake a queue immediately without an enqueue, for work that another
+   process committed. The library never commits or rolls back a transaction the application began.
 3. **Waiting is bounded without polling.** A worker waits for its queue's signal or until
    the earliest due time it knows, whichever comes first. When nothing is due it waits at
    most an idle bound, an option. That bound alone limits how long an item waits when the
@@ -292,7 +292,7 @@ store. The tests of each rule are listed under the table.
 | Rule | Held by |
 | --- | --- |
 | 1. Enqueue is transactional | Conformance, `EnqueueConformance`, `BatchEnqueueConformance` and `ClaimsConformance`: a rolled-back enqueue or batch leaves nothing, and a committed one leaves its items, which are claimable |
-| 2. New work wakes a worker | Conformance, `WorkerConformance`: a commit and its wake start the handler, and so does a wake of its queue without an enqueue. Conformance, `EnqueueConformance`, and unit, `BatchEnqueueTests`: the wake signals each queue enqueued into once |
+| 2. New work wakes a worker | Conformance, `WorkerConformance`: a commit and its wake start the handler, and so does a wake of its queue without an enqueue. Conformance, `EnqueueConformance`, and unit, `BatchEnqueueTests`: immediate requests signal once per queue. `WakeTests` and `WorkerConformance` cover delayed signals and earlier deadlines |
 | 3. Waiting is bounded without polling | Policy, `WaitDeadlineTests` and `WaitStateTests`: the wait is the shorter of the next due time and the idle bound. Conformance, `WorkerConformance`, `RetriesConformance`, `DeferConformance`, `ClaimsConformance` and `ScopesConformance`: no statement while idle, a claim says the next due time, and a busy worker hands that time on once |
 | 4. A claim is exclusive | Conformance, `ClaimsConformance`: many claimers at once never return one item twice |
 | 5. Every write of a holder is fenced | Conformance, `ClaimsConformance`, `RetriesConformance`, `HandlerTransactionConformance` and `BatchOutcomesConformance`: every write with a reclaimed fence is refused, also in the handler's transaction and in the outcomes of a batch |
@@ -323,11 +323,19 @@ store. The tests of each rule are listed under the table.
 
 - `WorkerConformance`
   - `A_commit_and_its_wake_start_the_handler_without_moving_a_clock`
+  - `A_delayed_commit_costs_no_early_claim_and_wakes_another_client_before_its_idle_bound`
+  - `A_delayed_enqueue_that_unlocks_due_work_signals_at_commit`
+  - `An_idle_check_learns_a_delayed_commit_and_retires_the_local_signal`
+  - `A_repeated_log_key_in_a_batch_does_not_schedule_a_wake_for_the_dropped_request`
   - `An_item_whose_wake_reached_nobody_starts_after_another_clients_wake_of_its_queue_without_moving_a_clock`
 - `EnqueueConformance`
   - `The_wake_after_the_commit_signals_the_member_of_each_queue_enqueued_into_once_per_queue`
 - `BatchEnqueueTests`
   - `A_wake_after_a_batch_sets_the_signal_of_each_of_its_queues_once`
+- `WakeTests`
+  - `A_commit_signals_only_when_its_delay_has_elapsed`
+  - `A_delay_that_elapsed_before_commit_signals_immediately`
+  - `A_batch_and_single_enqueues_share_the_earliest_wake_of_each_queue`
 
 </details>
 

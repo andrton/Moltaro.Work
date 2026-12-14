@@ -8,6 +8,10 @@
   <ItemGroup>
     <!-- The decision component has no public surface: its tests address it directly. -->
     <InternalsVisibleTo Include="Moltaro.Work.Tests" />
+    <!-- The built-in stores pass a wake time with the result without extending the public provider contract. -->
+    <InternalsVisibleTo Include="Moltaro.Work.PostgreSql" />
+    <InternalsVisibleTo Include="Moltaro.Work.SqlServer" />
+    <InternalsVisibleTo Include="Moltaro.Work.MySql" />
   </ItemGroup>
 
   <ItemGroup>

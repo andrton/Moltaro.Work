@@ -788,7 +788,9 @@ public sealed class WorkWorker
         }
 
         DateTimeOffset sentAt = Client.TimeProvider.GetUtcNow();
+        long version = Client.DelayedWakes.Version;
         WorkClaimResult claimed = await Client.Store.ClaimAsync(Queue, count, LeaseDuration, stopToken).ConfigureAwait(false);
+        Client.DelayedWakes.ReadCompleted(Queue.SignalKey, version);
         _endedSincePass = false;
 
         if (claimed.Claims.Count > 0)
@@ -842,7 +844,9 @@ public sealed class WorkWorker
     // gauges of what waits. Only the look at an idle bound counts towards idle claims.
     private async Task LookAsync(bool atIdleBound, CancellationToken stopToken)
     {
+        long version = Client.DelayedWakes.Version;
         WorkNextDue next = await Client.Store.GetNextDueAsync(Queue, stopToken).ConfigureAwait(false);
+        Client.DelayedWakes.ReadCompleted(Queue.SignalKey, version);
 
         // The now after the look: the database computed the durations from its own now before it, so a deadline is not
         // earlier than the database's time.

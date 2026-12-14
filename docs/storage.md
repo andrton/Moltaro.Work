@@ -399,6 +399,12 @@ writes before that commit committed without the fence. The handler's rule forbid
 worker sends statements while nothing is due, beyond the look at each idle bound, and what each
 costs. A worker sends no statement while it waits; an idle one looks once per idle bound.
 
+- **A delayed enqueue** does not signal a queue at commit while its earliest work
+  is still in the future. The built-in providers also return a remaining delay for a waiting
+  key that may already be due. This travels in the enqueue response and leaves the public
+  result's status, item id and equality unchanged. A custom store returning just those two
+  fields uses the requested delay. A delayed signal from another client can cost one empty
+  claim at the deadline if another worker has already taken the item.
 - **A short or empty claim** already carries the next future due time and report deadline.
   A due item skipped because it is locked does not cause a loop. A wake for nothing costs
   one claim. The first free lane at startup also establishes the retention and gauge schedule.

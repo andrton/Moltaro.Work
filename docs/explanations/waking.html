@@ -82,7 +82,7 @@
     <li><b>Every case in which a worker sends a statement while nothing is due:</b> <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md#what-waiting-costs">What waiting costs</a>.</li>
   </ul>
 
-  <p class="tests">Every step below but step 6, whose hand-on the worker decides itself, is held by a test of the worker's pure wait state, which runs without a database. Most are also held by a case of the conformance suite, which runs on each database. The names of the tests are in folded blocks, after the steps they hold.</p>
+  <p class="tests">Each step except the producer wake in step 3 and the hand-on in step 6 is held by a test of the worker's pure wait state, which runs without a database. Most are also held by a case of the conformance suite, which runs on each database. The names of the tests are in folded blocks, after the steps they hold.</p>
 
   <h2>The idea</h2>
 
@@ -91,7 +91,7 @@
   <p>What ends a worker's wait:</p>
 
   <ul>
-    <li><b>A signal.</b> A commit and its <code>WakeAsync</code> set the queue's signal, so new work starts at once.</li>
+    <li><b>A signal.</b> A client signals immediately for work due now. For future work only it schedules the earliest wake per queue. A worker on that client can learn the deadline from a claim or look and cancel the scheduled wake.</li>
     <li><b>A due time.</b> A due time that the worker learned from its last look, claim or outcome wakes it at that time.</li>
     <li><b>The idle bound,</b> one minute by default. It covers what neither tells the worker: a wake lost with a process that died, or a holder that died with its lease.</li>
   </ul>
@@ -257,18 +257,16 @@
         </details>
       </li>
       <li>
-        <p class="cap"><b>A claim finds a due time.</b> At 10:01:10 an application commits <code>invoice-2</code>, due in 30 seconds, and wakes the workers. Worker 1's claim takes nothing yet.</p>
-        <p>The claim returns a delay of 30 seconds (<code>Claimed</code>). So the deadline is 10:01:40 (<i>Claimable</i>), within the idle bound.</p>
+        <p class="cap"><b>A delayed commit.</b> At 10:01:10 the application commits <code>invoice-2</code>, due in 30 seconds. Its client schedules a wake for 10:01:40. Worker 1 keeps waiting for its signal until 10:02:00, with no claim at commit.</p>
         <details class="held"><summary>Tests</summary>
           <ul>
-            <li><code>WaitDeadlineTests</code><ul><li><code>With_a_free_lane_the_worker_waits_until_a_claimable_time_that_is_its_idle_bound_away</code></li></ul></li>
-            <li><code>WorkerConformance</code><ul><li><code>An_item_due_in_30_seconds_starts_once_the_clocks_of_the_database_and_the_worker_moved</code></li></ul></li>
+            <li><code>WorkerConformance</code><ul><li><code>A_delayed_commit_costs_no_early_claim_and_wakes_another_client_before_its_idle_bound</code></li></ul></li>
           </ul>
         </details>
       </li>
       <li>
         <p class="cap"><b>A commit and its wake.</b> At 10:01:20 an application commits <code>invoice-1</code>, due at once, and wakes the workers. The signal ends worker 1's wait, and its claim takes the item onto its lane.</p>
-        <p>The claim's answer says that the next waiting item, <code>invoice-2</code>, falls due in 20 seconds. That time, 10:01:40, replaces the one known (<code>Claimed</code>), which was the same.</p>
+        <p>The claim's answer says that the next waiting item, <code>invoice-2</code>, falls due in 20 seconds. Worker 1 records 10:01:40 (<code>Claimed</code>). It shares the producer’s client, which cancels the scheduled wake.</p>
         <p>With no lane free, the deadline becomes a hand-on at 10:01:40 (<i>HandOn</i>), which a timer waits for.</p>
         <details class="held"><summary>Tests</summary>
           <ul>
@@ -466,7 +464,7 @@
 
   <ul>
     <li><b>No statement while nothing is due.</b> An idle worker looks once per idle bound and sends nothing between. The few bounded exceptions are in <a href="https://github.com/andrton/Moltaro.Work/blob/main/docs/storage.md#what-waiting-costs">What waiting costs</a>.</li>
-    <li><b>New work starts within a wake-up.</b> A commit followed by <code>WakeAsync</code> starts a free lane at once. Without the wake, the item starts at the latest after an idle bound.</li>
+    <li><b>New work starts within a wake-up.</b> A commit of immediate work followed by <code>WakeAsync</code> starts a free lane at once. Without the wake, the item starts at the latest after an idle bound.</li>
     <li><b>A due item starts at its due time.</b> A worker with a free lane claims it then. A worker without one hands it on to a worker that waits. It does so also with a due time that only its claim found, or that only it knows, such as that of its own retry or defer. A worker that stops hands on a due time that it knows. A due time that only a worker that crashed knew waits for another worker's idle bound.</li>
     <li><b>A dead holder costs at most an idle bound after its lease.</b> A look finds the ended lease at once, and the next look comes at the latest an idle bound after the last.</li>
     <li><b>Expired items are deleted in bounded batches,</b> at their expiry or at most an idle bound later, also by a worker whose lanes are busy.</li>
@@ -499,10 +497,9 @@
     { now: "10:01:00", app: "", lane: FREE, waits: "waits for its signal until 10:02:00", sent: ["sent: one look", ""],
       w2: "waits for its signal", items: ["no item"],
       st: ["10:01:00", "", "", "", "no", "no", "", "no"], dl: ["IdleBound", "10:02:00"], tr: "Looked", w1msg: "look" },
-    { now: "10:01:10", app: "commits invoice-2, due in 30 s; wakes", lane: FREE, waits: "waits for its signal until 10:01:40",
-      sent: ["sent: an empty claim", ""], w2: "waits for its signal", items: ["invoice-2 waits, due 10:01:40"],
-      st: ["10:01:00", "10:01:40", "", "", "no", "no", "", "no"], dl: ["Claimable", "10:01:40"], tr: "Claimed",
-      appmsg: "commit", sig: "wake", w1msg: "claim" },
+    { now: "10:01:10", app: "invoice-2 committed, wake at 10:01:40", lane: FREE, waits: "waits for its signal until 10:02:00",
+      sent: ["sent: no statement", ""], w2: "waits for its signal", items: ["invoice-2 waits, due 10:01:40"],
+      st: ["10:01:00", "", "", "", "no", "no", "", "no"], dl: ["IdleBound", "10:02:00"], tr: "", appmsg: "commit" },
     { now: "10:01:20", app: "commits invoice-1, due at once; wakes", lane: BUSY + "invoice-1", waits: "a timer until 10:01:40",
       sent: ["sent: a claim, which took invoice-1", ""], w2: "waits for its signal",
       items: ["invoice-1 held by worker 1", "invoice-2 waits, due 10:01:40"],

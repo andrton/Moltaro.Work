@@ -4,7 +4,7 @@ namespace Moltaro.Work;
 
 /// <summary>
 /// A transaction joined by <see cref="WorkClient.Join"/>: items are enqueued in it, and once it has committed,
-/// <see cref="WakeAsync"/> wakes the workers of its queues.
+/// <see cref="WakeAsync"/> arranges a wake for each queue.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -13,7 +13,7 @@ namespace Moltaro.Work;
 /// </para>
 /// <para>
 /// A transaction that the application joined is the application's, from its begin to its commit or rollback: the
-/// application commits it or rolls it back, wakes the workers through <see cref="WakeAsync"/> after a commit, and
+/// application commits it or rolls it back, calls <see cref="WakeAsync"/> after a commit, and
 /// disposes it. The library never commits or rolls back a transaction that the application began. ADO.NET reports no
 /// commit, so the library cannot wake the workers by itself. The application joins an ADO.NET
 /// <see cref="System.Data.Common.DbTransaction"/>; an ambient <see cref="System.Transactions.TransactionScope"/> is not
@@ -22,7 +22,7 @@ namespace Moltaro.Work;
 /// <para>
 /// The transaction of an attempt is the library's: <see cref="WorkItem.Transaction"/> gives it to the handler in a
 /// queue whose <see cref="WorkQueue.HandleInTransaction"/> is on. The worker begins and joins it, commits it with the
-/// outcome of the attempt or rolls it back, and after its commit wakes the workers of the queues that the handler
+/// outcome of the attempt or rolls it back, and after its commit arranges wakes for the queues that the handler
 /// enqueued into. The handler writes and enqueues in it, and does nothing more with it, as
 /// <see cref="WorkItem.Transaction"/> says.
 /// </para>
@@ -52,9 +52,8 @@ public sealed class WorkTransaction
     // The client that joined the transaction: its store enqueues, its signals wake the workers.
     private readonly WorkClient _client;
 
-    // The signal keys of the queues that a successful enqueue of this transaction reached, which WakeAsync sets once
-    // each.
-    private readonly HashSet<string> _signalKeys = new(StringComparer.Ordinal);
+    // The earliest requested wake per queue. An immediate wake wins over every delay.
+    private readonly Dictionary<string, DateTimeOffset> _wakes = new(StringComparer.Ordinal);
 
     internal WorkTransaction(WorkClient client, DbTransaction transaction, DbConnection connection)
     {
@@ -117,7 +116,7 @@ public sealed class WorkTransaction
     /// <para>
     /// After its checks the call hands its arguments unchanged to <see cref="IWorkStore.EnqueueAsync"/>, which runs on
     /// the transaction's connection at the transaction's isolation, and remembers the queue, so that
-    /// <see cref="WakeAsync"/> sets its signal after the commit.
+    /// <see cref="WakeAsync"/> can arrange its wake after the commit.
     /// </para>
     /// <para>
     /// The call refuses a transaction that has ended: one whose
@@ -203,7 +202,7 @@ public sealed class WorkTransaction
             delay,
             cancellationToken);
 
-        return RememberAsync(enqueue, queue);
+        return RememberAsync(enqueue, queue, delay);
     }
 
     /// <summary>
@@ -226,7 +225,7 @@ public sealed class WorkTransaction
     /// <para>
     /// After its checks the call hands the requests to <see cref="IWorkStore.EnqueueManyAsync"/>, which writes them in
     /// one command on the transaction's connection at the transaction's isolation, and remembers each of their queues,
-    /// so that <see cref="WakeAsync"/> sets the signal of each queue once after the commit.
+    /// so that <see cref="WakeAsync"/> arranges one wake per queue after the commit.
     /// </para>
     /// <para>
     /// The effects are those of the single enqueues of the requests in request order: a later request of a coalescing
@@ -330,20 +329,21 @@ public sealed class WorkTransaction
     }
 
     /// <summary>
-    /// Wakes the workers after the application committed the transaction: sets the signal of every queue that a
-    /// successful enqueue of this transaction reached.
+    /// Arranges a wake per queue after the application commits the transaction.
     /// </summary>
     /// <param name="cancellationToken">
-    /// Ends the wait for the sets. A token that is already cancelled gives a cancelled task, and nothing is set.
+    /// Cancels the call. A token already cancelled leaves all queues untouched. A scheduled wake outlives the call.
     /// </param>
-    /// <returns>A task that completes once the sets were made.</returns>
+    /// <returns>Completes without waiting for future due times. Completion does not confirm delivery of a signal.</returns>
     /// <remarks>
     /// <para>
-    /// The application calls it after it committed its <see cref="DbTransaction"/>. It sets the signal of each queue
-    /// that a successful enqueue of this transaction reached, once each, on the queue's key in the group
-    /// <c>moltaro.work</c>; a transaction with no successful enqueue sets nothing. It reports nothing about the sets: a
-    /// set that is lost or fails is covered by the workers, which do a full pass after a reconnect, and by their idle
-    /// bound.
+    /// Call this after committing <see cref="DbTransaction"/>. A queue with an immediate enqueue, a zero delay or
+    /// an elapsed delay gets one signal now. For a queue with only future enqueues the client keeps the earliest
+    /// wake, without signalling now. A worker that reads the queue can learn the next due time itself.
+    /// </para>
+    /// <para>
+    /// The client estimates a wake from the delay and its clock. Only the database decides when work is due.
+    /// If this process exits or a signal is lost, workers rediscover the item at their idle bound.
     /// </para>
     /// <para>
     /// The library cannot tell from the transaction whether it was committed. A call before the commit wakes workers
@@ -355,8 +355,7 @@ public sealed class WorkTransaction
     /// </para>
     /// </remarks>
     /// <exception cref="ObjectDisposedException">
-    /// Reported by the task: the <see cref="Moltaro.Signals.ISignals"/> of the client was disposed; the keys not set yet
-    /// are not set.
+    /// An immediate signal could not be sent because the client's <see cref="Moltaro.Signals.ISignals"/> was disposed.
     /// </exception>
     /// <exception cref="OperationCanceledException">
     /// Reported by the task: <paramref name="cancellationToken"/> was cancelled.
@@ -462,7 +461,7 @@ public sealed class WorkTransaction
 
     // Awaits the store's enqueue; a success remembers the queue for WakeAsync, a failure or a cancellation closes the
     // transaction to further enqueues.
-    private async Task<WorkEnqueueResult> RememberAsync(Task<WorkEnqueueResult> enqueue, WorkQueue queue)
+    private async Task<WorkEnqueueResult> RememberAsync(Task<WorkEnqueueResult> enqueue, WorkQueue queue, TimeSpan? delay)
     {
         WorkEnqueueResult result;
 
@@ -476,7 +475,7 @@ public sealed class WorkTransaction
             throw;
         }
 
-        _signalKeys.Add(queue.SignalKey);
+        Remember(queue, delay, result);
 
         return result;
     }
@@ -499,21 +498,40 @@ public sealed class WorkTransaction
             throw;
         }
 
-        foreach (WorkEnqueueRequest request in batch)
+        for (int index = 0; index < batch.Length; index++)
         {
-            _signalKeys.Add(request.Queue.SignalKey);
+            Remember(batch[index].Queue, batch[index].Delay, results[index]);
         }
 
         return results;
     }
 
-    // Sets each queue's key once, one after the other. The result of a set is not read: a set that the host did not
-    // confirm is covered by the workers' pass after a reconnect and by their idle bound.
+    // Estimate from the store's answer so the timer does not run ahead of the database.
+    // Time spent waiting for the caller to commit counts towards the delay.
+    private void Remember(WorkQueue queue, TimeSpan? delay, WorkEnqueueResult result)
+    {
+        DateTimeOffset at = DateTimeOffset.MinValue;
+        if (delay > TimeSpan.Zero)
+        {
+            TimeSpan remaining = result.UntilDue ?? delay.Value;
+            at = _client.TimeProvider.GetUtcNow() + remaining;
+        }
+
+        if (!_wakes.TryGetValue(queue.SignalKey, out DateTimeOffset first) || at < first)
+        {
+            _wakes[queue.SignalKey] = at;
+        }
+    }
+
     private async Task SetSignalsAsync(CancellationToken cancellationToken)
     {
-        foreach (string signalKey in _signalKeys)
+        foreach ((string key, DateTimeOffset at) in _wakes)
         {
-            await _client.Signals.SetAsync(signalKey, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (at == DateTimeOffset.MinValue || !_client.DelayedWakes.Schedule(key, at))
+            {
+                await _client.Signals.SetAsync(key, cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 }

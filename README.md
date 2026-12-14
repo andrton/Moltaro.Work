@@ -17,7 +17,7 @@ TCP whose host runs in one of your processes.
 
 ## Status
 
-Version 1.0.2. See the [changelog](CHANGELOG.md) and [upgrading from 0.5](docs/guide.md#upgrading-from-05).
+Version 1.0.3. See the [changelog](CHANGELOG.md) and [upgrading from 0.5](docs/guide.md#upgrading-from-05).
 
 It runs on .NET 10 with one of three databases:
 
@@ -76,8 +76,8 @@ What the library does:
 - **Retries and dead items.** Failures are retried with a backoff and given up after a limit,
   with the reason kept, and every dead item is reported to the handler's `HandleDeadAsync`.
 - **Retention.** Every queue cleans up after itself.
-- **No polling loop.** After its commit the application calls `WakeAsync`, which wakes a
-  worker at once. A worker also wakes at the earliest due time it knows, and looks once per
+- **No polling loop.** After commit, `WakeAsync` signals immediately for work due now and
+  schedules a wake for future work. A worker also looks once per
   idle bound, one minute by default, to cover a lost wake.
 
 It is not a message broker, a scheduler of cron expressions, a workflow engine or a
@@ -183,7 +183,9 @@ await app.Services.GetRequiredService<IWorkStore>().ApplySchemaAsync(cancellatio
 await app.StartAsync(cancellationToken);
 ```
 
-Enqueue in the transaction of the business write, commit it, then wake the workers. The
+Enqueue in the transaction of the business write, commit it, then call `WakeAsync`.
+For [delayed work](docs/guide.md#when-a-committed-enqueue-wakes-a-worker) the client
+arranges a wake at the earliest due time. The
 item exists if and only if the transaction commits:
 
 ```csharp
