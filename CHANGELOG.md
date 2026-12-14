@@ -3,6 +3,12 @@
 
 What changed for a user in each version of Moltaro.Work, newest first.
 
+## 1.0.2
+
+- Fixed repeated PostgreSQL warnings of the form `SET LOCAL can only be used in transaction blocks` during store operations. The store still uses READ COMMITTED and disables JIT for scoped claims. A claim and a standalone outcome still take one database request each.
+
+Update the Moltaro.Work packages in a process together. The public API, schema version 2 and supported .NET, driver and database versions are unchanged from 1.0.1. No migration or configuration change is required.
+
 ## 1.0.1
 
 - A single successful outcome reuses the fenced completion SQL for its queue shape. It skips batch encoding and still returns scheduling information in the same request on PostgreSQL, SQL Server and MySQL. The provider contract and schema version 2 are unchanged.

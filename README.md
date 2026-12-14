@@ -17,7 +17,7 @@ TCP whose host runs in one of your processes.
 
 ## Status
 
-Version 1.0.1. See the [changelog](CHANGELOG.md) and [upgrading from 0.5](docs/guide.md#upgrading-from-05).
+Version 1.0.2. See the [changelog](CHANGELOG.md) and [upgrading from 0.5](docs/guide.md#upgrading-from-05).
 
 It runs on .NET 10 with one of three databases:
 
