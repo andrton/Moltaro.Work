@@ -22,16 +22,16 @@ namespace Moltaro.Work;
 public sealed class WorkClient
 {
     /// <summary>
-    /// Creates a client over a store, a signals client or host, and the clock of its workers.
+    /// Creates a client over a store, a signals client or host, and the clock of its workers and delayed wakes.
     /// </summary>
     /// <param name="store">The store of the provider of the application's database.</param>
     /// <param name="signals">
-    /// The Moltaro.Signals client or in-process host through which <see cref="WorkTransaction.WakeAsync"/> sets the
-    /// signals of the queues of a committed transaction, <see cref="RequeueAsync"/> the signal of a requeued item's
+    /// The Moltaro.Signals client or in-process host through which <see cref="WorkTransaction.WakeAsync"/> arranges
+    /// wakes for the queues of a committed transaction, <see cref="RequeueAsync"/> the signal of a requeued item's
     /// queue and <see cref="WakeAsync"/> the signal of a queue without an enqueue, and workers wait for them.
     /// </param>
     /// <param name="timeProvider">
-    /// The clock of the timers of the client's workers: their heartbeats, their failure delays and the deadlines of
+    /// The clock for delayed wakes and for the timers of the client's workers: their heartbeats, their failure delays and the deadlines of
     /// their waits. <see langword="null"/> means <see cref="TimeProvider.System"/>, which is also the default clock of
     /// <see cref="SignalHost"/> and <see cref="SignalClient"/>.
     /// </param>
@@ -66,7 +66,7 @@ public sealed class WorkClient
 
     /// <summary>
     /// Joins a transaction of the application, so that items are enqueued in it and, once the application committed
-    /// it, the workers of their queues are woken.
+    /// it, a wake is arranged for each queue.
     /// </summary>
     /// <param name="transaction">
     /// The application's open transaction, on a connection of the store's database. It stays the application's: the

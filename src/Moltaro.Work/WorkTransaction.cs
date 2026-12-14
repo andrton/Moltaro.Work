@@ -4,7 +4,7 @@ namespace Moltaro.Work;
 
 /// <summary>
 /// A transaction joined by <see cref="WorkClient.Join"/>: items are enqueued in it, and once it has committed,
-/// <see cref="WakeAsync"/> wakes the workers of its queues.
+/// <see cref="WakeAsync"/> arranges a wake for each queue.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -13,7 +13,7 @@ namespace Moltaro.Work;
 /// </para>
 /// <para>
 /// A transaction that the application joined is the application's, from its begin to its commit or rollback: the
-/// application commits it or rolls it back, wakes the workers through <see cref="WakeAsync"/> after a commit, and
+/// application commits it or rolls it back, calls <see cref="WakeAsync"/> after a commit, and
 /// disposes it. The library never commits or rolls back a transaction that the application began. ADO.NET reports no
 /// commit, so the library cannot wake the workers by itself. The application joins an ADO.NET
 /// <see cref="System.Data.Common.DbTransaction"/>; an ambient <see cref="System.Transactions.TransactionScope"/> is not
@@ -22,7 +22,7 @@ namespace Moltaro.Work;
 /// <para>
 /// The transaction of an attempt is the library's: <see cref="WorkItem.Transaction"/> gives it to the handler in a
 /// queue whose <see cref="WorkQueue.HandleInTransaction"/> is on. The worker begins and joins it, commits it with the
-/// outcome of the attempt or rolls it back, and after its commit wakes the workers of the queues that the handler
+/// outcome of the attempt or rolls it back, and after its commit arranges wakes for the queues that the handler
 /// enqueued into. The handler writes and enqueues in it, and does nothing more with it, as
 /// <see cref="WorkItem.Transaction"/> says.
 /// </para>
@@ -117,7 +117,7 @@ public sealed class WorkTransaction
     /// <para>
     /// After its checks the call hands its arguments unchanged to <see cref="IWorkStore.EnqueueAsync"/>, which runs on
     /// the transaction's connection at the transaction's isolation, and remembers the queue, so that
-    /// <see cref="WakeAsync"/> sets its signal after the commit.
+    /// <see cref="WakeAsync"/> can arrange its wake after the commit.
     /// </para>
     /// <para>
     /// The call refuses a transaction that has ended: one whose
@@ -226,7 +226,7 @@ public sealed class WorkTransaction
     /// <para>
     /// After its checks the call hands the requests to <see cref="IWorkStore.EnqueueManyAsync"/>, which writes them in
     /// one command on the transaction's connection at the transaction's isolation, and remembers each of their queues,
-    /// so that <see cref="WakeAsync"/> sets the signal of each queue once after the commit.
+    /// so that <see cref="WakeAsync"/> arranges one wake per queue after the commit.
     /// </para>
     /// <para>
     /// The effects are those of the single enqueues of the requests in request order: a later request of a coalescing
@@ -330,20 +330,21 @@ public sealed class WorkTransaction
     }
 
     /// <summary>
-    /// Wakes the workers after the application committed the transaction: sets the signal of every queue that a
-    /// successful enqueue of this transaction reached.
+    /// Arranges a wake per queue after the application commits the transaction.
     /// </summary>
     /// <param name="cancellationToken">
-    /// Ends the wait for the sets. A token that is already cancelled gives a cancelled task, and nothing is set.
+    /// Cancels the call. A token already cancelled leaves all queues untouched. A scheduled wake outlives the call.
     /// </param>
-    /// <returns>A task that completes once the sets were made.</returns>
+    /// <returns>A task that completes after immediate signals are sent and future wakes are scheduled.</returns>
     /// <remarks>
     /// <para>
-    /// The application calls it after it committed its <see cref="DbTransaction"/>. It sets the signal of each queue
-    /// that a successful enqueue of this transaction reached, once each, on the queue's key in the group
-    /// <c>moltaro.work</c>; a transaction with no successful enqueue sets nothing. It reports nothing about the sets: a
-    /// set that is lost or fails is covered by the workers, which do a full pass after a reconnect, and by their idle
-    /// bound.
+    /// Call this after committing <see cref="DbTransaction"/>. A queue with an immediate enqueue, a zero delay or
+    /// an elapsed delay gets one signal now. For a queue with only future enqueues the client keeps the earliest
+    /// wake, without signalling now. A worker that reads the queue can learn the next due time itself.
+    /// </para>
+    /// <para>
+    /// The client estimates a wake from the delay and its clock. Only the database decides when work is due.
+    /// If this process exits or a signal is lost, workers rediscover the item at their idle bound.
     /// </para>
     /// <para>
     /// The library cannot tell from the transaction whether it was committed. A call before the commit wakes workers

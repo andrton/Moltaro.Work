@@ -100,12 +100,12 @@ dashboard.
 
 1. **Enqueue is transactional.** An item is written through the caller's connection and
    transaction, and exists only if that transaction commits.
-2. **New work wakes a worker.** After the application commits the enqueuing transaction, it
-   wakes the workers of the queues it enqueued into in one call, which sets each queue's
-   signal through Moltaro.Signals, or an integration that the application writes does. An
-   application may also wake a queue without an enqueue, for work that another process
-   committed. The library never commits or rolls back a transaction that the application
-   began.
+2. **New work wakes a worker.** After commit the application calls `WakeAsync` once or uses
+   its own integration. Each queue with work requested now or with an elapsed delay gets
+   one signal through Moltaro.Signals. For future work only, the client schedules the earliest
+   wake so a sleeping worker can learn of a shorter deadline before its idle bound.
+   An application may also wake a queue immediately without an enqueue, for work that another
+   process committed. The library never commits or rolls back a transaction the application began.
 3. **Waiting is bounded without polling.** A worker waits for its queue's signal or until
    the earliest due time it knows, whichever comes first. When nothing is due it waits at
    most an idle bound, an option. That bound alone limits how long an item waits when the
