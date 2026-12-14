@@ -222,6 +222,12 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 claim.Parameters.Add(new NpgsqlParameter<long>("lease", ToMicroseconds(lease)));
 
                 await using NpgsqlDataReader reader = await claim.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                if (queue.Scoped)
+                {
+                    // Skip the result of set_config, which disables JIT before PostgreSQL plans the scoped claim.
+                    await reader.NextResultAsync(cancellationToken).ConfigureAwait(false);
+                }
+
                 var claims = new List<WorkClaim>(count);
                 bool moreClaimable = false;
                 TimeSpan? untilDue = null;
@@ -1012,7 +1018,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
     // snapshot is not seen, so its items may be counted, which costs one hand-on for nothing.
     private const string ClaimScopedSql =
         """
-        SET LOCAL jit = off;
+        SELECT set_config('jit', 'off', true);
         WITH lease_ended AS (
             SELECT id, 1 AS source, lease_until AS claimable_at, scope
             FROM moltaro_work_item
@@ -1641,9 +1647,9 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         return (bool)(await write.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false))!;
     }
 
-    // Npgsql sends the statements of one command up to a single Sync. PostgreSQL commits them
-    // together. The local setting also covers databases whose default isolation was changed.
-    private const string ReadCommitted = "SET LOCAL transaction_isolation = 'read committed'; ";
+    // PostgreSQL resets transaction_isolation from the session default at each transaction start.
+    // Set it before the first query. SET LOCAL would warn in the implicit transaction up to Sync.
+    private const string ReadCommitted = "SET transaction_isolation = 'read committed'; ";
 
     private async Task<T> OnConnectionAsync<T>(
         Func<NpgsqlConnection, Task<T>> operation,

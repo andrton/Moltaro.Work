@@ -60,8 +60,10 @@ concurrently.
     A short isolated item and a full batch each cost two requests in a running worker.
     This excludes enqueue, handler work, heartbeats, reports and scheduled maintenance.
   - PostgreSQL executes each command as an implicit transaction up to the driver's Sync.
-    The local isolation setting travels in that command. An outcome reads the queue after
-    its write so the read sees its own changes.
+    The command sets `transaction_isolation` to READ COMMITTED before its first query.
+    PostgreSQL resets it from the session default at the start of each transaction.
+    A scoped claim also turns off JIT for that transaction with `set_config`.
+    An outcome reads the queue after its write so the read sees its own changes.
   - SQL Server and MySQL run multi-statement operations with transaction control inside
     the batch. Locks on candidates, keys and scopes must survive until all writes succeed.
     The client consumes the commit response before reporting an outcome. A failed batch
