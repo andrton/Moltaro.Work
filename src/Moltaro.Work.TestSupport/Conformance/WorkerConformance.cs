@@ -208,6 +208,42 @@ public abstract class WorkerConformance
         Assert.Equal(start, clock.GetUtcNow());
     }
 
+    [Fact(Skip = "Delayed wakes are not implemented yet.")]
+    public async Task A_delayed_commit_costs_no_early_claim_and_wakes_another_client_before_its_idle_bound()
+    {
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
+        CancellationToken token = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        var clock = new FakeClock();
+        var statements = new StatementCount();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        using var sets = new SignalSetCount(signals);
+        var producer = new WorkClient(_database.CreateStore(), signals, clock);
+        var consumer = new WorkClient(_database.CreateStore(statements), signals, clock);
+        var options = new WorkWorkerOptions { IdleBound = TimeSpan.FromHours(1) };
+        var handler = new DelegateHandler((_, _) => Task.FromResult(WorkHandlerResult.Completed));
+        await using var worker = ConformanceWorker.Start(consumer, queue, handler, options);
+        DateTimeOffset idle = clock.GetUtcNow() + options.IdleBound;
+        await clock.WaitForTimersAsync(1, idle, token);
+        int before = statements.Requests;
+        long wakes = sets.Value;
+        TimeSpan delay = TimeSpan.FromMinutes(5);
+
+        await CommitAndWakeAsync(producer, queue, [("invoice", delay * 2)], token);
+        await CommitAndWakeAsync(producer, queue, [("invoice", delay)], token);
+        await CommitAndWakeAsync(producer, queue, [("invoice", delay * 3)], token);
+        Assert.Equal(wakes, sets.Value);
+        Assert.Equal(before, statements.Requests);
+
+        await _database.MoveClockAsync(queue, delay, token);
+        clock.Advance(delay);
+        Assert.Equal(WorkAttemptOutcomeEnum.Completed, (await worker.NextAttemptEndedAsync(token)).Outcome);
+        await clock.WaitForTimersAsync(1, idle, token);
+        Assert.Equal(before + 2, statements.Requests);
+        clock.Advance(delay * 2);
+        Assert.Equal(wakes + 1, sets.Value);
+    }
+
     // Rule 2, a wake without an enqueue: the item is committed through a client whose signals are not connected, so
     // its wake reaches nobody and the idle worker would find the item only at its idle bound of an hour. Another
     // client over the worker's signals wakes the queue.
@@ -464,7 +500,11 @@ public abstract class WorkerConformance
         try
         {
             await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
-            await CommitAndWakeAsync(client, queue, [("invoice-a", beat * 2), ("invoice-b", beat * 4)], cancellationToken);
+            // Explicitly wake this worker so it knows the first deadline before the other member joins.
+            IWorkStore producer = _database.CreateStore();
+            await _database.EnqueueCommittedAsync(producer, queue, "invoice-a", null, beat * 2, cancellationToken);
+            await _database.EnqueueCommittedAsync(producer, queue, "invoice-b", null, beat * 4, cancellationToken);
+            await client.WakeAsync(queue, cancellationToken);
             await clock.WaitForTimerAsync(start + (beat * 2), cancellationToken);
 
             using ISignalSubscription other = signals.Subscribe("moltaro.work." + queue.Name, "moltaro.work");
@@ -630,7 +670,9 @@ public abstract class WorkerConformance
 
         await using var worker = ConformanceWorker.Start(client, queue, handler, options);
         await clock.WaitForTimersAsync(1, start + options.IdleBound, cancellationToken);
-        await CommitAndWakeAsync(client, queue, [("invoice-later", options.HeartbeatInterval * 2)], cancellationToken);
+        // The stopping worker must have read the deadline, independently of a producer's delayed wake.
+        await _database.EnqueueCommittedAsync(_database.CreateStore(), queue, "invoice-later", null, options.HeartbeatInterval * 2, cancellationToken);
+        await client.WakeAsync(queue, cancellationToken);
         await clock.WaitForTimerAsync(start + (options.HeartbeatInterval * 2), cancellationToken);
 
         using ISignalSubscription other = signals.Subscribe("moltaro.work." + queue.Name, "moltaro.work");
