@@ -627,7 +627,9 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 ELSE item.again_due_at
             END
         WHERE item.state IN (1, 2)
-        RETURNING item.id, item.id = (SELECT id FROM candidate) AS added
+        RETURNING item.id, item.id = (SELECT id FROM candidate) AS added,
+            CASE WHEN @delay > 0 AND item.state = 1 THEN
+                (extract(epoch FROM (item.due_at - clock_timestamp())) * 1000000)::bigint END
         """;
 
     // Revives the dead item of the key, which the upsert locked: a coalescing item that is neither waiting nor held is
@@ -673,7 +675,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 long id = reader.GetInt64(0);
                 WorkEnqueueStatusEnum status = EnqueueStatus(queue.Shape, reader.GetBoolean(1));
 
-                return new WorkEnqueueResult(status, id);
+                return new WorkEnqueueResult(status, id) { UntilDue = DurationOf(reader, 2) };
             }
         }
 
@@ -714,7 +716,9 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         FROM candidate
         ON CONFLICT (queue, active_key) WHERE active_key IS NOT NULL
         DO UPDATE SET active_key = item.active_key
-        RETURNING item.id, item.id = (SELECT id FROM candidate) AS added
+        RETURNING item.id, item.id = (SELECT id FROM candidate) AS added,
+            CASE WHEN @delay > 0 AND item.state = 1 THEN
+                (extract(epoch FROM (item.due_at - clock_timestamp())) * 1000000)::bigint END
         """;
 
     // The enqueue of a log or run item, in the caller's transaction, at its isolation, in one statement: a database error
@@ -742,7 +746,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
         long id = reader.GetInt64(0);
         WorkEnqueueStatusEnum status = EnqueueStatus(queue.Shape, reader.GetBoolean(1));
 
-        return new WorkEnqueueResult(status, id);
+        return new WorkEnqueueResult(status, id) { UntilDue = DurationOf(reader, 2) };
     }
 
     // The requests of a batch enqueue, from the arrays of EnqueueBatchAsync, one element per request, which unnest ...
@@ -814,9 +818,11 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                     ELSE item.again_due_at
                 END
             WHERE item.state IN (1, 2)
-            RETURNING item.id, item.queue, item.active_key
+            RETURNING item.id, item.queue, item.active_key, CASE WHEN item.state = 1 THEN item.due_at END AS due_at
         )
-        SELECT request.position, coalesce(added.id, found.id), added.id IS NOT NULL AND request.position = request.lead_position
+        SELECT request.position, coalesce(added.id, found.id), added.id IS NOT NULL AND request.position = request.lead_position,
+            CASE WHEN request.delay > 0 THEN
+                (extract(epoch FROM (coalesce(added.due_at, found.due_at) - clock_timestamp())) * 1000000)::bigint END
         FROM request
         JOIN candidate ON candidate.position = request.lead_position
         LEFT JOIN written AS added ON added.id = candidate.id
@@ -842,7 +848,7 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 AND item.queue = request.queue AND item.active_key = request.item_key AND item.state NOT IN (1, 2)
             RETURNING item.id, request.position
         )
-        SELECT request.position, revived.id, request.position = revived.position
+        SELECT request.position, revived.id, request.position = revived.position, NULL::bigint
         FROM request
         JOIN revived ON revived.position = request.lead_position;
         """;
@@ -884,7 +890,8 @@ public sealed class PostgreSqlWorkStore : IWorkStore
                 int position = (int)reader.GetInt64(0) - 1;
                 results[position] = new WorkEnqueueResult(
                     EnqueueStatus(requests[position].Queue.Shape, reader.GetBoolean(2)),
-                    reader.GetInt64(1));
+                    reader.GetInt64(1))
+                { UntilDue = DurationOf(reader, 3) };
             }
         }
         while (await reader.NextResultAsync(cancellationToken).ConfigureAwait(false));

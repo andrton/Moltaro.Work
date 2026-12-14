@@ -51,7 +51,7 @@ public sealed class WakeTests : IAsyncDisposable
         Assert.Equal(0, sets.Value);
     }
 
-    [Theory(Skip = "Delayed wakes are not implemented yet.")]
+    [Theory]
     [InlineData(null)]
     [InlineData(0)]
     [InlineData(30)]
@@ -73,7 +73,7 @@ public sealed class WakeTests : IAsyncDisposable
         Assert.Equal(minutes > 0 ? 0 : 1, sets.Value);
     }
 
-    [Fact(Skip = "Delayed wakes are not implemented yet.")]
+    [Fact]
     public async Task A_delay_that_elapsed_before_commit_signals_immediately()
     {
         CancellationToken token = TestContext.Current.CancellationToken;
@@ -93,7 +93,7 @@ public sealed class WakeTests : IAsyncDisposable
         Assert.Equal(1, sets.Value);
     }
 
-    [Fact(Skip = "Delayed wakes are not implemented yet.")]
+    [Fact]
     public async Task A_batch_and_single_enqueues_share_the_earliest_wake_of_each_queue()
     {
         CancellationToken token = TestContext.Current.CancellationToken;

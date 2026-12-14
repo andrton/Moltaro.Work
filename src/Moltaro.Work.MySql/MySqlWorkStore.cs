@@ -696,7 +696,9 @@ public sealed class MySqlWorkStore : IWorkStore
     // caller inserted explicit, and at REPEATABLE READ InnoDB copies an explicit lock as a gap lock when a page splits.
     // Its one result set comes last, after every statement that can wait for a lock: MySqlConnector cannot end a
     // command cancelled while a statement waits after a result set. It is ROW_COUNT() of the insert of the row that
-    // names a new item, 1 for a new item and 0 for one found, with LAST_INSERT_ID().
+    // names a new item, 1 for a new item and 0 for one found, with LAST_INSERT_ID(). Only a delayed enqueue
+    // of an existing waiting key reads its deadline under the lock it already holds. Guard the primary key
+    // itself: MySQL can lock the row of a constant subquery even inside an unselected CASE arm.
     private static string EnqueueKeyedSql(string write, string insert)
     {
         return $"""
@@ -722,7 +724,12 @@ public sealed class MySqlWorkStore : IWorkStore
             FROM DUAL
             WHERE ROW_COUNT() = 1;
 
-            SELECT ROW_COUNT(), CAST(LAST_INSERT_ID() AS SIGNED);
+            SELECT ROW_COUNT(), CAST(LAST_INSERT_ID() AS SIGNED),
+                (SELECT TIMESTAMPDIFF(MICROSECOND, UTC_TIMESTAMP(6), due_at)
+                 FROM moltaro_work_item
+                 WHERE id = CASE WHEN @delay > 0 AND ROW_COUNT() = 0 AND LAST_INSERT_ID() % 10 IN (1, 4)
+                                 THEN LAST_INSERT_ID() DIV 10 END
+                 FOR UPDATE);
             """;
     }
 
@@ -782,6 +789,7 @@ public sealed class MySqlWorkStore : IWorkStore
             delay         bigint       NOT NULL,
             id            bigint       NULL,
             state         tinyint      NULL,
+            inserted_at   datetime(6)  NULL,
             PRIMARY KEY (lock_order)
         );
         DELETE FROM moltaro_work_request WHERE lock_order > 0;
@@ -816,7 +824,8 @@ public sealed class MySqlWorkStore : IWorkStore
     // every assignment reads the item's state from the temporary table, and none reads a column that another changes
     // for that state. The one result set comes last, as in EnqueueKeyedSql: a row per request, by its position, with the
     // id of the item that its lead added or found, and whether the request added it, which only a lead does, by a new
-    // item or by reviving a dead coalescing one.
+    // item or by reviving a dead coalescing one. A new lead records the time just after its insert so that
+    // waits for later keys count toward its delay without locking the newly inserted row again.
     private static string EnqueueBatchSql(int count)
     {
         var leads = new StringBuilder();
@@ -869,8 +878,20 @@ public sealed class MySqlWorkStore : IWorkStore
             SELECT
                 position,
                 CASE WHEN item_key IS NULL THEN id ELSE FIRST_VALUE(id) OVER key_requests END,
-                position = lead_position AND (state IS NULL OR state = 4)
-            FROM moltaro_work_request
+                position = lead_position AND (state IS NULL OR state = 4),
+                CASE WHEN item_key IS NULL THEN until_due ELSE FIRST_VALUE(until_due) OVER key_requests END
+            FROM (
+                SELECT position, lead_position, queue, item_key, id, state,
+                    CASE
+                        WHEN request.id IS NULL OR delay = 0 THEN NULL
+                        WHEN state IS NULL THEN delay - TIMESTAMPDIFF(MICROSECOND, inserted_at, UTC_TIMESTAMP(6))
+                        WHEN state IN (1, 4) THEN (
+                            SELECT TIMESTAMPDIFF(MICROSECOND, UTC_TIMESTAMP(6), item.due_at)
+                            FROM moltaro_work_item AS item WHERE item.id = request.id FOR UPDATE
+                        )
+                    END AS until_due
+                FROM moltaro_work_request AS request
+            ) AS results
             WINDOW key_requests AS (PARTITION BY queue, item_key ORDER BY position);
             """;
     }
@@ -913,7 +934,8 @@ public sealed class MySqlWorkStore : IWorkStore
 
             UPDATE moltaro_work_request
             SET id = IF(item_key IS NULL OR ROW_COUNT() = 1, LAST_INSERT_ID(), LAST_INSERT_ID() DIV 10),
-                state = IF(item_key IS NULL OR ROW_COUNT() = 1, NULL, LAST_INSERT_ID() % 10)
+                state = IF(item_key IS NULL OR ROW_COUNT() = 1, NULL, LAST_INSERT_ID() % 10),
+                inserted_at = UTC_TIMESTAMP(6)
             WHERE lock_order = {lockOrder} AND position = lead_position;
 
             """;
@@ -1811,7 +1833,7 @@ public sealed class MySqlWorkStore : IWorkStore
             // coalescing item was revived, and so added.
             bool revived = coalescing && value % 10 == 4;
 
-            return new WorkEnqueueResult(EnqueueStatus(shape, revived), value / 10);
+            return new WorkEnqueueResult(EnqueueStatus(shape, revived), value / 10) { UntilDue = DurationOf(reader, 2) };
         }
         catch (MySqlException exception) when (cancellationToken.IsCancellationRequested)
         {
@@ -1843,7 +1865,7 @@ public sealed class MySqlWorkStore : IWorkStore
                 int position = (int)reader.GetInt64(0) - 1;
                 WorkEnqueueStatusEnum status = EnqueueStatus(requests[position].Queue.Shape, reader.GetInt64(2) == 1);
 
-                results[position] = new WorkEnqueueResult(status, reader.GetInt64(1));
+                results[position] = new WorkEnqueueResult(status, reader.GetInt64(1)) { UntilDue = DurationOf(reader, 3) };
             }
 
             return results;

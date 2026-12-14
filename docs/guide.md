@@ -203,9 +203,28 @@ An application enqueues in the transaction of its business write, as the
 [quick start](../README.md#quick-start) shows:
 1. `WorkClient.Join` joins its `DbTransaction`.
 2. `EnqueueAsync` of the `WorkTransaction` writes on the transaction's connection.
-3. `WakeAsync` after the commit wakes the workers of each queue it enqueued into.
+3. Call `WorkTransaction.WakeAsync` after commit, including for delayed work.
 
 An item exists if and only if the transaction commits.
+
+### When a committed enqueue wakes a worker
+
+A missing or zero delay signals the queue immediately. A queue with only future work
+gets no signal at commit. For example, an item delayed by 30 minutes causes no immediate
+claim. If the delay has elapsed by the time you call `WakeAsync`, the signal goes out now.
+An existing key can keep an earlier due time. The built-in stores report that time with
+the enqueue so a commit that unlocks an already due item can wake a worker immediately.
+
+Keep one long-lived `WorkClient` per application. It schedules at most one wake per queue,
+at the earliest deadline, and returns without waiting for it. A worker on the same client
+can learn the deadline from a claim or an idle check and retire that wake. A separate
+producer can still signal a worker in another process at the deadline. The database
+decides when a worker may take the item.
+
+Workers still check at `IdleBound` (one minute by default). This covers a producer that
+exits before sending a delayed signal, as well as a lost signal. If the delay exceeds
+the longest possible idle bound, workers will check before it expires. An explicit
+`WorkClient.WakeAsync(queue)` always signals immediately.
 
 ### A batch enqueue
 
@@ -281,8 +300,8 @@ which workers claim them, need not follow the request order.
   back and retries it, as for any write. On MySQL, a call larger than `max_allowed_packet` loses
   the connection, so the caller's rollback then throws `InvalidOperationException`: the
   transaction has ended with the connection.
-- **The wake.** `WakeAsync` after the commit sets the signal of each queue that the call enqueued
-  into once, however many of its requests went there.
+- **The wake.** `WakeAsync` after the commit uses the earliest wake per queue across all calls in
+  the transaction. One immediate request is enough to signal that queue now.
 
 [A batch enqueue, step by step](explanations/batches.md#a-batch-enqueue) follows a call in the
 frame of sample 17 from its checks to the wake.
@@ -636,7 +655,7 @@ the transaction's connection, as sample 14 does.
      - on SQL Server, a deadlock, an error that aborts the batch and rolls the transaction back,
        such as a conversion error, or any error under `SET XACT_ABORT ON`.
 4. It does not change the transaction's isolation, or use it after `HandleAsync` has returned.
-5. It does not call `WakeAsync`: the worker wakes the queues enqueued into after its commit.
+5. It does not call `WakeAsync`: the worker arranges the wakes after its commit.
 
 It enqueues through `item.Transaction.EnqueueAsync`, last, after its other writes. An enqueue
 through a `WorkTransaction` that it joins itself over the same transaction, as sample 09 joins a
@@ -949,7 +968,7 @@ at their idle bound, so a missing wake shows as a rising count. See [Metrics](#m
 
 ### Waking a queue without an enqueue
 
-`WorkClient.WakeAsync(queue)` sets a queue's signal, as the wake after a commit does, without
+`WorkClient.WakeAsync(queue)` sets a queue's signal immediately, without
 an enqueue. One waiting worker of the queue, in any process that reaches the same signal host,
 claims what is claimable.
 

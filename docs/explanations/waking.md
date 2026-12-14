@@ -9,7 +9,7 @@ Where to find the rest:
 - **Every case in which a worker sends a statement while nothing is due:**
   [What waiting costs](../storage.md#what-waiting-costs).
 
-Every step below but step 6, whose hand-on the worker decides itself, is held by a test of the
+Each step except the producer wake in step 3 and the hand-on in step 6 is held by a test of the
 worker's pure wait state, which runs without a database. Most are also held by a case of the
 conformance suite, which runs on each database. The names of the tests are in folded blocks, after
 the steps they hold.
@@ -21,7 +21,7 @@ the steps they hold.
 > its idle bound, and while it waits it sends no statement.
 
 What ends a worker's wait:
-- **A signal.** A commit and its `WakeAsync` set the queue's signal, so new work starts at once.
+- **A signal.** A client signals immediately for work due now. For future work only it schedules the earliest wake per queue. A worker on that client can learn the deadline from a claim or look and cancel the scheduled wake.
 - **A due time.** A due time that the worker learned from its last look, claim or outcome wakes it at that
   time.
 - **The idle bound,** one minute by default. It covers what neither tells the worker: a wake lost
@@ -107,26 +107,22 @@ second worker of the same queue. Times are by worker 1's clock.
 
    </details>
 
-3. **A claim finds a due time.** At 10:01:10 an application commits `invoice-2`, due in 30
-   seconds, and wakes the workers. Worker 1's claim takes nothing yet.
-
-   The claim returns a delay of 30 seconds (`Claimed`). So the deadline is 10:01:40
-   (*Claimable*), within the idle bound.
+3. **A delayed commit.** At 10:01:10 the application commits `invoice-2`, due in 30 seconds.
+   Its client schedules a wake for 10:01:40. Worker 1 keeps waiting for its signal until
+   10:02:00, with no claim at commit.
 
    <details><summary>Tests</summary>
 
-   - `WaitDeadlineTests`
-     - `With_a_free_lane_the_worker_waits_until_a_claimable_time_that_is_its_idle_bound_away`
    - `WorkerConformance`
-     - `An_item_due_in_30_seconds_starts_once_the_clocks_of_the_database_and_the_worker_moved`
+     - `A_delayed_commit_costs_no_early_claim_and_wakes_another_client_before_its_idle_bound`
 
    </details>
 
 4. **A commit and its wake.** At 10:01:20 an application commits `invoice-1`, due at once, and
    wakes the workers. The signal ends worker 1's wait, and its claim takes the item onto its lane.
 
-   The claim's answer says that the next waiting item, `invoice-2`, falls due in 20 seconds. That
-   time, 10:01:40, replaces the one known (`Claimed`), which was the same.
+   The claim's answer says that the next waiting item, `invoice-2`, falls due in 20 seconds. Worker 1
+   records 10:01:40 (`Claimed`). It shares the producer’s client, which cancels the scheduled wake.
 
    With no lane free, the deadline becomes a hand-on at 10:01:40 (*HandOn*), which a timer waits
    for.
@@ -379,7 +375,7 @@ Where these tests are:
 - **No statement while nothing is due.** An idle worker looks once per idle bound and sends
   nothing between. The few bounded exceptions are in
   [What waiting costs](../storage.md#what-waiting-costs).
-- **New work starts within a wake-up.** A commit followed by `WakeAsync` starts a free lane at
+- **New work starts within a wake-up.** A commit of immediate work followed by `WakeAsync` starts a free lane at
   once. Without the wake, the item starts at the latest after an idle bound.
 - **A due item starts at its due time.** A worker with a free lane claims it then. A worker
   without one hands it on to a worker that waits. It does so also with a due time that only its

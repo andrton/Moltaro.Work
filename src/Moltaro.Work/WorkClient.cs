@@ -53,7 +53,10 @@ public sealed class WorkClient
         Store = store;
         Signals = signals;
         TimeProvider = timeProvider ?? TimeProvider.System;
+        DelayedWakes = new DelayedWakes(signals, TimeProvider);
     }
+
+    internal DelayedWakes DelayedWakes { get; }
 
     // The store every enqueue, requeue and worker of this client goes through.
     internal IWorkStore Store { get; }
@@ -111,7 +114,7 @@ public sealed class WorkClient
 
     /// <summary>
     /// Wakes the workers of a queue without an enqueue: sets the queue's signal, as
-    /// <see cref="WorkTransaction.WakeAsync"/> does after an enqueue.
+    /// <see cref="WorkTransaction.WakeAsync"/> does for immediate work.
     /// </summary>
     /// <param name="queue">The queue whose workers are woken.</param>
     /// <param name="cancellationToken">
@@ -128,8 +131,8 @@ public sealed class WorkClient
     /// </returns>
     /// <remarks>
     /// <para>
-    /// It sets the queue's signal on the key and in the group that <see cref="WorkTransaction.WakeAsync"/> sets after
-    /// an enqueue, as the remarks of <see cref="WorkQueue"/> say, so that one waiting worker of the queue, in any
+    /// It sets the queue's signal on the key and in the group that <see cref="WorkTransaction.WakeAsync"/> sets for
+    /// immediate work, as the remarks of <see cref="WorkQueue"/> say, so that one waiting worker of the queue, in any
     /// process that reaches the same signal host, takes what is claimable, or the signal stays pending for the next
     /// that waits.
     /// </para>

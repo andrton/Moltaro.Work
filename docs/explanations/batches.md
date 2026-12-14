@@ -318,7 +318,7 @@ Where these tests are:
 > An application enqueues many items, of any queues and shapes, with one call in its own
 > transaction. The store writes them in one command. The items are those that the single enqueues
 > of the requests would leave, one after another in request order. They exist only if the
-> transaction commits, and the wake after the commit sets the signal of each queue once.
+> transaction commits, and the client arranges one wake per queue at its earliest due time, including an earlier time kept by an existing key. A queue with only future work receives no immediate signal.
 
 The steps follow the frame of sample 17. At 10:05:00 a transaction T of the application changes
 line 3 of order 17. Then it calls `WorkTransaction.EnqueueAsync` with four requests, in this order:

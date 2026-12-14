@@ -208,7 +208,7 @@ public abstract class WorkerConformance
         Assert.Equal(start, clock.GetUtcNow());
     }
 
-    [Fact(Skip = "Delayed wakes are not implemented yet.")]
+    [Fact]
     public async Task A_delayed_commit_costs_no_early_claim_and_wakes_another_client_before_its_idle_bound()
     {
         using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
@@ -242,6 +242,96 @@ public abstract class WorkerConformance
         Assert.Equal(before + 2, statements.Requests);
         clock.Advance(delay * 2);
         Assert.Equal(wakes + 1, sets.Value);
+    }
+
+    // A worker could have skipped the row locked by this enqueue. The original due time can
+    // be earlier than the requested delay, even for an active key that rejects the new payload.
+    [Theory]
+    [InlineData(WorkShapeEnum.Coalescing, false)]
+    [InlineData(WorkShapeEnum.Coalescing, true)]
+    [InlineData(WorkShapeEnum.Log, false)]
+    [InlineData(WorkShapeEnum.Run, true)]
+    public async Task A_delayed_enqueue_that_unlocks_due_work_signals_at_commit(WorkShapeEnum shape, bool batch)
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(shape);
+        IWorkStore store = _database.CreateStore();
+        WorkEnqueueResult first = await _database.EnqueueCommittedAsync(store, queue, "invoice", null, token);
+        await using SignalHost signals = LoopbackSignalHost.Create();
+        using var sets = new SignalSetCount(signals);
+        var client = new WorkClient(store, signals);
+        await using DbConnection connection = await _database.OpenConnectionAsync(token);
+        await using DbTransaction transaction = await connection.BeginTransactionAsync(token);
+        WorkTransaction work = client.Join(transaction);
+        string? payload = shape == WorkShapeEnum.Coalescing ? null : "{}";
+        TimeSpan delay = TimeSpan.FromMinutes(30);
+
+        WorkEnqueueResult result = batch
+            ? Assert.Single(await work.EnqueueAsync([new(queue, Key: "invoice", Payload: payload, Delay: delay)], token))
+            : await work.EnqueueAsync(queue, key: "invoice", payload: payload, delay: delay, cancellationToken: token);
+        Assert.Equal(first.ItemId, result.ItemId);
+        await transaction.CommitAsync(token);
+        await work.WakeAsync(token);
+
+        Assert.Equal(1, sets.Value);
+    }
+
+    [Fact]
+    public async Task An_idle_check_learns_a_delayed_commit_and_retires_the_local_signal()
+    {
+        using CancellationTokenSource deadline = ConformanceDatabase.StartDeadline();
+        CancellationToken token = deadline.Token;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Coalescing);
+        var clock = new FakeClock();
+        DateTimeOffset start = clock.GetUtcNow();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        using var sets = new SignalSetCount(signals);
+        var client = new WorkClient(_database.CreateStore(), signals, clock);
+        var options = new WorkWorkerOptions();
+        var handler = new DelegateHandler((_, _) => Task.FromResult(WorkHandlerResult.Completed));
+        await using var worker = ConformanceWorker.Start(client, queue, handler, options);
+        await clock.WaitForTimersAsync(1, start + options.IdleBound, token);
+        long before = sets.Value;
+        TimeSpan delay = TimeSpan.FromMinutes(30);
+
+        await CommitAndWakeAsync(client, queue, [("invoice", delay)], token);
+        Assert.Equal(before, sets.Value);
+        await _database.MoveClockAsync(queue, options.IdleBound, token);
+        clock.Advance(options.IdleBound);
+        await clock.WaitForTimersAsync(1, start + options.IdleBound * 2, token);
+
+        await _database.MoveClockAsync(queue, delay - options.IdleBound, token);
+        clock.Advance(delay - options.IdleBound);
+        Assert.Equal(WorkAttemptOutcomeEnum.Completed, (await worker.NextAttemptEndedAsync(token)).Outcome);
+        Assert.Equal(before, sets.Value);
+    }
+
+    [Fact]
+    public async Task A_repeated_log_key_in_a_batch_does_not_schedule_a_wake_for_the_dropped_request()
+    {
+        CancellationToken token = TestContext.Current.CancellationToken;
+        WorkQueue queue = ConformanceDatabase.CreateQueue(WorkShapeEnum.Log);
+        var clock = new FakeClock();
+        await using SignalHost signals = LoopbackSignalHost.Create(clock);
+        using var sets = new SignalSetCount(signals);
+        var client = new WorkClient(_database.CreateStore(), signals, clock);
+        await using DbConnection connection = await _database.OpenConnectionAsync(token);
+        await using DbTransaction transaction = await connection.BeginTransactionAsync(token);
+        WorkTransaction work = client.Join(transaction);
+
+        IReadOnlyList<WorkEnqueueResult> results = await work.EnqueueAsync(
+            [
+                new(queue, Key: "invoice", Payload: "first", Delay: TimeSpan.FromMinutes(30)),
+                new(queue, Key: "invoice", Payload: "second", Delay: TimeSpan.FromMinutes(1)),
+            ], token);
+        Assert.Equal(WorkEnqueueStatusEnum.KeyActive, results[1].Status);
+        await transaction.CommitAsync(token);
+        await work.WakeAsync(token);
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        Assert.Equal(0, sets.Value);
+        clock.Advance(TimeSpan.FromMinutes(29));
+        Assert.Equal(1, sets.Value);
     }
 
     // Rule 2, a wake without an enqueue: the item is committed through a client whose signals are not connected, so

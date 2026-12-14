@@ -52,9 +52,8 @@ public sealed class WorkTransaction
     // The client that joined the transaction: its store enqueues, its signals wake the workers.
     private readonly WorkClient _client;
 
-    // The signal keys of the queues that a successful enqueue of this transaction reached, which WakeAsync sets once
-    // each.
-    private readonly HashSet<string> _signalKeys = new(StringComparer.Ordinal);
+    // The earliest requested wake per queue. An immediate wake wins over every delay.
+    private readonly Dictionary<string, DateTimeOffset> _wakes = new(StringComparer.Ordinal);
 
     internal WorkTransaction(WorkClient client, DbTransaction transaction, DbConnection connection)
     {
@@ -203,7 +202,7 @@ public sealed class WorkTransaction
             delay,
             cancellationToken);
 
-        return RememberAsync(enqueue, queue);
+        return RememberAsync(enqueue, queue, delay);
     }
 
     /// <summary>
@@ -335,7 +334,7 @@ public sealed class WorkTransaction
     /// <param name="cancellationToken">
     /// Cancels the call. A token already cancelled leaves all queues untouched. A scheduled wake outlives the call.
     /// </param>
-    /// <returns>A task that completes after immediate signals are sent and future wakes are scheduled.</returns>
+    /// <returns>Completes without waiting for future due times. Completion does not confirm delivery of a signal.</returns>
     /// <remarks>
     /// <para>
     /// Call this after committing <see cref="DbTransaction"/>. A queue with an immediate enqueue, a zero delay or
@@ -356,8 +355,7 @@ public sealed class WorkTransaction
     /// </para>
     /// </remarks>
     /// <exception cref="ObjectDisposedException">
-    /// Reported by the task: the <see cref="Moltaro.Signals.ISignals"/> of the client was disposed; the keys not set yet
-    /// are not set.
+    /// An immediate signal could not be sent because the client's <see cref="Moltaro.Signals.ISignals"/> was disposed.
     /// </exception>
     /// <exception cref="OperationCanceledException">
     /// Reported by the task: <paramref name="cancellationToken"/> was cancelled.
@@ -463,7 +461,7 @@ public sealed class WorkTransaction
 
     // Awaits the store's enqueue; a success remembers the queue for WakeAsync, a failure or a cancellation closes the
     // transaction to further enqueues.
-    private async Task<WorkEnqueueResult> RememberAsync(Task<WorkEnqueueResult> enqueue, WorkQueue queue)
+    private async Task<WorkEnqueueResult> RememberAsync(Task<WorkEnqueueResult> enqueue, WorkQueue queue, TimeSpan? delay)
     {
         WorkEnqueueResult result;
 
@@ -477,7 +475,7 @@ public sealed class WorkTransaction
             throw;
         }
 
-        _signalKeys.Add(queue.SignalKey);
+        Remember(queue, delay, result);
 
         return result;
     }
@@ -500,21 +498,40 @@ public sealed class WorkTransaction
             throw;
         }
 
-        foreach (WorkEnqueueRequest request in batch)
+        for (int index = 0; index < batch.Length; index++)
         {
-            _signalKeys.Add(request.Queue.SignalKey);
+            Remember(batch[index].Queue, batch[index].Delay, results[index]);
         }
 
         return results;
     }
 
-    // Sets each queue's key once, one after the other. The result of a set is not read: a set that the host did not
-    // confirm is covered by the workers' pass after a reconnect and by their idle bound.
+    // Estimate from the store's answer so the timer does not run ahead of the database.
+    // Time spent waiting for the caller to commit counts towards the delay.
+    private void Remember(WorkQueue queue, TimeSpan? delay, WorkEnqueueResult result)
+    {
+        DateTimeOffset at = DateTimeOffset.MinValue;
+        if (delay > TimeSpan.Zero)
+        {
+            TimeSpan remaining = result.UntilDue ?? delay.Value;
+            at = _client.TimeProvider.GetUtcNow() + remaining;
+        }
+
+        if (!_wakes.TryGetValue(queue.SignalKey, out DateTimeOffset first) || at < first)
+        {
+            _wakes[queue.SignalKey] = at;
+        }
+    }
+
     private async Task SetSignalsAsync(CancellationToken cancellationToken)
     {
-        foreach (string signalKey in _signalKeys)
+        foreach ((string key, DateTimeOffset at) in _wakes)
         {
-            await _client.Signals.SetAsync(signalKey, cancellationToken).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (at == DateTimeOffset.MinValue || !_client.DelayedWakes.Schedule(key, at))
+            {
+                await _client.Signals.SetAsync(key, cancellationToken).ConfigureAwait(false);
+            }
         }
     }
 }
